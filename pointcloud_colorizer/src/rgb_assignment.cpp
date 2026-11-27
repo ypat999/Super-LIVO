@@ -53,6 +53,16 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
                    (1.0 - ax) * ay,         ax * ay};
     bool dead[4] = {false, false, false, false};
     if (over_thr > 0) {
+      // 原始双线性色（含饱和邻点），高光点按原色落盘供后期人工分离墙面/灯具用。
+      float raw_b = 0.0F;
+      float raw_g = 0.0F;
+      float raw_r = 0.0F;
+      const double w_orig[4] = {w[0], w[1], w[2], w[3]};
+      for (int i = 0; i < 4; ++i) {
+        raw_b += static_cast<float>(w_orig[i] * sample(xs[i], ys[i], 0));
+        raw_g += static_cast<float>(w_orig[i] * sample(xs[i], ys[i], 1));
+        raw_r += static_cast<float>(w_orig[i] * sample(xs[i], ys[i], 2));
+      }
       // 过曝是"整像素"属性：饱和邻点直接剔除，剩余权重归一化；四点全饱和弃色。
       double wsum = 0.0;
       for (int i = 0; i < 4; ++i) {
@@ -66,6 +76,7 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
       }
       if (wsum <= 1e-9) {
         point.highlight = true;  // 四邻点全为高光：本点归入高光点云
+        point.rgb = Eigen::Vector3f(raw_r, raw_g, raw_b);
         return false;
       }
       for (int i = 0; i < 4; ++i) {
@@ -95,6 +106,7 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
     r = sample(x, y, 2);
     if (over_thr > 0 && overexposed(b, g, r)) {
       point.highlight = true;
+      point.rgb = Eigen::Vector3f(r, g, b);  // 高光原色
       return false;
     }
   }
@@ -137,6 +149,7 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
   // OpenCV 的图像通道顺序是 BGR，这里转成 RGB 写入点云。
   if (over_thr > 0 && overexposed(b, g, r)) {
     point.highlight = true;  // 兜底：插值/均值后仍整体饱和（如大面积过曝区中心）
+    point.rgb = Eigen::Vector3f(r, g, b);  // 高光原色
     return false;
   }
   point.highlight = false;

@@ -121,8 +121,11 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
 
     ColoredPoint& point = output[hit.index];
     if (!assigner.assign(image.image, hit.pixel, quality, point)) {
-      point.rgb.setZero();
-      point.quality = 0.0F;  // 未能着色：保留几何，颜色标记为无效
+      if (!point.highlight) {
+        point.rgb.setZero();  // 非高光原因失败：颜色标记无效
+      }
+      // 高光点保留采样到的原色，供上层单独落盘、后期人工分离墙面/灯具。
+      point.quality = 0.0F;
     }
   }
 

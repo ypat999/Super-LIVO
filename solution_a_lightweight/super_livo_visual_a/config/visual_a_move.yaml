@@ -107,9 +107,9 @@
           # （灰色），退出时写 super_livo_visual_a_uncolored.pcd；
           # 与彩色分片并集≈全部进入管线的点云，便于离线拼接查看完整几何。
           save_uncolored: true
-          # 高光点云：因采样像素为高光/亮背景而未着色的点单独落盘
-          # （highlight_%05zu.pcd，洋红占位色 / super_livo_visual_a_highlight.pcd），
-          # 不再计入 uncolored。便于后期在 CloudCompare 里按颜色选区手动合并。
+          # 高光点云：因采样像素为高光/亮背景而未着色的点单独落盘，写入采样到的
+          # 高光原色（highlight_%05zu.pcd / super_livo_visual_a_highlight.pcd），
+          # 不再计入 uncolored。便于后期在 CloudCompare 里按真实颜色人工分离墙面、灯具。
           save_highlight: true
           # 每个彩色分片附带同编号去畸变相机帧 frame_%05zu.jpg（与 colored_%05zu.pcd
           # 一一对应），用于核对色温/曝光/视场覆盖。

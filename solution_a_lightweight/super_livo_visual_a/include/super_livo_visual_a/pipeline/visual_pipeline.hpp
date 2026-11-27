@@ -158,7 +158,7 @@ struct VisualPipelineOptions {
   /// 便于离线拼接查看完整几何。
   bool save_uncolored{true};
   /// 高光点云落盘：本帧因采样像素为高光/亮背景而未着色的点单独按同一分片节奏
-  /// 写 highlight_%05zu.pcd（洋红占位色，便于后期手动选区），退出时写
+  /// 写 highlight_%05zu.pcd（保留高光原色，便于后期手动选区分离），退出时写
   /// super_livo_visual_a_highlight.pcd。这些点不再计入 uncolored，避免重复。
   bool save_highlight{true};
   /// 每个彩色分片同时落盘移交时刻的最新去畸变帧：frame_%05zu.jpg（与
@@ -358,8 +358,10 @@ class VisualPipeline {
   /// 灰色 (128,128,128)。位姿插值失败或达到点数上限则跳过。
   void appendUncolored(const std::vector<Eigen::Vector3f>& points_lidar, double stamp,
                        const ColorSnapshot& snap);
-  /// 累积高光点（着色线程）：采样像素判为高光而未着色的点，洋红 (255,0,255) 占位。
-  void appendHighlight(const std::vector<Eigen::Vector3f>& points_lidar, double stamp,
+  /// 累积高光点（着色线程）：采样像素判为高光而未着色的点，写入其原始采样色
+  /// （供后期在 CloudCompare 里按真实颜色人工分离墙面/灯具）。
+  void appendHighlight(const std::vector<Eigen::Vector3f>& points_lidar,
+                       const std::vector<Eigen::Vector3f>& colors, double stamp,
                        const ColorSnapshot& snap);
   void saveColoredMap();
   void saveUncoloredMap();

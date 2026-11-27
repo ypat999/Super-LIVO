@@ -1889,19 +1889,21 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   // 进未染色地图。两批互斥，避免同一点在两份文件里重复。
   if (save_uncolored_ || save_highlight_) {
     std::vector<Eigen::Vector3f> rest;
-    std::vector<Eigen::Vector3f> hl;
+    std::vector<Eigen::Vector3f> hl_points;
+    std::vector<Eigen::Vector3f> hl_colors;
     for (const auto& p : colored) {
       if (p.quality > 0.0F) {
         continue;
       }
       if (p.highlight) {
-        hl.push_back(p.xyz);
+        hl_points.push_back(p.xyz);
+        hl_colors.push_back(p.rgb);  // 高光原色
       } else {
         rest.push_back(p.xyz);
       }
     }
     appendUncolored(rest, t_cloud, snap);
-    appendHighlight(hl, t_cloud, snap);
+    appendHighlight(hl_points, hl_colors, t_cloud, snap);
   }
   const auto t_acc1 = std::chrono::steady_clock::now();
   publishColoredCloud(colored, t_cloud);
@@ -2258,10 +2260,12 @@ void VisualPipeline::saveUncoloredMap() {
 }
 
 void VisualPipeline::appendHighlight(const std::vector<Eigen::Vector3f>& points_lidar,
+                                     const std::vector<Eigen::Vector3f>& colors,
                                      double stamp, const ColorSnapshot& snap) {
   if (!save_highlight_ || points_lidar.empty()) {
     return;
   }
+  const bool has_colors = colors.size() == points_lidar.size();
   const std::size_t cap = opt_.max_colored_map_points;
   if (cap > 0 && highlight_map_.size() >= cap) {
     if (!highlight_capacity_warned_) {
@@ -2285,10 +2289,11 @@ void VisualPipeline::appendHighlight(const std::vector<Eigen::Vector3f>& points_
   const std::size_t room =
       cap > 0 ? cap - highlight_map_.size() : std::numeric_limits<std::size_t>::max();
   std::size_t added = 0;
-  for (const auto& pl : points_lidar) {
+  for (std::size_t i = 0; i < points_lidar.size(); ++i) {
     if (added >= room) {
       break;
     }
+    const Eigen::Vector3f& pl = points_lidar[i];
     if (!std::isfinite(pl.x()) || !std::isfinite(pl.y()) || !std::isfinite(pl.z())) {
       continue;
     }
@@ -2297,9 +2302,17 @@ void VisualPipeline::appendHighlight(const std::vector<Eigen::Vector3f>& points_
     q.x = pw.x();
     q.y = pw.y();
     q.z = pw.z();
-    q.r = 255;  // 洋红占位：后期在 CC 里按颜色选区即可挑出高光点
-    q.g = 0;
-    q.b = 255;
+    if (has_colors) {
+      // 高光原色：保留采样到的真实颜色，便于后期按颜色/亮度手动分离墙面、灯具。
+      const auto clamp_u8 = [](float v) {
+        return static_cast<std::uint8_t>(std::clamp(v, 0.0F, 255.0F));
+      };
+      q.r = clamp_u8(colors[i].x());
+      q.g = clamp_u8(colors[i].y());
+      q.b = clamp_u8(colors[i].z());
+    } else {
+      q.r = q.g = q.b = 255;
+    }
     q.a = 255;
     highlight_map_.push_back(q);
     ++added;
