@@ -19,6 +19,9 @@ struct ColoredPoint {
   Eigen::Vector3f xyz{Eigen::Vector3f::Zero()};
   Eigen::Vector3f rgb{Eigen::Vector3f::Zero()};  ///< 0~255 的 RGB
   float quality{0.0F};                           ///< 颜色观测质量（0~1）
+  /// 本帧未着色且原因是"采样像素为高光/亮背景"（而非视场外、遮挡、位姿缺失）。
+  /// 上层据此把点分流到独立的高光点云，便于后期手动选区合并。
+  bool highlight{false};
 };
 
 /// RGB 采样与质量维护。

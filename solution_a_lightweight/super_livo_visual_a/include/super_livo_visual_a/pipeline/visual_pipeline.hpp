@@ -157,6 +157,10 @@ struct VisualPipelineOptions {
   /// super_livo_visual_a_uncolored.pcd。与彩色分片并集≈全部进入管线的点云，
   /// 便于离线拼接查看完整几何。
   bool save_uncolored{true};
+  /// 高光点云落盘：本帧因采样像素为高光/亮背景而未着色的点单独按同一分片节奏
+  /// 写 highlight_%05zu.pcd（洋红占位色，便于后期手动选区），退出时写
+  /// super_livo_visual_a_highlight.pcd。这些点不再计入 uncolored，避免重复。
+  bool save_highlight{true};
   /// 每个彩色分片同时落盘移交时刻的最新去畸变帧：frame_%05zu.jpg（与
   /// colored_%05zu.pcd 同编号），便于核对色温/曝光/视场覆盖。
   bool save_frame_jpg{true};
@@ -354,13 +358,18 @@ class VisualPipeline {
   /// 灰色 (128,128,128)。位姿插值失败或达到点数上限则跳过。
   void appendUncolored(const std::vector<Eigen::Vector3f>& points_lidar, double stamp,
                        const ColorSnapshot& snap);
+  /// 累积高光点（着色线程）：采样像素判为高光而未着色的点，洋红 (255,0,255) 占位。
+  void appendHighlight(const std::vector<Eigen::Vector3f>& points_lidar, double stamp,
+                       const ColorSnapshot& snap);
   void saveColoredMap();
   void saveUncoloredMap();
+  void saveHighlightMap();
   /// 体素邻域密度剪枝：voxel_outlier_filter 打开时在落盘前调用（分片/整图各一处）。
   /// 返回删除点数；voxel_outlier_filter 关闭时原样返回 0（O(1) 直通）。
   std::size_t applyVoxelOutlierFilter(pcl::PointCloud<pcl::PointXYZRGB>& cloud) const;
-  /// 未染色地图最近邻染色后另存 super_livo_visual_a_nn_colored.pcd
-  /// （在 saveColoredMap/saveUncoloredMap 之后调用，复用已回填中位色的彩色地图）。
+  /// 未染色/高光地图分别最近邻染色后各另存一份：
+  /// super_livo_visual_a_nn_colored.pcd / super_livo_visual_a_nn_highlight.pcd
+  /// （在 saveColoredMap/saveUncoloredMap/saveHighlightMap 之后调用）。
   void saveNNColoredMap();
   void savePose(const Eigen::Matrix4d& T_wl, double stamp);
   void saveImage(const cv::Mat& bgr, double stamp);
@@ -438,12 +447,15 @@ class VisualPipeline {
     bool color_resolved{false};
     /// 未染色段：写 uncolored_%05zu.pcd，不做中位数回填。
     bool is_uncolored{false};
+    /// 高光段：写 highlight_%05zu.pcd，不做中位数回填。
+    bool is_highlight{false};
     /// 移交时刻的最新去畸变帧（引用计数浅拷贝，仅彩色段携带）。
     cv::Mat frame;
   };
 
   void requestColoredMapSave();
   void requestUncoloredMapSave();
+  void requestHighlightMapSave();
   void writeColoredSnapshot(std::deque<ColorSegment> segments);
 
   std::deque<InputEvent> input_queue_;
@@ -500,6 +512,13 @@ class VisualPipeline {
   std::size_t uncolored_shard_index_{0};
   std::chrono::steady_clock::time_point last_uncolored_shard_time_{};
   bool uncolored_capacity_warned_{false};
+  // ---- 高光点云（着色线程独占；采样像素为高光而未着色的点）----
+  bool save_highlight_{true};
+  pcl::PointCloud<pcl::PointXYZRGB> highlight_map_;
+  std::size_t highlight_handed_points_{0};
+  std::size_t highlight_shard_index_{0};
+  std::chrono::steady_clock::time_point last_highlight_shard_time_{};
+  bool highlight_capacity_warned_{false};
   /// shutdownAndSave() 只执行一次；并发调用者（shutdown 钩子 / 主线程 /
   /// 析构）会阻塞到那次执行完成，保证进程退出前文件已落盘。
   std::once_flag shutdown_once_;

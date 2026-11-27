@@ -176,8 +176,10 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
     }
   }
   save_uncolored_ = opt_.save_uncolored;
+  save_highlight_ = opt_.save_highlight;
   save_frame_ = opt_.save_frame_jpg;
   last_uncolored_shard_time_ = std::chrono::steady_clock::now();
+  last_highlight_shard_time_ = std::chrono::steady_clock::now();
   startWorkerThreads();
   log(LogLevel::kInfo,
       std::string("VisualPipeline 初始化完成（进程内流水线，无 DDS）") +
@@ -648,6 +650,15 @@ void VisualPipeline::colorLoop() {
         requestUncoloredMapSave();
       }
     }
+    if (shard_mode_ && save_highlight_ && highlight_map_.size() > highlight_handed_points_ &&
+        shard_interval_sec_ > 0.0) {
+      const auto now2 = std::chrono::steady_clock::now();
+      if (std::chrono::duration<double>(now2 - last_highlight_shard_time_).count() >=
+          shard_interval_sec_) {
+        last_highlight_shard_time_ = now2;
+        requestHighlightMapSave();
+      }
+    }
   }
 }
 
@@ -758,19 +769,21 @@ void VisualPipeline::writeColoredSnapshot(std::deque<ColorSegment> segments) {
       if (seg.points.empty()) {
         continue;
       }
-      if (seg.is_uncolored) {
-        // 未染色分片：灰色几何点，不做中位数回填，独立编号与彩色分片同节奏。
+      if (seg.is_uncolored || seg.is_highlight) {
+        // 未染色/高光分片：占位色几何点，不做中位数回填，各自独立编号。
+        const bool hl = seg.is_highlight;
         pcl::PointCloud<pcl::PointXYZRGB> cloud = std::move(seg.points);
         cloud.width = static_cast<std::uint32_t>(cloud.size());
         cloud.height = 1;
         cloud.is_dense = false;
         char name[64];
-        std::snprintf(name, sizeof(name), "uncolored_%05zu.pcd", uncolored_shard_index_++);
+        std::snprintf(name, sizeof(name), hl ? "highlight_%05zu.pcd" : "uncolored_%05zu.pcd",
+                      hl ? highlight_shard_index_++ : uncolored_shard_index_++);
         const std::string shard_path =
             (std::filesystem::path(opt_.pcd_save_dir) / name).string();
         if (pcl::io::savePCDFileBinary(shard_path, cloud) == 0) {
-          log(LogLevel::kInfo, "未染色分片已保存: " + shard_path + "（" +
-                                   std::to_string(cloud.size()) + " 点）");
+          log(LogLevel::kInfo, std::string(hl ? "高光分片已保存: " : "未染色分片已保存: ") +
+                                   shard_path + "（" + std::to_string(cloud.size()) + " 点）");
         } else {
           logThrottled("pcd_save", 5000, LogLevel::kWarn,
                        "保存 PCD 分片失败: " + shard_path);
@@ -827,8 +840,8 @@ void VisualPipeline::writeColoredSnapshot(std::deque<ColorSegment> segments) {
 
   // 合并增量段到常驻缓冲。正常一个保存周期只有一段；落盘慢于移交时会有多段。
   for (auto& seg : segments) {
-    if (seg.is_uncolored) {
-      continue;  // 未染色整图在 shutdownAndSave 末尾同步写，不进彩色缓冲
+    if (seg.is_uncolored || seg.is_highlight) {
+      continue;  // 未染色/高光整图在 shutdownAndSave 末尾同步写，不进彩色缓冲
     }
     save_buffer_.points.insert(save_buffer_.points.end(), seg.points.points.begin(),
                                seg.points.points.end());
@@ -888,13 +901,15 @@ void VisualPipeline::shutdownAndSave() {
     if (shard_mode_) {
       requestColoredMapSave();
       requestUncoloredMapSave();
+      requestHighlightMapSave();
     }
     stopSaveThread();
     // 同步写出整张彩色地图。长序列（几百万点 + 中位数回填）要几秒，
     // 这一步必须在本进程内完成，不能交给 save 线程（进程退出时线程被杀）。
     saveColoredMap();
     saveUncoloredMap();
-    // 未染色地图最近邻染色（半径内借彩色地图的色）后另存一份。
+    saveHighlightMap();
+    // 未染色/高光地图分别最近邻染色（半径内借彩色地图的色）后各另存一份。
     saveNNColoredMap();
     if (pose_file_.is_open()) {
       pose_file_.flush();
@@ -1870,16 +1885,23 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
                         (opt_.photo_refine_geometry || opt_.photo_map_anchor))
                            ? &T_wl_use
                            : nullptr);
-  // 本帧没拿到颜色的点（视场外/遮挡/采样失败）进未染色地图。
-  if (save_uncolored_) {
+  // 本帧没拿到颜色的点：因高光被拒的进高光地图，其余（视场外/遮挡/采样失败）
+  // 进未染色地图。两批互斥，避免同一点在两份文件里重复。
+  if (save_uncolored_ || save_highlight_) {
     std::vector<Eigen::Vector3f> rest;
-    rest.reserve(colored.size() - std::min(colored_count, colored.size()));
+    std::vector<Eigen::Vector3f> hl;
     for (const auto& p : colored) {
-      if (p.quality <= 0.0F) {
+      if (p.quality > 0.0F) {
+        continue;
+      }
+      if (p.highlight) {
+        hl.push_back(p.xyz);
+      } else {
         rest.push_back(p.xyz);
       }
     }
     appendUncolored(rest, t_cloud, snap);
+    appendHighlight(hl, t_cloud, snap);
   }
   const auto t_acc1 = std::chrono::steady_clock::now();
   publishColoredCloud(colored, t_cloud);
@@ -2235,8 +2257,105 @@ void VisualPipeline::saveUncoloredMap() {
   }
 }
 
+void VisualPipeline::appendHighlight(const std::vector<Eigen::Vector3f>& points_lidar,
+                                     double stamp, const ColorSnapshot& snap) {
+  if (!save_highlight_ || points_lidar.empty()) {
+    return;
+  }
+  const std::size_t cap = opt_.max_colored_map_points;
+  if (cap > 0 && highlight_map_.size() >= cap) {
+    if (!highlight_capacity_warned_) {
+      highlight_capacity_warned_ = true;
+      log(LogLevel::kWarn, "高光点云点数达到上限 " + std::to_string(cap) +
+                               "，后续不再累积");
+    }
+    return;
+  }
+  colorizer::LidarPoseInterpolator interp(
+      colorizer::LidarPoseInterpolator::Options{kPoseHistoryMaxGapSec});
+  for (const auto& sample : snap.poses) {
+    interp.addSample(sample);
+  }
+  Eigen::Matrix4d T_wl = Eigen::Matrix4d::Identity();
+  if (!interp.poseAt(stamp, T_wl)) {
+    return;
+  }
+  const Eigen::Matrix3d R = T_wl.block<3, 3>(0, 0);
+  const Eigen::Vector3d t = T_wl.block<3, 1>(0, 3);
+  const std::size_t room =
+      cap > 0 ? cap - highlight_map_.size() : std::numeric_limits<std::size_t>::max();
+  std::size_t added = 0;
+  for (const auto& pl : points_lidar) {
+    if (added >= room) {
+      break;
+    }
+    if (!std::isfinite(pl.x()) || !std::isfinite(pl.y()) || !std::isfinite(pl.z())) {
+      continue;
+    }
+    pcl::PointXYZRGB q;
+    const Eigen::Vector3f pw = (R * pl.cast<double>() + t).cast<float>();
+    q.x = pw.x();
+    q.y = pw.y();
+    q.z = pw.z();
+    q.r = 255;  // 洋红占位：后期在 CC 里按颜色选区即可挑出高光点
+    q.g = 0;
+    q.b = 255;
+    q.a = 255;
+    highlight_map_.push_back(q);
+    ++added;
+  }
+}
+
+void VisualPipeline::requestHighlightMapSave() {
+  if (!save_highlight_) {
+    return;
+  }
+  const std::size_t n = highlight_map_.size();
+  if (n <= highlight_handed_points_) {
+    return;
+  }
+  ColorSegment seg;
+  seg.points.assign(highlight_map_.points.begin() +
+                        static_cast<std::ptrdiff_t>(highlight_handed_points_),
+                    highlight_map_.points.end());
+  seg.points.width = static_cast<std::uint32_t>(seg.points.size());
+  seg.points.height = 1;
+  seg.points.is_dense = false;
+  seg.is_highlight = true;
+  highlight_handed_points_ = n;
+  {
+    std::lock_guard<std::mutex> lock(save_mutex_);
+    save_segments_.push_back(std::move(seg));
+    save_pending_ = true;
+  }
+  save_cv_.notify_one();
+}
+
+void VisualPipeline::saveHighlightMap() {
+  if (!save_highlight_ || highlight_map_.empty()) {
+    return;
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(opt_.pcd_save_dir, ec);
+  if (ec) {
+    return;
+  }
+  const std::string path =
+      (std::filesystem::path(opt_.pcd_save_dir) / "super_livo_visual_a_highlight.pcd")
+          .string();
+  highlight_map_.width = static_cast<std::uint32_t>(highlight_map_.size());
+  highlight_map_.height = 1;
+  highlight_map_.is_dense = false;
+  if (pcl::io::savePCDFileBinary(path, highlight_map_) == 0) {
+    log(LogLevel::kInfo, "高光点云已保存: " + path + "（" +
+                             std::to_string(highlight_map_.size()) + " 点，世界系）");
+  } else {
+    logThrottled("pcd_save_highlight", 5000, LogLevel::kWarn, "保存 PCD 失败: " + path);
+  }
+}
+
 void VisualPipeline::saveNNColoredMap() {
-  if (!opt_.nn_color_transfer || uncolored_map_.empty()) {
+  if (!opt_.nn_color_transfer) {
     return;
   }
   if (colored_map_.empty()) {
@@ -2249,25 +2368,33 @@ void VisualPipeline::saveNNColoredMap() {
   if (ec) {
     return;
   }
-  pcl::PointCloud<pcl::PointXYZRGB> dyed;
-  const auto stats = transferNNColor(colored_map_, uncolored_map_,
-                                     opt_.nn_color_transfer_max_dist, dyed);
-  const std::string path =
-      (std::filesystem::path(opt_.pcd_save_dir) / "super_livo_visual_a_nn_colored.pcd")
-          .string();
-  dyed.width = static_cast<std::uint32_t>(dyed.size());
-  dyed.height = 1;
-  dyed.is_dense = false;
-  if (pcl::io::savePCDFileBinary(path, dyed) == 0) {
-    char buf[256];
-    std::snprintf(buf, sizeof(buf),
-                  "NN 染色点云已保存: %s（借色 %zu/%zu 点写入，其余超 %.3f m 未写入）",
-                  path.c_str(), stats.colored, stats.total,
-                  opt_.nn_color_transfer_max_dist);
-    log(LogLevel::kInfo, buf);
-  } else {
-    logThrottled("pcd_save_nn", 5000, LogLevel::kWarn, "保存 PCD 失败: " + path);
-  }
+  // 未染色/高光两份地图分别借色、各写一份，便于后期手动选区合并。
+  const auto dye_and_save = [&](const pcl::PointCloud<pcl::PointXYZRGB>& src,
+                                const char* filename, const char* label) {
+    if (src.empty()) {
+      return;
+    }
+    pcl::PointCloud<pcl::PointXYZRGB> dyed;
+    const auto stats = transferNNColor(colored_map_, src,
+                                       opt_.nn_color_transfer_max_dist, dyed);
+    const std::string path =
+        (std::filesystem::path(opt_.pcd_save_dir) / filename).string();
+    dyed.width = static_cast<std::uint32_t>(dyed.size());
+    dyed.height = 1;
+    dyed.is_dense = false;
+    if (pcl::io::savePCDFileBinary(path, dyed) == 0) {
+      char buf[288];
+      std::snprintf(buf, sizeof(buf),
+                    "NN 染色点云(%s)已保存: %s（借色 %zu/%zu 点写入，其余超 %.3f m 未写入）",
+                    label, path.c_str(), stats.colored, stats.total,
+                    opt_.nn_color_transfer_max_dist);
+      log(LogLevel::kInfo, buf);
+    } else {
+      logThrottled("pcd_save_nn", 5000, LogLevel::kWarn, "保存 PCD 失败: " + path);
+    }
+  };
+  dye_and_save(uncolored_map_, "super_livo_visual_a_nn_colored.pcd", "未染色");
+  dye_and_save(highlight_map_, "super_livo_visual_a_nn_highlight.pcd", "高光");
 }
 
 std::size_t VisualPipeline::applyVoxelOutlierFilter(

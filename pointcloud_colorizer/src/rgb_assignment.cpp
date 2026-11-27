@@ -65,6 +65,7 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
         }
       }
       if (wsum <= 1e-9) {
+        point.highlight = true;  // 四邻点全为高光：本点归入高光点云
         return false;
       }
       for (int i = 0; i < 4; ++i) {
@@ -93,6 +94,7 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
     g = sample(x, y, 1);
     r = sample(x, y, 2);
     if (over_thr > 0 && overexposed(b, g, r)) {
+      point.highlight = true;
       return false;
     }
   }
@@ -134,8 +136,10 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
 
   // OpenCV 的图像通道顺序是 BGR，这里转成 RGB 写入点云。
   if (over_thr > 0 && overexposed(b, g, r)) {
-    return false;  // 兜底：插值/均值后仍整体饱和（如大面积过曝区中心）
+    point.highlight = true;  // 兜底：插值/均值后仍整体饱和（如大面积过曝区中心）
+    return false;
   }
+  point.highlight = false;
   point.rgb = Eigen::Vector3f(std::min(r, 255.0F), std::min(g, 255.0F), std::min(b, 255.0F));
   point.quality = quality;
   return true;
