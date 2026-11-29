@@ -16,6 +16,8 @@
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <pcl/io/pcd_io.h>
+#include <pcl/point_types.h>
 
 namespace superlivo_a {
 
@@ -142,11 +144,46 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
   }
 
   colored_map_.reserve(1024);
+  // ---- 两遍法：载入第一遍的彩色地图作为只读锚点（1 cm 体素） ----
+  if (!opt_.photo_anchor_pcd.empty()) {
+    pcl::PointCloud<pcl::PointXYZRGB>::Ptr anchor(new pcl::PointCloud<pcl::PointXYZRGB>);
+    if (pcl::io::loadPCDFile(opt_.photo_anchor_pcd, *anchor) == 0) {
+      map_gray_inv_ = 1.0 / 0.01;
+      map_gray_.reserve(anchor->size() / 4 + 16);
+      for (const auto& p : anchor->points) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+        const std::int32_t ix = static_cast<std::int32_t>(std::floor(p.x * map_gray_inv_));
+        const std::int32_t iy = static_cast<std::int32_t>(std::floor(p.y * map_gray_inv_));
+        const std::int32_t iz = static_cast<std::int32_t>(std::floor(p.z * map_gray_inv_));
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(ix)) << 42) ^
+            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(iy)) << 21) ^
+            static_cast<std::uint64_t>(static_cast<std::uint32_t>(iz));
+        const float gray = 0.299F * p.r + 0.587F * p.g + 0.114F * p.b;
+        auto it = map_gray_.find(key);
+        if (it == map_gray_.end()) {
+          map_gray_.emplace(key, gray);
+        } else {
+          it->second = 0.8F * it->second + 0.2F * gray;
+        }
+      }
+      map_gray_frozen_ = true;
+      log(LogLevel::kInfo, "锚点地图已载入（冻结）: " + opt_.photo_anchor_pcd + " 点=" +
+                               std::to_string(anchor->size()) + " 体素=" +
+                               std::to_string(map_gray_.size()));
+    } else {
+      log(LogLevel::kWarn, "锚点地图载入失败: " + opt_.photo_anchor_pcd);
+    }
+  }
   save_uncolored_ = opt_.save_uncolored;
   save_frame_ = opt_.save_frame_jpg;
   last_uncolored_shard_time_ = std::chrono::steady_clock::now();
   startWorkerThreads();
-  log(LogLevel::kInfo, "VisualPipeline 初始化完成（进程内流水线，无 DDS）");
+  log(LogLevel::kInfo,
+      std::string("VisualPipeline 初始化完成（进程内流水线，无 DDS）") +
+          (opt_.voxel_outlier_filter
+               ? ("，体素密度剪枝=开 min_nb=" + std::to_string(opt_.voxel_outlier_min_nb))
+               : "，体素密度剪枝=关"));
 }
 
 VisualPipeline::~VisualPipeline() { shutdownAndSave(); }
@@ -168,6 +205,17 @@ void VisualPipeline::setOdomCallback(OdomCallback cb) {
 void VisualPipeline::setImageTimeOffset(double offset) { img_time_offset_.store(offset); }
 
 double VisualPipeline::imageTimeOffset() const { return img_time_offset_.load(); }
+
+bool VisualPipeline::takeCorrection(double& stamp, Eigen::Matrix4d& T_delta) {
+  std::lock_guard<std::mutex> lk(inject_mutex_);
+  if (!inject_pending_) {
+    return false;
+  }
+  inject_pending_ = false;
+  stamp = inject_stamp_;
+  T_delta = inject_delta_;
+  return true;
+}
 
 void VisualPipeline::setLogCallback(LogCallback cb) {
   std::lock_guard<std::mutex> lk(cb_mutex_);
@@ -747,13 +795,18 @@ void VisualPipeline::writeColoredSnapshot(std::deque<ColorSegment> segments) {
       cloud.width = static_cast<std::uint32_t>(cloud.size());
       cloud.height = 1;
       cloud.is_dense = false;
+      const std::size_t filtered = applyVoxelOutlierFilter(cloud);
       char name[64];
       std::snprintf(name, sizeof(name), "colored_%05zu.pcd", shard_index_);
       const std::string shard_path =
           (std::filesystem::path(opt_.pcd_save_dir) / name).string();
       if (pcl::io::savePCDFileBinary(shard_path, cloud) == 0) {
         log(LogLevel::kInfo, "彩色分片已保存: " + shard_path + "（" +
-                                 std::to_string(cloud.size()) + " 点）");
+                                 std::to_string(cloud.size()) + " 点" +
+                                 (filtered > 0 ? ("，体素离群滤除 " + std::to_string(filtered) +
+                                                  " 点")
+                                               : "") +
+                                 "）");
       } else {
         logThrottled("pcd_save", 5000, LogLevel::kWarn,
                      "保存 PCD 分片失败: " + shard_path);
@@ -1182,6 +1235,14 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   if (output.accepted) {
     const Eigen::Matrix4d T_wc_corrected = applyLeftPerturbation(T_wc, output.dx);
     T_wl_out = T_wc_corrected * T_lc_.inverse();
+    // 交出一份世界系左扰动 T_delta = T_corrected · T_lio⁻¹，供单体 app 写回 ESKF。
+    // T_delta 在 LiDAR 系与 IMU 系下相同（T_wl = T_wb·T_bl ⇒ T_wb' = T_delta·T_wb）。
+    {
+      std::lock_guard<std::mutex> lk(inject_mutex_);
+      inject_delta_ = T_wl_out * T_wl_base.inverse();
+      inject_stamp_ = pose_stamp;
+      inject_pending_ = true;
+    }
     if (opt_.reinject) {
       if (!own_pose_cache_.empty() &&
           std::abs(own_pose_cache_.back().stamp - pose_stamp) <= 0.15) {
@@ -1353,6 +1414,368 @@ void VisualPipeline::drainPendingColorization(const ColorSnapshot& snap) {
   }
 }
 
+namespace {
+
+/// 双线性灰度采样；越界返回 -1。
+inline float sampleGrayBilinear(const cv::Mat& img, float u, float v) {
+  const int x0 = static_cast<int>(std::floor(u));
+  const int y0 = static_cast<int>(std::floor(v));
+  if (x0 < 0 || y0 < 0 || x0 + 1 >= img.cols || y0 + 1 >= img.rows) {
+    return -1.0F;
+  }
+  const float ax = u - static_cast<float>(x0);
+  const float ay = v - static_cast<float>(y0);
+  const auto* r0 = img.ptr<std::uint8_t>(y0);
+  const auto* r1 = img.ptr<std::uint8_t>(y0 + 1);
+  return (1.0F - ax) * (1.0F - ay) * r0[x0] + ax * (1.0F - ay) * r0[x0 + 1] +
+         (1.0F - ax) * ay * r1[x0] + ax * ay * r1[x0 + 1];
+}
+
+/// 3x3 图像块中心差分梯度；越界返回 false。
+inline bool grayGradient(const cv::Mat& img, float u, float v, float& gx, float& gy) {
+  const int x = static_cast<int>(std::lround(u));
+  const int y = static_cast<int>(std::lround(v));
+  if (x < 1 || y < 1 || x + 1 >= img.cols || y + 1 >= img.rows) {
+    return false;
+  }
+  const auto* rm = img.ptr<std::uint8_t>(y);
+  const auto* ru = img.ptr<std::uint8_t>(y - 1);
+  const auto* rd = img.ptr<std::uint8_t>(y + 1);
+  gx = 0.5F * (static_cast<float>(rm[x + 1]) - static_cast<float>(rm[x - 1]));
+  gy = 0.5F * (static_cast<float>(rd[x]) - static_cast<float>(ru[x]));
+  return true;
+}
+
+}  // namespace
+
+Eigen::Matrix4d VisualPipeline::refineColorPose(
+    const cv::Mat& gray_cur, double t_cloud, const Eigen::Matrix4d& T_wl_cloud,
+    const std::vector<Eigen::Vector3f>& points_lidar, const Eigen::Matrix4d& T_wc_init,
+    bool& ok) {
+  ok = false;
+  if (!photo_prev_valid_ || photo_prev_gray_.empty() || gray_cur.empty()) {
+    return T_wc_init;
+  }
+  // 帧间间隔过大（相机断流/降频）时不做直接对齐，避免把不相关两帧硬配。
+  const double dt = last_colored_cloud_stamp_ - photo_prev_stamp_;
+  if (dt <= 0.0 || dt > 0.5) {
+    return T_wc_init;
+  }
+
+  const int levels = std::max(1, std::min(3, opt_.photo_pyr_levels));
+  std::vector<cv::Mat> cur_pyr{gray_cur};
+  std::vector<cv::Mat> prev_pyr{photo_prev_gray_.clone()};
+  for (int l = 1; l < levels; ++l) {
+    cv::Mat c, p;
+    cv::pyrDown(cur_pyr.back(), c);
+    cv::pyrDown(prev_pyr.back(), p);
+    cur_pyr.push_back(c);
+    prev_pyr.push_back(p);
+  }
+
+  // 采样点：均匀抽稀，只要深度合理、能同时落进两帧画面。
+  const std::size_t stride = std::max<std::size_t>(1, points_lidar.size() / 2000);
+  std::vector<Eigen::Vector3d> pts_w;
+  pts_w.reserve(points_lidar.size() / stride + 1);
+  for (std::size_t i = 0; i < points_lidar.size(); i += stride) {
+    const Eigen::Vector3d p_l = points_lidar[i].cast<double>();
+    if (p_l.norm() < 0.5 || p_l.norm() > 40.0) {
+      continue;
+    }
+    pts_w.push_back(T_wl_cloud.block<3, 3>(0, 0) * p_l + T_wl_cloud.block<3, 1>(0, 3));
+  }
+  if (pts_w.size() < 60) {
+    return T_wc_init;
+  }
+
+  Eigen::Matrix4d T_cw = T_wc_init.inverse();
+  const Eigen::Matrix4d T_cw_prev = photo_prev_T_cw_;
+  double total_rot = 0.0;
+  double total_trans = 0.0;
+  int used = 0;
+
+  for (int l = levels - 1; l >= 0; --l) {
+    const double s = std::pow(0.5, l);
+    const double fx = intrinsics_.fx * s, fy = intrinsics_.fy * s;
+    const double cx = intrinsics_.cx * s, cy = intrinsics_.cy * s;
+    const int w = cur_pyr[l].cols, h = cur_pyr[l].rows;
+    const double margin = 6.0;
+    for (int it = 0; it < opt_.photo_max_iter; ++it) {
+      Eigen::Matrix<double, 6, 6> H = Eigen::Matrix<double, 6, 6>::Zero();
+      Eigen::Matrix<double, 6, 1> b = Eigen::Matrix<double, 6, 1>::Zero();
+      used = 0;
+      for (const auto& p_w : pts_w) {
+        const Eigen::Vector3d p1 = T_cw.block<3, 3>(0, 0) * p_w + T_cw.block<3, 1>(0, 3);
+        const Eigen::Vector3d p0 = T_cw_prev.block<3, 3>(0, 0) * p_w + T_cw_prev.block<3, 1>(0, 3);
+        if (p1.z() < 0.3 || p0.z() < 0.3) {
+          continue;
+        }
+        const float u1 = static_cast<float>(fx * p1.x() / p1.z() + cx);
+        const float v1 = static_cast<float>(fy * p1.y() / p1.z() + cy);
+        const float u0 = static_cast<float>(fx * p0.x() / p0.z() + cx);
+        const float v0 = static_cast<float>(fy * p0.y() / p0.z() + cy);
+        if (u1 < margin || v1 < margin || u1 > w - 1 - margin || v1 > h - 1 - margin ||
+            u0 < margin || v0 < margin || u0 > w - 1 - margin || v0 > h - 1 - margin) {
+          continue;
+        }
+        const float i1 = sampleGrayBilinear(cur_pyr[l], u1, v1);
+        const float i0 = sampleGrayBilinear(prev_pyr[l], u0, v0);
+        if (i1 < 0.0F || i0 < 0.0F) {
+          continue;
+        }
+        float gx = 0.0F, gy = 0.0F;
+        if (!grayGradient(cur_pyr[l], u1, v1, gx, gy)) {
+          continue;
+        }
+        // dπ/dp
+        const double iz = 1.0 / p1.z();
+        Eigen::Matrix<double, 2, 3> dpi;
+        dpi << fx * iz, 0.0, -fx * p1.x() * iz * iz,
+               0.0, fy * iz, -fy * p1.y() * iz * iz;
+        // dp_c/dξ = [-[p1]_×, I]（相机系左扰动，6 DoF：旋转 + 平移）
+        Eigen::Matrix3d skew_p;
+        skew_p << 0.0, -p1.z(), p1.y(),
+                  p1.z(), 0.0, -p1.x(),
+                  -p1.y(), p1.x(), 0.0;
+        Eigen::Matrix<double, 3, 6> dpdxi;
+        dpdxi.block<3, 3>(0, 0) = -skew_p;
+        dpdxi.block<3, 3>(0, 3) = Eigen::Matrix3d::Identity();
+        const Eigen::RowVector2d g(static_cast<double>(gx), static_cast<double>(gy));
+        const Eigen::Matrix<double, 1, 6> J = g * dpi * dpdxi;
+        const double r = static_cast<double>(i1 - i0);
+        const double abs_r = std::abs(r);
+        const double huber = abs_r <= 12.0 ? 1.0 : 12.0 / abs_r;
+        H += huber * J.transpose() * J;
+        b += huber * J.transpose() * r;
+        ++used;
+      }
+      if (used < 60) {
+        break;
+      }
+      // 平移自由度在平面场景里偏弱，加一点相对阻尼避免 z 方向被噪声推飞。
+      const double damp = 1e-3 * H.trace() / 6.0;
+      H.block<3, 3>(3, 3).diagonal().array() += damp;
+      const Eigen::Matrix<double, 6, 1> delta = -H.ldlt().solve(b);
+      if (!delta.allFinite()) {
+        break;
+      }
+      Eigen::Vector3d d_rot = delta.head<3>();
+      Eigen::Vector3d d_trans = delta.tail<3>();
+      double step_rot = d_rot.norm();
+      double step_trans = d_trans.norm();
+      if (step_rot > opt_.photo_max_step_rad) {
+        d_rot *= opt_.photo_max_step_rad / step_rot;
+        step_rot = opt_.photo_max_step_rad;
+      }
+      if (step_trans > opt_.photo_max_trans_step) {
+        d_trans *= opt_.photo_max_trans_step / step_trans;
+        step_trans = opt_.photo_max_trans_step;
+      }
+      if (total_rot + step_rot > opt_.photo_max_total_rad ||
+          total_trans + step_trans > opt_.photo_max_total_trans) {
+        break;
+      }
+      total_rot += step_rot;
+      total_trans += step_trans;
+      // T' = Exp(ξ) T：先转再平移（平移项为 v）。
+      const Eigen::Matrix3d R_inc = so3Exp(d_rot);
+      T_cw.block<3, 3>(0, 0) = R_inc * T_cw.block<3, 3>(0, 0);
+      T_cw.block<3, 3>(0, 0) = Eigen::Quaterniond(T_cw.block<3, 3>(0, 0)).normalized()
+                                   .toRotationMatrix();
+      T_cw.block<3, 1>(0, 3) = R_inc * T_cw.block<3, 1>(0, 3) + d_trans;
+      if (step_rot < 5e-4 && step_trans < 5e-4) {
+        break;
+      }
+    }
+  }
+
+  ok = used >= 60;
+  if (!ok) {
+    return T_wc_init;
+  }
+  Eigen::Matrix4d T_wc_ref = T_cw.inverse();
+  // ---- 修正量 EMA：T_refined = Δ * T_init，对 Δ 做时间平滑后再应用 ----
+  const Eigen::Matrix4d delta_now = T_wc_ref * T_wc_init.inverse();
+  double alpha = 1.0;
+  if (photo_corr_valid_ && opt_.photo_ema_tau > 1e-3) {
+    const double gap = t_cloud - photo_corr_stamp_;
+    if (gap > 0.0 && gap < 0.5) {
+      alpha = 1.0 - std::exp(-gap / opt_.photo_ema_tau);
+    }
+  }
+  if (!photo_corr_valid_ || alpha >= 1.0) {
+    photo_corr_delta_ = delta_now;
+  } else {
+    Eigen::Quaterniond q_old(photo_corr_delta_.block<3, 3>(0, 0));
+    Eigen::Quaterniond q_new(delta_now.block<3, 3>(0, 0));
+    if (q_old.dot(q_new) < 0.0) {
+      q_new.coeffs() = -q_new.coeffs();
+    }
+    const Eigen::Quaterniond q = q_old.slerp(alpha, q_new).normalized();
+    Eigen::Vector3d t = (1.0 - alpha) * photo_corr_delta_.block<3, 1>(0, 3) +
+                        alpha * delta_now.block<3, 1>(0, 3);
+    photo_corr_delta_.block<3, 3>(0, 0) = q.toRotationMatrix();
+    photo_corr_delta_.block<3, 1>(0, 3) = t;
+  }
+  // 平滑后仍限幅，防止长时间累积到不合理量级。
+  double corr_rot = Eigen::AngleAxisd(photo_corr_delta_.block<3, 3>(0, 0)).angle();
+  Eigen::Vector3d corr_t = photo_corr_delta_.block<3, 1>(0, 3);
+  if (corr_rot > opt_.photo_max_total_rad) {
+    photo_corr_delta_.block<3, 3>(0, 0) =
+        Eigen::AngleAxisd(opt_.photo_max_total_rad,
+                          Eigen::AngleAxisd(photo_corr_delta_.block<3, 3>(0, 0)).axis())
+            .toRotationMatrix();
+    corr_rot = opt_.photo_max_total_rad;
+  }
+  if (corr_t.norm() > opt_.photo_max_total_trans) {
+    corr_t *= opt_.photo_max_total_trans / corr_t.norm();
+    photo_corr_delta_.block<3, 1>(0, 3) = corr_t;
+  }
+  photo_corr_stamp_ = t_cloud;
+  photo_corr_valid_ = true;
+
+  char buf[224];
+  std::snprintf(buf, sizeof(buf),
+                "[光度精修] 本帧 转角=%.1f mrad 平移=%.1f mm α=%.2f | 平滑后 转角=%.1f mrad "
+                "平移=%.1f mm 内点=%d",
+                total_rot * 1000.0, total_trans * 1000.0, alpha, corr_rot * 1000.0,
+                corr_t.norm() * 1000.0, used);
+  logThrottled("photo_refine", 1000, LogLevel::kInfo, buf);
+  return photo_corr_delta_ * T_wc_init;
+}
+
+Eigen::Matrix4d VisualPipeline::refineColorPoseMap(
+    const cv::Mat& gray_cur, const Eigen::Matrix4d& T_wl_cloud,
+    const std::vector<Eigen::Vector3f>& points_lidar, const Eigen::Matrix4d& T_wc_init,
+    bool& ok) {
+  ok = false;
+  if (map_gray_.empty() || gray_cur.empty()) {
+    return T_wc_init;
+  }
+  static const double kMapInv = map_gray_inv_;
+
+  // 采样点 + 地图灰度参考；只保留能在地图里查到颜色的点。
+  const std::size_t stride = std::max<std::size_t>(1, points_lidar.size() / 2500);
+  std::vector<Eigen::Vector3d> pts_w;
+  std::vector<float> ref_gray;
+  pts_w.reserve(points_lidar.size() / stride + 1);
+  ref_gray.reserve(points_lidar.size() / stride + 1);
+  const Eigen::Matrix3d Rw = T_wl_cloud.block<3, 3>(0, 0);
+  const Eigen::Vector3d tw = T_wl_cloud.block<3, 1>(0, 3);
+  for (std::size_t i = 0; i < points_lidar.size(); i += stride) {
+    const Eigen::Vector3d p_l = points_lidar[i].cast<double>();
+    if (p_l.norm() < 0.5 || p_l.norm() > 40.0) {
+      continue;
+    }
+    const Eigen::Vector3d pw = Rw * p_l + tw;
+    const std::int32_t ix = static_cast<std::int32_t>(std::floor(pw.x() * kMapInv));
+    const std::int32_t iy = static_cast<std::int32_t>(std::floor(pw.y() * kMapInv));
+    const std::int32_t iz = static_cast<std::int32_t>(std::floor(pw.z() * kMapInv));
+    const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(ix)) << 42) ^
+                              (static_cast<std::uint64_t>(static_cast<std::uint32_t>(iy)) << 21) ^
+                              static_cast<std::uint64_t>(static_cast<std::uint32_t>(iz));
+    const auto it = map_gray_.find(key);
+    if (it == map_gray_.end()) {
+      continue;
+    }
+    pts_w.push_back(pw);
+    ref_gray.push_back(it->second);
+  }
+  if (pts_w.size() < 200) {
+    return T_wc_init;
+  }
+
+  Eigen::Matrix4d T_cw = T_wc_init.inverse();
+  double bias = 0.0;  // 曝光/增益偏差（灰度级）
+  double total_rot = 0.0, total_trans = 0.0;
+  int used = 0;
+
+  for (int l = 1; l >= 0; --l) {
+    const double s = std::pow(0.5, l);
+    const double fx = intrinsics_.fx * s, fy = intrinsics_.fy * s;
+    const double cx = intrinsics_.cx * s, cy = intrinsics_.cy * s;
+    cv::Mat img = l == 0 ? gray_cur : cv::Mat();
+    if (l > 0) {
+      cv::pyrDown(gray_cur, img);
+    }
+    const int w = img.cols, h = img.rows;
+    for (int it = 0; it < opt_.photo_max_iter; ++it) {
+      Eigen::Matrix<double, 7, 7> H = Eigen::Matrix<double, 7, 7>::Zero();
+      Eigen::Matrix<double, 7, 1> b = Eigen::Matrix<double, 7, 1>::Zero();
+      used = 0;
+      for (std::size_t i = 0; i < pts_w.size(); ++i) {
+        const Eigen::Vector3d p1 = T_cw.block<3, 3>(0, 0) * pts_w[i] + T_cw.block<3, 1>(0, 3);
+        if (p1.z() < 0.3) continue;
+        const float u = static_cast<float>(fx * p1.x() / p1.z() + cx);
+        const float v = static_cast<float>(fy * p1.y() / p1.z() + cy);
+        if (u < 6 || v < 6 || u > w - 7 || v > h - 7) continue;
+        const float iv = sampleGrayBilinear(img, u, v);
+        if (iv < 0.0F) continue;
+        float gx = 0, gy = 0;
+        if (!grayGradient(img, u, v, gx, gy)) continue;
+        const double iz = 1.0 / p1.z();
+        Eigen::Matrix<double, 2, 3> dpi;
+        dpi << fx * iz, 0.0, -fx * p1.x() * iz * iz,
+               0.0, fy * iz, -fy * p1.y() * iz * iz;
+        Eigen::Matrix3d skew_p;
+        skew_p << 0.0, -p1.z(), p1.y(),
+                  p1.z(), 0.0, -p1.x(),
+                  -p1.y(), p1.x(), 0.0;
+        Eigen::Matrix<double, 3, 6> dpdxi;
+        dpdxi.block<3, 3>(0, 0) = -skew_p;
+        dpdxi.block<3, 3>(0, 3) = Eigen::Matrix3d::Identity();
+        const Eigen::Matrix<double, 1, 6> J6 = (Eigen::RowVector2d(gx, gy) * dpi * dpdxi);
+        Eigen::Matrix<double, 1, 7> J;
+        J.head<6>() = J6;
+        J(6) = -1.0;  // ∂r/∂bias
+        const double r = static_cast<double>(iv) - ref_gray[i] - bias;
+        const double abs_r = std::abs(r);
+        const double huber = abs_r <= 15.0 ? 1.0 : 15.0 / abs_r;
+        H += huber * J.transpose() * J;
+        b += huber * J.transpose() * r;
+        ++used;
+      }
+      if (used < 200) break;
+      const double damp = 1e-3 * H.trace() / 7.0;
+      H.block<3, 3>(3, 3).diagonal().array() += damp;
+      const Eigen::Matrix<double, 7, 1> delta = -H.ldlt().solve(b);
+      if (!delta.allFinite()) break;
+      Eigen::Vector3d d_rot = delta.head<3>();
+      Eigen::Vector3d d_trans = delta.segment<3>(3);
+      double sr = d_rot.norm(), st = d_trans.norm();
+      if (sr > opt_.photo_max_step_rad) { d_rot *= opt_.photo_max_step_rad / sr; sr = opt_.photo_max_step_rad; }
+      if (st > opt_.photo_max_trans_step) { d_trans *= opt_.photo_max_trans_step / st; st = opt_.photo_max_trans_step; }
+      if (total_rot + sr > opt_.photo_max_total_rad || total_trans + st > opt_.photo_max_total_trans) break;
+      total_rot += sr;
+      total_trans += st;
+      const Eigen::Matrix3d R_inc = so3Exp(d_rot);
+      T_cw.block<3, 3>(0, 0) = R_inc * T_cw.block<3, 3>(0, 0);
+      T_cw.block<3, 3>(0, 0) =
+          Eigen::Quaterniond(T_cw.block<3, 3>(0, 0)).normalized().toRotationMatrix();
+      T_cw.block<3, 1>(0, 3) = R_inc * T_cw.block<3, 1>(0, 3) + d_trans;
+      bias += delta(6);
+      if (sr < 5e-4 && st < 5e-4) break;
+    }
+  }
+
+  ok = used >= 200;
+  if (!ok) return T_wc_init;
+  char buf[192];
+  std::snprintf(buf, sizeof(buf),
+                "[地图对齐] 转角=%.1f mrad 平移=%.1f mm 偏置=%.1f 内点=%d", total_rot * 1000.0,
+                total_trans * 1000.0, bias, used);
+  logThrottled("photo_map", 1000, LogLevel::kInfo, buf);
+  return T_cw.inverse();
+}
+
+void VisualPipeline::updatePhotoReference(const cv::Mat& gray_cur,
+                                          const Eigen::Matrix4d& T_wc) {
+  photo_prev_gray_ = gray_cur.clone();
+  photo_prev_T_cw_ = T_wc.inverse();
+  photo_prev_stamp_ = last_colored_cloud_stamp_;
+  photo_prev_valid_ = !gray_cur.empty();
+}
+
 bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSnapshot& snap) {
   const double t_cloud = frame.t_cloud;
   const double t_img = frame.t_img;
@@ -1367,7 +1790,38 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
 
   // 统一时间基准：相机位姿取 t_img，点云世界系变换取 t_cloud。
   colorizer::ColorizerPipeline::Options options = colorizer_options_;
-  const Eigen::Matrix4d T_wc_img = T_wl_img * T_lc_;
+  Eigen::Matrix4d T_wc_img = T_wl_img * T_lc_;
+  Eigen::Matrix4d T_wl_use = T_wl_cloud;
+  std::vector<colorizer::PoseSample> color_poses = snap.poses;
+  cv::Mat gray_for_photo;
+  if (opt_.photo_refine && !frame.image.empty()) {
+    cv::cvtColor(frame.image, gray_for_photo, cv::COLOR_BGR2GRAY);
+    bool ok = false;
+    if (opt_.photo_map_anchor) {
+      // 地图锚定：绝对参考，慢漂移显式可见；结果同时用于着色与建图。
+      T_wc_img = refineColorPoseMap(gray_for_photo, T_wl_cloud, frame.points_lidar,
+                                    T_wc_img, ok);
+      if (ok) {
+        T_wl_use = T_wc_img * T_lc_.inverse();
+        color_poses.clear();
+        color_poses.push_back(colorizer::PoseSample{t_cloud - 1e-3, T_wl_use});
+        color_poses.push_back(colorizer::PoseSample{t_cloud + 1e-3, T_wl_use});
+      }
+    } else {
+      const double photo_dt = t_cloud - photo_prev_stamp_;
+      if (photo_dt > 0.0 && photo_dt <= 0.5) {
+        T_wc_img = refineColorPose(gray_for_photo, t_cloud, T_wl_cloud,
+                                   frame.points_lidar, T_wc_img, ok);
+      }
+      if (ok && opt_.photo_refine_geometry) {
+        T_wl_use = T_wc_img * T_lc_.inverse();
+        color_poses.clear();
+        color_poses.push_back(colorizer::PoseSample{t_cloud - 1e-3, T_wl_use});
+        color_poses.push_back(colorizer::PoseSample{t_cloud + 1e-3, T_wl_use});
+      }
+      updatePhotoReference(gray_for_photo, ok ? T_wc_img : (T_wl_img * T_lc_));
+    }
+  }
   options.T_cl = T_wc_img.inverse();  // 实现语义为 T_cw
 
   colorizer::TimedImage image;
@@ -1381,7 +1835,7 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   const colorizer::ColorizerPipeline pipeline(options);
   const auto t_proj0 = std::chrono::steady_clock::now();
   const std::vector<colorizer::ColoredPoint> colored =
-      pipeline.process(frame.points_lidar, point_stamps, images_for_frame, snap.poses);
+      pipeline.process(frame.points_lidar, point_stamps, images_for_frame, color_poses);
   const auto t_proj1 = std::chrono::steady_clock::now();
   if (colored.empty()) {
     char buf[160];
@@ -1411,7 +1865,11 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   }
 
   // 累积到世界系彩色地图（定时器/析构时统一写 PCD）。
-  accumulateColoredMap(colored, t_cloud, snap);
+  accumulateColoredMap(colored, t_cloud, snap,
+                       (opt_.photo_refine &&
+                        (opt_.photo_refine_geometry || opt_.photo_map_anchor))
+                           ? &T_wl_use
+                           : nullptr);
   // 本帧没拿到颜色的点（视场外/遮挡/采样失败）进未染色地图。
   if (save_uncolored_) {
     std::vector<Eigen::Vector3f> rest;
@@ -1557,7 +2015,7 @@ void VisualPipeline::publishColoredCloud(
 
 void VisualPipeline::accumulateColoredMap(
     const std::vector<colorizer::ColoredPoint>& points, double stamp,
-    const ColorSnapshot& snap) {
+    const ColorSnapshot& snap, const Eigen::Matrix4d* T_wl_override) {
   if (points.empty()) {
     return;
   }
@@ -1575,24 +2033,51 @@ void VisualPipeline::accumulateColoredMap(
   }
 
   // 与彩色流水线保持一致：点已去畸变到扫描帧头，这里只需在 stamp 时刻取一次 T_wl。
-  colorizer::LidarPoseInterpolator interp(
-      colorizer::LidarPoseInterpolator::Options{kPoseHistoryMaxGapSec});
-  for (const auto& sample : snap.poses) {
-    interp.addSample(sample);
-  }
   Eigen::Matrix4d T_wl = Eigen::Matrix4d::Identity();
-  if (!interp.poseAt(stamp, T_wl)) {
-    // 禁止回退到最新位姿：那会把点云搬到错误时刻的世界系，产生跨帧错位的"重影"。
-    stat_drop_accum_.fetch_add(1, std::memory_order_relaxed);
-    char buf[160];
-    std::snprintf(buf, sizeof(buf), "彩色[丢弃] 累积位姿插值失败: stamp=%.4f 缓存=%zu",
-                  stamp, snap.poses.size());
-    logThrottled("drop_accum", 5000, LogLevel::kWarn, buf);
-    return;
+  if (T_wl_override != nullptr) {
+    // 光度精修后的位姿：着色与建图使用同一位姿，避免纹理/几何分家。
+    T_wl = *T_wl_override;
+  } else {
+    colorizer::LidarPoseInterpolator interp(
+        colorizer::LidarPoseInterpolator::Options{kPoseHistoryMaxGapSec});
+    for (const auto& sample : snap.poses) {
+      interp.addSample(sample);
+    }
+    if (!interp.poseAt(stamp, T_wl)) {
+      // 禁止回退到最新位姿：那会把点云搬到错误时刻的世界系，产生跨帧错位的"重影"。
+      stat_drop_accum_.fetch_add(1, std::memory_order_relaxed);
+      char buf[160];
+      std::snprintf(buf, sizeof(buf), "彩色[丢弃] 累积位姿插值失败: stamp=%.4f 缓存=%zu",
+                    stamp, snap.poses.size());
+      logThrottled("drop_accum", 5000, LogLevel::kWarn, buf);
+      return;
+    }
   }
 
   const Eigen::Matrix3d R = T_wl.block<3, 3>(0, 0);
   const Eigen::Vector3d t = T_wl.block<3, 1>(0, 3);
+
+  // ---- 地图锚定光度对齐用的灰度哈希：只存灰度，3 cm 体素，滑动平均 ----
+  if (opt_.photo_map_anchor && !map_gray_frozen_) {
+    const double kMapInv = map_gray_inv_;
+    for (const auto& cp : points) {
+      if (cp.quality <= 0.0F) continue;
+      const Eigen::Vector3d pw = R * cp.xyz.cast<double>() + t;
+      const std::int32_t ix = static_cast<std::int32_t>(std::floor(pw.x() * kMapInv));
+      const std::int32_t iy = static_cast<std::int32_t>(std::floor(pw.y() * kMapInv));
+      const std::int32_t iz = static_cast<std::int32_t>(std::floor(pw.z() * kMapInv));
+      const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(ix)) << 42) ^
+                                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(iy)) << 21) ^
+                                static_cast<std::uint64_t>(static_cast<std::uint32_t>(iz));
+      const float gray = 0.299F * cp.rgb.x() + 0.587F * cp.rgb.y() + 0.114F * cp.rgb.z();
+      auto it = map_gray_.find(key);
+      if (it == map_gray_.end()) {
+        map_gray_.emplace(key, gray);
+      } else {
+        it->second = 0.8F * it->second + 0.2F * gray;
+      }
+    }
+  }
 
   // ---- 时间中位数：只统计颜色，几何仍按原逻辑全量 append ----
   if (median_map_.enabled()) {
@@ -1785,6 +2270,94 @@ void VisualPipeline::saveNNColoredMap() {
   }
 }
 
+std::size_t VisualPipeline::applyVoxelOutlierFilter(
+    pcl::PointCloud<pcl::PointXYZRGB>& cloud) const {
+  if (!opt_.voxel_outlier_filter || cloud.size() < 16) {
+    return 0;
+  }
+  // 2cm 体素分桶：key = iy<<42 | iz<<21 | ix，各 21bit（±21 km 内无碰撞）。
+  // 密度剪枝：悬浮杂点在体素尺度上孤立（所在体素及 26 邻域总点数少），
+  // 墙面/文字点连续密集。对"每个体素"先算 27 邻域总点数，再逐点判删。
+  constexpr double kInv = 1.0 / 0.02;
+  constexpr std::int64_t kOff = 1 << 20;
+  constexpr std::uint64_t kMask = (1ull << 21) - 1;
+  const int min_nb = opt_.voxel_outlier_min_nb;
+
+  struct VoxelInfo {
+    std::vector<std::uint32_t> idx;
+    int nb_total = 0;
+  };
+  std::unordered_map<std::uint64_t, VoxelInfo> grid;
+  grid.reserve(cloud.size() / 2 + 8);
+  for (std::uint32_t i = 0; i < cloud.size(); ++i) {
+    const auto& p = cloud.points[i];
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+      continue;
+    }
+    const std::int64_t ix =
+        static_cast<std::int64_t>(std::floor(p.x * kInv)) + kOff;
+    const std::int64_t iy =
+        static_cast<std::int64_t>(std::floor(p.y * kInv)) + kOff;
+    const std::int64_t iz =
+        static_cast<std::int64_t>(std::floor(p.z * kInv)) + kOff;
+    const std::uint64_t key = ((static_cast<std::uint64_t>(iy) & kMask) << 42) |
+                              ((static_cast<std::uint64_t>(iz) & kMask) << 21) |
+                              (static_cast<std::uint64_t>(ix) & kMask);
+    grid[key].idx.push_back(i);
+  }
+  for (const auto& kv : grid) {
+    const std::uint64_t k = kv.first;
+    const std::uint64_t iy = (k >> 42) & kMask;
+    const std::uint64_t iz = (k >> 21) & kMask;
+    const std::uint64_t ix = k & kMask;
+    int total = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dz = -1; dz <= 1; ++dz) {
+        for (int dx = -1; dx <= 1; ++dx) {
+          // 邻域坐标回绕在 ±21 km 内不发生（各 21bit，偏移 ±1 只影响低位进位；
+          // ix 边界处的进位会撞到 iy 低位，但实际场景坐标远离 ±21 km 边界）。
+          const std::uint64_t nk =
+              (((iy + dy) & kMask) << 42) | (((iz + dz) & kMask) << 21) |
+              ((ix + dx) & kMask);
+          auto it = grid.find(nk);
+          if (it != grid.end()) {
+            total += static_cast<int>(it->second.idx.size());
+          }
+        }
+      }
+    }
+    grid[k].nb_total = total;
+  }
+
+  std::vector<bool> removed(cloud.size(), false);
+  std::size_t n_removed = 0;
+  for (const auto& kv : grid) {
+    if (kv.second.nb_total >= min_nb) {
+      continue;
+    }
+    for (auto i : kv.second.idx) {
+      removed[i] = true;
+      ++n_removed;
+    }
+  }
+  if (n_removed == 0) {
+    return 0;
+  }
+  // 原地压缩（保序），只挪未删点
+  std::size_t w = 0;
+  for (std::size_t i = 0; i < cloud.size(); ++i) {
+    if (!removed[i]) {
+      if (w != i) {
+        cloud.points[w] = cloud.points[i];
+      }
+      ++w;
+    }
+  }
+  cloud.points.resize(w);
+  cloud.width = static_cast<std::uint32_t>(w);
+  return n_removed;
+}
+
 void VisualPipeline::saveColoredMap() {
   if (colored_map_.empty() || colored_map_.size() == pcd_saved_points_) {
     return;
@@ -1820,11 +2393,15 @@ void VisualPipeline::saveColoredMap() {
   colored_map_.width = static_cast<std::uint32_t>(colored_map_.size());
   colored_map_.height = 1;
   colored_map_.is_dense = false;
+  const std::size_t filtered = applyVoxelOutlierFilter(colored_map_);
   if (pcl::io::savePCDFileBinary(path, colored_map_) == 0) {
     pcd_saved_points_ = colored_map_.size();
     log(LogLevel::kInfo, "彩色地图已保存: " + path + "（" +
                              std::to_string(colored_map_.size()) + " 点，世界系" +
-                             (median_map_.enabled() ? "，时间中位数回填色" : "") + "）");
+                             (median_map_.enabled() ? "，时间中位数回填色" : "") +
+                             (filtered > 0 ? ("，体素离群滤除 " + std::to_string(filtered) + " 点")
+                                           : "") +
+                             "）");
   } else {
     logThrottled("pcd_save", 5000, LogLevel::kWarn, "保存 PCD 失败: " + path);
   }

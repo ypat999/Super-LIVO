@@ -164,6 +164,36 @@ Eigen::Vector3d so3Log(const Eigen::Matrix3d& R) {
   return aa.angle() * aa.axis();
 }
 
+/// 双线性灰度采样；越界返回 -1。（移植自 A 臂，地图锚定直接法用）
+inline float sampleGrayBilinear(const cv::Mat& img, float u, float v) {
+  const int x0 = static_cast<int>(std::floor(u));
+  const int y0 = static_cast<int>(std::floor(v));
+  if (x0 < 0 || y0 < 0 || x0 + 1 >= img.cols || y0 + 1 >= img.rows) {
+    return -1.0F;
+  }
+  const float ax = u - static_cast<float>(x0);
+  const float ay = v - static_cast<float>(y0);
+  const auto* r0 = img.ptr<std::uint8_t>(y0);
+  const auto* r1 = img.ptr<std::uint8_t>(y0 + 1);
+  return (1.0F - ax) * (1.0F - ay) * r0[x0] + ax * (1.0F - ay) * r0[x0 + 1] +
+         (1.0F - ax) * ay * r1[x0] + ax * ay * r1[x0 + 1];
+}
+
+/// 3x3 图像块中心差分梯度；越界返回 false。
+inline bool grayGradient(const cv::Mat& img, float u, float v, float& gx, float& gy) {
+  const int x = static_cast<int>(std::lround(u));
+  const int y = static_cast<int>(std::lround(v));
+  if (x < 1 || y < 1 || x + 1 >= img.cols || y + 1 >= img.rows) {
+    return false;
+  }
+  const auto* rm = img.ptr<std::uint8_t>(y);
+  const auto* ru = img.ptr<std::uint8_t>(y - 1);
+  const auto* rd = img.ptr<std::uint8_t>(y + 1);
+  gx = 0.5F * (static_cast<float>(rm[x + 1]) - static_cast<float>(rm[x - 1]));
+  gy = 0.5F * (static_cast<float>(rd[x]) - static_cast<float>(ru[x]));
+  return true;
+}
+
 // ===========================================================================
 // 临时探针（只为回答"B 为什么只出 52 帧"，不参与任何估计，可整块删除）。
 // 单线程 executor ⇒ 全部用文件级静态变量，无需加锁。
@@ -954,6 +984,45 @@ void VisualPipeline::loadParameters() {
   colorizer_options_.rgb.bilinear = params_.getBool("color.bilinear", true);
   colorizer_options_.rgb.keep_best_quality = params_.getBool("color.keep_best_quality", true);
   colorizer_options_.rgb.min_quality = params_.getFloat("color.min_quality", 0.2F);
+
+  // ---- 地图锚定（移植自 A 臂 color.photo_map_anchor）----
+  // 自建模式：map_gray_ 在 accumulateColoredMap 里随彩色地图累积（3 cm 体素 EMA）；
+  // 两遍法：color.photo_anchor_pcd 非空时载入第一遍彩色地图，1 cm 体素、冻结不再更新。
+  color_photo_map_anchor_ = params_.getBool("color.photo_map_anchor", false);
+  color_photo_anchor_pcd_ = params_.getString("color.photo_anchor_pcd", "");
+  if (!color_photo_anchor_pcd_.empty()) {
+    pcl::PointCloud<pcl::PointXYZRGB>::Ptr anchor(new pcl::PointCloud<pcl::PointXYZRGB>);
+    if (pcl::io::loadPCDFile(color_photo_anchor_pcd_, *anchor) == 0) {
+      map_gray_inv_ = 1.0 / 0.01;
+      map_gray_.reserve(anchor->size() / 4 + 16);
+      for (const auto& p : anchor->points) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+        const std::int32_t ix = static_cast<std::int32_t>(std::floor(p.x * map_gray_inv_));
+        const std::int32_t iy = static_cast<std::int32_t>(std::floor(p.y * map_gray_inv_));
+        const std::int32_t iz = static_cast<std::int32_t>(std::floor(p.z * map_gray_inv_));
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(ix)) << 42) ^
+            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(iy)) << 21) ^
+            static_cast<std::uint64_t>(static_cast<std::uint32_t>(iz));
+        const float gray = 0.299F * p.r + 0.587F * p.g + 0.114F * p.b;
+        auto it = map_gray_.find(key);
+        if (it == map_gray_.end()) {
+          map_gray_.emplace(key, gray);
+        } else {
+          it->second = 0.8F * it->second + 0.2F * gray;
+        }
+      }
+      map_gray_frozen_ = true;
+      logf(LogLevel::kInfo, "锚点地图已载入（冻结）: %s 点=%zu 体素=%zu",
+           color_photo_anchor_pcd_.c_str(), anchor->size(), map_gray_.size());
+    } else {
+      logf(LogLevel::kWarn, "锚点地图载入失败: %s", color_photo_anchor_pcd_.c_str());
+    }
+  }
+  if (color_photo_map_anchor_) {
+    logf(LogLevel::kInfo, "地图锚定=开（体素=%.0f cm%s）", 100.0 / map_gray_inv_,
+         map_gray_frozen_ ? "，两遍法冻结" : "，自建累积");
+  }
 
   // 相机位姿源（官方口径）：点云世界变换用 LIO 位姿，相机位姿用 VIO 光度修正后的位姿。
   // 留空表示与 odom_topic 同源（旧行为）。订阅由 app 负责，这里只做提示。
@@ -2345,7 +2414,29 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
   }
 
   colorizer::ColorizerPipeline::Options options = colorizer_options_;
-  const Eigen::Matrix4d T_wc_img = T_wl_img * T_lc_;
+  Eigen::Matrix4d T_wc_img = T_wl_img * T_lc_;
+
+  // ---- 地图锚定（移植自 A 臂 photo_map_anchor）：当前帧图像与灰度锚点地图做
+  // 直接法对齐。绝对参考不含逐帧差分，慢漂移显式出现在残差里；精修位姿同时
+  // 用于取色与建图累积，避免"取色/几何分家"产生纹理与几何的系统性错位。 ----
+  Eigen::Matrix4d T_wl_use = Eigen::Matrix4d::Identity();
+  std::vector<colorizer::PoseSample> anchor_poses;
+  bool pose_refined = false;
+  if (color_photo_map_anchor_ && !frame.image.empty() && !map_gray_.empty()) {
+    cv::Mat gray_anchor;
+    cv::cvtColor(frame.image, gray_anchor, cv::COLOR_BGR2GRAY);
+    // 点已去畸变到扫描帧头：对齐用 t_cloud 时刻的世界系点（与 A 臂同口径）。
+    Eigen::Matrix4d T_wl_cloud = T_wl_img;
+    poseAtStamp(t_cloud, T_wl_cloud);
+    bool ok = false;
+    T_wc_img = refineColorPoseMap(gray_anchor, T_wl_cloud, frame.points_lidar, T_wc_img, ok);
+    if (ok) {
+      T_wl_use = T_wc_img * T_lc_.inverse();
+      anchor_poses.push_back(colorizer::PoseSample{t_cloud - 1e-3, T_wl_use});
+      anchor_poses.push_back(colorizer::PoseSample{t_cloud + 1e-3, T_wl_use});
+      pose_refined = true;
+    }
+  }
   options.T_cl = T_wc_img.inverse();
 
   // 只把选中的图像交给流水线，时间戳按"配对时刻"给出（流水线只用它判断同步窗口）。
@@ -2363,7 +2454,8 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
   const colorizer::ColorizerPipeline pipeline(options);
   const auto t_pipe0 = std::chrono::steady_clock::now();
   const std::vector<colorizer::ColoredPoint> colored =
-      pipeline.process(frame.points_lidar, point_stamps, images_for_frame, pose_cache_);
+      pipeline.process(frame.points_lidar, point_stamps, images_for_frame,
+                       pose_refined ? anchor_poses : pose_cache_);
   g_probe.ms_colorize.add(probeMs(t_pipe0));
   if (colored.empty()) {
     logfThrottled(LogLevel::kWarn, 5000,
@@ -2387,12 +2479,142 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
 
   g_probe.ms_colored_pts.add(static_cast<double>(colored_count));
   const auto t_acc0 = std::chrono::steady_clock::now();
-  accumulateColoredMap(colored, t_cloud);
+  accumulateColoredMap(colored, t_cloud, pose_refined ? &T_wl_use : nullptr);
   g_probe.ms_accum_map.add(probeMs(t_acc0));
   const auto t_pub0 = std::chrono::steady_clock::now();
   publishColoredCloud(colored, t_cloud);
   g_probe.ms_pub_cloud.add(probeMs(t_pub0));
   return true;
+}
+
+/// 地图锚定光度对齐（移植自 A 臂 refineColorPoseMap，逐行等价）：
+/// 采样当前帧 LiDAR 点 → 投影到图像 → 与锚点地图灰度做直接法 GN（7 DoF：
+/// 6 位姿 + 曝光偏差），Huber 15、两级金字塔、步长/总量限幅。
+/// 返回精修后的 T_wc；失败时 ok=false 并返回原位姿。
+Eigen::Matrix4d VisualPipeline::refineColorPoseMap(
+    const cv::Mat& gray_cur, const Eigen::Matrix4d& T_wl_cloud,
+    const std::vector<Eigen::Vector3f>& points_lidar, const Eigen::Matrix4d& T_wc_init,
+    bool& ok) {
+  ok = false;
+  if (map_gray_.empty() || gray_cur.empty()) {
+    return T_wc_init;
+  }
+  const double kMapInv = map_gray_inv_;
+
+  // 采样点 + 地图灰度参考；只保留能在地图里查到灰度的点。
+  const std::size_t stride = std::max<std::size_t>(1, points_lidar.size() / 2500);
+  std::vector<Eigen::Vector3d> pts_w;
+  std::vector<float> ref_gray;
+  pts_w.reserve(points_lidar.size() / stride + 1);
+  ref_gray.reserve(points_lidar.size() / stride + 1);
+  const Eigen::Matrix3d Rw = T_wl_cloud.block<3, 3>(0, 0);
+  const Eigen::Vector3d tw = T_wl_cloud.block<3, 1>(0, 3);
+  for (std::size_t i = 0; i < points_lidar.size(); i += stride) {
+    const Eigen::Vector3d p_l = points_lidar[i].cast<double>();
+    if (p_l.norm() < 0.5 || p_l.norm() > 40.0) {
+      continue;
+    }
+    const Eigen::Vector3d pw = Rw * p_l + tw;
+    const std::int32_t ix = static_cast<std::int32_t>(std::floor(pw.x() * kMapInv));
+    const std::int32_t iy = static_cast<std::int32_t>(std::floor(pw.y() * kMapInv));
+    const std::int32_t iz = static_cast<std::int32_t>(std::floor(pw.z() * kMapInv));
+    const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(ix)) << 42) ^
+                              (static_cast<std::uint64_t>(static_cast<std::uint32_t>(iy)) << 21) ^
+                              static_cast<std::uint64_t>(static_cast<std::uint32_t>(iz));
+    const auto it = map_gray_.find(key);
+    if (it == map_gray_.end()) {
+      continue;
+    }
+    pts_w.push_back(pw);
+    ref_gray.push_back(it->second);
+  }
+  if (pts_w.size() < 200) {
+    return T_wc_init;
+  }
+
+  Eigen::Matrix4d T_cw = T_wc_init.inverse();
+  double bias = 0.0;  // 曝光/增益偏差（灰度级）
+  double total_rot = 0.0, total_trans = 0.0;
+  int used = 0;
+  // 步长/总量限幅（A 臂默认：每步 rot 0.02 rad / trans 3 cm，单帧 rot 0.05 / trans 30 cm）。
+  constexpr double kMaxStepRad = 0.02, kMaxTotalRad = 0.05;
+  constexpr double kMaxStepTrans = 0.03, kMaxTotalTrans = 0.30;
+  constexpr int kMaxIter = 6;
+
+  for (int l = 1; l >= 0; --l) {
+    const double s = std::pow(0.5, l);
+    const double fx = intrinsics_.fx * s, fy = intrinsics_.fy * s;
+    const double cx = intrinsics_.cx * s, cy = intrinsics_.cy * s;
+    cv::Mat img = l == 0 ? gray_cur : cv::Mat();
+    if (l > 0) {
+      cv::pyrDown(gray_cur, img);
+    }
+    const int w = img.cols, h = img.rows;
+    for (int it = 0; it < kMaxIter; ++it) {
+      Eigen::Matrix<double, 7, 7> H = Eigen::Matrix<double, 7, 7>::Zero();
+      Eigen::Matrix<double, 7, 1> b = Eigen::Matrix<double, 7, 1>::Zero();
+      used = 0;
+      for (std::size_t i = 0; i < pts_w.size(); ++i) {
+        const Eigen::Vector3d p1 = T_cw.block<3, 3>(0, 0) * pts_w[i] + T_cw.block<3, 1>(0, 3);
+        if (p1.z() < 0.3) continue;
+        const float u = static_cast<float>(fx * p1.x() / p1.z() + cx);
+        const float v = static_cast<float>(fy * p1.y() / p1.z() + cy);
+        if (u < 6 || v < 6 || u > w - 7 || v > h - 7) continue;
+        const float iv = sampleGrayBilinear(img, u, v);
+        if (iv < 0.0F) continue;
+        float gx = 0, gy = 0;
+        if (!grayGradient(img, u, v, gx, gy)) continue;
+        const double iz = 1.0 / p1.z();
+        Eigen::Matrix<double, 2, 3> dpi;
+        dpi << fx * iz, 0.0, -fx * p1.x() * iz * iz,
+               0.0, fy * iz, -fy * p1.y() * iz * iz;
+        Eigen::Matrix3d skew_p;
+        skew_p << 0.0, -p1.z(), p1.y(),
+                  p1.z(), 0.0, -p1.x(),
+                  -p1.y(), p1.x(), 0.0;
+        Eigen::Matrix<double, 3, 6> dpdxi;
+        dpdxi.block<3, 3>(0, 0) = -skew_p;
+        dpdxi.block<3, 3>(0, 3) = Eigen::Matrix3d::Identity();
+        const Eigen::Matrix<double, 1, 6> J6 = (Eigen::RowVector2d(gx, gy) * dpi * dpdxi);
+        Eigen::Matrix<double, 1, 7> J;
+        J.head<6>() = J6;
+        J(6) = -1.0;  // ∂r/∂bias
+        const double r = static_cast<double>(iv) - ref_gray[i] - bias;
+        const double abs_r = std::abs(r);
+        const double huber = abs_r <= 15.0 ? 1.0 : 15.0 / abs_r;
+        H += huber * J.transpose() * J;
+        b += huber * J.transpose() * r;
+        ++used;
+      }
+      if (used < 200) break;
+      const double damp = 1e-3 * H.trace() / 7.0;
+      H.block<3, 3>(3, 3).diagonal().array() += damp;
+      const Eigen::Matrix<double, 7, 1> delta = -H.ldlt().solve(b);
+      if (!delta.allFinite()) break;
+      Eigen::Vector3d d_rot = delta.head<3>();
+      Eigen::Vector3d d_trans = delta.segment<3>(3);
+      double sr = d_rot.norm(), st = d_trans.norm();
+      if (sr > kMaxStepRad) { d_rot *= kMaxStepRad / sr; sr = kMaxStepRad; }
+      if (st > kMaxStepTrans) { d_trans *= kMaxStepTrans / st; st = kMaxStepTrans; }
+      if (total_rot + sr > kMaxTotalRad || total_trans + st > kMaxTotalTrans) break;
+      total_rot += sr;
+      total_trans += st;
+      const Eigen::Matrix3d R_inc = so3Exp(d_rot);
+      T_cw.block<3, 3>(0, 0) = R_inc * T_cw.block<3, 3>(0, 0);
+      T_cw.block<3, 3>(0, 0) =
+          Eigen::Quaterniond(T_cw.block<3, 3>(0, 0)).normalized().toRotationMatrix();
+      T_cw.block<3, 1>(0, 3) = R_inc * T_cw.block<3, 1>(0, 3) + d_trans;
+      bias += delta(6);
+      if (sr < 5e-4 && st < 5e-4) break;
+    }
+  }
+
+  ok = used >= 200;
+  if (!ok) return T_wc_init;
+  logfThrottled(LogLevel::kInfo, 1000,
+                "B[地图对齐] 转角=%.1f mrad 平移=%.1f mm 偏置=%.1f 内点=%d",
+                total_rot * 1000.0, total_trans * 1000.0, bias, used);
+  return T_cw.inverse();
 }
 
 void VisualPipeline::pushOwnPoseSample(double stamp, const Eigen::Matrix4d& T_wl_lio) {
@@ -2558,7 +2780,8 @@ void VisualPipeline::publishColoredCloud(const std::vector<colorizer::ColoredPoi
 }
 
 void VisualPipeline::accumulateColoredMap(const std::vector<colorizer::ColoredPoint>& points,
-                                       double stamp) {
+                                       double stamp,
+                                       const Eigen::Matrix4d* T_wl_override) {
   if (points.empty()) {
     return;
   }
@@ -2574,8 +2797,11 @@ void VisualPipeline::accumulateColoredMap(const std::vector<colorizer::ColoredPo
   // 与彩色流水线一致：lio/body/cloud 已去畸变，逐点时间都取扫描帧头，
   // 因此在 stamp 时刻取一次 T_wl，把点从 LiDAR 系搬到世界系。
   // 禁止回退到最新位姿：那会把点云搬到错误时刻的世界系，产生跨帧错位的"重影"。
+  // 地图锚定精修成功时用精修位姿覆盖：着色与建图同位姿，避免取色/几何分家。
   Eigen::Matrix4d T_wl = Eigen::Matrix4d::Identity();
-  if (!poseAtStamp(stamp, T_wl)) {
+  if (T_wl_override != nullptr) {
+    T_wl = *T_wl_override;
+  } else if (!poseAtStamp(stamp, T_wl)) {
     logfThrottled(LogLevel::kWarn, 5000,
                          "彩色[丢弃] 累积位姿插值失败: %.4f 缓存=%zu", stamp,
                          pose_cache_.size());
@@ -2584,6 +2810,29 @@ void VisualPipeline::accumulateColoredMap(const std::vector<colorizer::ColoredPo
 
   const Eigen::Matrix3d R = T_wl.block<3, 3>(0, 0);
   const Eigen::Vector3d t = T_wl.block<3, 1>(0, 3);
+
+  // ---- 地图锚定光度对齐用的灰度哈希：只存灰度，3 cm 体素，滑动平均 ----
+  // 两遍法（锚点 PCD 载入冻结）时不更新，保持绝对参考不变。
+  if (color_photo_map_anchor_ && !map_gray_frozen_) {
+    const double kMapInv = map_gray_inv_;
+    for (const auto& cp : points) {
+      if (cp.quality <= 0.0F) continue;
+      const Eigen::Vector3d pw = R * cp.xyz.cast<double>() + t;
+      const std::int32_t ix = static_cast<std::int32_t>(std::floor(pw.x() * kMapInv));
+      const std::int32_t iy = static_cast<std::int32_t>(std::floor(pw.y() * kMapInv));
+      const std::int32_t iz = static_cast<std::int32_t>(std::floor(pw.z() * kMapInv));
+      const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(ix)) << 42) ^
+                                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(iy)) << 21) ^
+                                static_cast<std::uint64_t>(static_cast<std::uint32_t>(iz));
+      const float gray = 0.299F * cp.rgb.x() + 0.587F * cp.rgb.y() + 0.114F * cp.rgb.z();
+      auto it = map_gray_.find(key);
+      if (it == map_gray_.end()) {
+        map_gray_.emplace(key, gray);
+      } else {
+        it->second = 0.8F * it->second + 0.2F * gray;
+      }
+    }
+  }
 
   // ---- 时间中位数：只统计颜色，几何仍按原逻辑全量 append ----------------
   // 注意：这里不能 return —— 体素只用来算“该位置的多数色”，落盘时回填到

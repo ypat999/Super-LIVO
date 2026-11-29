@@ -176,6 +176,13 @@ class VisualPipeline {
 
   void drainPendingColorization();
   bool colorizeFrame(const PendingColorFrame& frame);
+  /// 地图锚定光度对齐（移植自 A 臂 refineColorPoseMap）：把当前帧 LiDAR 点投影到
+  /// 图像上，与灰度锚点地图（体素灰度哈希）做直接法对齐（6 DoF + 曝光偏差），
+  /// 绝对参考不含逐帧差分，慢漂移会显式出现在残差里。
+  Eigen::Matrix4d refineColorPoseMap(const cv::Mat& gray_cur,
+                                     const Eigen::Matrix4d& T_wl_cloud,
+                                     const std::vector<Eigen::Vector3f>& points_lidar,
+                                     const Eigen::Matrix4d& T_wc_init, bool& ok);
   void pushOwnPoseSample(double stamp, const Eigen::Matrix4d& T_w_lio);
   bool poseAtStamp(double stamp, Eigen::Matrix4d& T_w) const;
   bool camPoseAtStamp(double stamp, Eigen::Matrix4d& T_w) const;
@@ -191,7 +198,8 @@ class VisualPipeline {
   std::vector<FeatureTrack> assembleTracks(
       const std::vector<PatchObservation>& obs, double stamp) const;
   void publishColoredCloud(const std::vector<colorizer::ColoredPoint>& points, double stamp);
-  void accumulateColoredMap(const std::vector<colorizer::ColoredPoint>& points, double stamp);
+  void accumulateColoredMap(const std::vector<colorizer::ColoredPoint>& points, double stamp,
+                            const Eigen::Matrix4d* T_wl_override = nullptr);
   void saveColoredMap();
   void publishOdomAndPath(const Eigen::Matrix4d& T_w, double stamp);
 
@@ -372,6 +380,15 @@ class VisualPipeline {
   std::size_t max_colored_map_points_{20000000};
   bool pcd_capacity_warned_{false};
   std::size_t pcd_saved_points_{0};
+
+  // ---- 地图锚定（移植自 A 臂 color.photo_map_anchor）----
+  /// 锚点体素灰度哈希：自建模式 3 cm（map_gray_inv_=1/0.03，随累积 EMA 更新）；
+  /// 两遍法（color.photo_anchor_pcd 非空）载入即冻结，体素 1 cm。
+  bool color_photo_map_anchor_{false};
+  std::string color_photo_anchor_pcd_;
+  std::unordered_map<std::uint64_t, float> map_gray_;
+  bool map_gray_frozen_{false};
+  double map_gray_inv_{1.0 / 0.03};
 
   // ---- 彩色着色调度 ----
   std::deque<PendingColorFrame> pending_color_;

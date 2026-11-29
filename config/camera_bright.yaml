@@ -1,0 +1,19 @@
+# Bright_Screen_Wall 相机内参（bag 内 calibration.yaml 第 1 组，1280x1024 全分辨率）。
+# 图像未按官方 scale=0.5 缩小，故 scale 取 1.0、内参保持原值。
+#
+# 注意：本机 rclcpp 不会把 `/**` 通配段展开进 Node 的 parameter_overrides，
+# 而 LIVMapper 的节点名固定为 laserMapping，因此这里显式写节点名。
+laserMapping:
+  ros__parameters:
+    cam_model: Pinhole
+    cam_width: 1280
+    cam_height: 1024
+    scale: 1.0
+    cam_fx: 1293.56944
+    cam_fy: 1293.3155
+    cam_cx: 626.91359
+    cam_cy: 522.799224
+    cam_d0: -0.076160
+    cam_d1: 0.123001
+    cam_d2: -0.00113
+    cam_d3: 0.000251

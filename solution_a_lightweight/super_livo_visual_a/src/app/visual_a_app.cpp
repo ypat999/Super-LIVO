@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <thread>
@@ -173,6 +174,15 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
 
   // ---- 彩色点云 ----
   opt.color_use_own_odom = getOrDeclare<bool>(node, vp("color.use_own_odom"), false);
+  // 着色位姿光度精修（帧间直接法，姿态 3 DoF），默认关，保持旧行为。
+  opt.photo_refine = getOrDeclare<bool>(node, vp("color.photo_refine"), false);
+  opt.photo_refine_geometry =
+      getOrDeclare<bool>(node, vp("color.photo_refine_geometry"), false);
+  opt.photo_pyr_levels = getOrDeclare<int>(node, vp("color.photo_pyr_levels"), 3);
+  opt.photo_max_iter = getOrDeclare<int>(node, vp("color.photo_max_iter"), 6);
+  opt.photo_ema_tau = getOrDeclare<double>(node, vp("color.photo_ema_tau"), 1.0);
+  opt.photo_map_anchor = getOrDeclare<bool>(node, vp("color.photo_map_anchor"), false);
+  opt.photo_anchor_pcd = getOrDeclare<std::string>(node, vp("color.photo_anchor_pcd"), "");
   opt.use_exposure_pose = getOrDeclare<bool>(node, vp("visual.use_exposure_pose"), true);
   opt.colorizer.sync.max_offset = getOrDeclare<double>(node, vp("color.sync_max_offset"), 0.02);
   opt.colorizer.sync.use_exposure_mid =
@@ -218,6 +228,11 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   opt.nn_color_transfer = getOrDeclare<bool>(node, vp("pcd.nn_color_transfer"), true);
   opt.nn_color_transfer_max_dist =
       getOrDeclare<double>(node, vp("pcd.nn_color_transfer_max_dist"), 0.10);
+  // 体素邻域密度剪枝（落盘前，默认关）：压制稀疏悬浮杂点。
+  opt.voxel_outlier_filter =
+      getOrDeclare<bool>(node, vp("color.voxel_outlier_filter"), false);
+  opt.voxel_outlier_min_nb =
+      getOrDeclare<int>(node, vp("color.voxel_outlier_min_nb"), 6);
 
   // ---- 轨迹 / 图像落盘（与 FAST-LIVO2 的 evo / image_save 同口径） ----
   // 轨迹：<evo.save_dir>/<evo.seq_name>.txt，TUM 格式，每行
@@ -316,7 +331,76 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
   /// 换算到图像所在的墙钟基准，进而量化"事件到达时已经晚了多久"。
   void setImageTimeOffset(double offset) { image_time_offset_ = offset; }
 
+  /// 打开后把视觉修正实时写回 Super-LIO 的 ESKF（默认关闭，保持纯 A 行为）。
+  /// 修正以"世界系左扰动"注入：T_wb' = T_delta · T_wb。
+  void setInjectEnabled(bool en, double max_dt, double sigma_rot_deg,
+                        double sigma_pos) {
+    inject_enable_ = en;
+    inject_max_dt_ = max_dt;
+    inject_sigma_rot_ = sigma_rot_deg * 3.14159265358979323846 / 180.0;
+    inject_sigma_pos_ = sigma_pos;
+  }
+
  protected:
+  /// 每帧雷达观测之后调用：若有未被消费的视觉修正且时间差在窗口内，
+  /// 以绝对扰动观测的形式写回 ESKF。
+  void ExternalObserve() override {
+    if (!inject_enable_) {
+      return;
+    }
+    static std::atomic<std::uint64_t> n_call{0}, n_empty{0}, n_stale{0}, n_apply{0};
+    const auto call = n_call.fetch_add(1, std::memory_order_relaxed) + 1;
+    auto* pipeline = pipeline_.load();
+    if (pipeline == nullptr) {
+      return;
+    }
+    double stamp = 0.0;
+    Eigen::Matrix4d T_delta = Eigen::Matrix4d::Identity();
+    if (!pipeline->takeCorrection(stamp, T_delta)) {
+      n_empty.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    const double age = eskf()->GetTime() - stamp;
+    if (std::abs(age) > inject_max_dt_) {
+      n_stale.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    n_apply.fetch_add(1, std::memory_order_relaxed);
+    if (call % 50 == 0) {
+      RCLCPP_INFO(rclcpp::get_logger("inject"),
+                  "[Inject] 雷达帧=%lu 注入=%lu 无修正=%lu 超时窗=%lu (dt=%.3f)",
+                  static_cast<unsigned long>(call),
+                  static_cast<unsigned long>(n_apply.load()),
+                  static_cast<unsigned long>(n_empty.load()),
+                  static_cast<unsigned long>(n_stale.load()), age);
+    }
+    const Eigen::Matrix3d Rd = T_delta.block<3, 3>(0, 0);
+    const Eigen::Vector3d td = T_delta.block<3, 1>(0, 3);
+    const double srot = inject_sigma_rot_;
+    const double spos = inject_sigma_pos_;
+    // ESKF 的误差状态约定：R ← R·Exp(δθ)、p ← p + δp（右扰动 + 世界系平移）。
+    // 目标 T' = T_delta·T，因此 δθ = Log(Rᵀ R_d R)、δp = (R_d−I)p + t_d。
+    eskf()->UpdateObserve([Rd, td, srot, spos](const LI2Sup::ESKF::KFState& kf_state,
+                                               BASIC::M6& HTVH, BASIC::V6& HTVr) {
+      // BASIC 的本征类型是 float 标量，这里统一在 float 下计算。
+      const Eigen::Matrix3f R = kf_state.pose.R();
+      const Eigen::Vector3f p = kf_state.pose.t();
+      const Eigen::Matrix3f Rdf = Rd.cast<float>();
+      const Eigen::Vector3f tdf = td.cast<float>();
+      const Eigen::AngleAxisf aa(R.transpose() * Rdf * R);
+      BASIC::V6 r;
+      r.head<3>() = aa.angle() * aa.axis();
+      r.tail<3>() = (Rdf - Eigen::Matrix3f::Identity()) * p + tdf;
+      const float sr2 = static_cast<float>(srot * srot);
+      const float sp2 = static_cast<float>(spos * spos);
+      BASIC::M6 V = BASIC::M6::Zero();
+      V.block<3, 3>(0, 0) = Eigen::Matrix3f::Identity() * sr2;
+      V.block<3, 3>(3, 3) = Eigen::Matrix3f::Identity() * sp2;
+      const BASIC::M6 Vinv = V.inverse();
+      HTVH = Vinv;
+      HTVr = Vinv * r;
+    });
+  }
   void onLioOutput(const OutputData& data) override {
     auto* pipeline = pipeline_.load();
     if (pipeline == nullptr) {
@@ -417,6 +501,10 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
   double calib_buf_[kCalibSamples]{};
   int calib_count_{0};
   bool clock_calib_en_{true};
+  bool inject_enable_{false};
+  double inject_max_dt_{0.15};
+  double inject_sigma_rot_{0.0017};  ///< 0.1°
+  double inject_sigma_pos_{0.005};   ///< 5 mm
 
  public:
   void setClockCalibEnabled(bool en) { clock_calib_en_ = en; }
@@ -437,8 +525,24 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
 
   // ---- 输出回调（在流水线工作线程里执行，rclcpp 发布是线程安全的） ----
   auto colored_pub = io->colored_pub;
+  // 发布节流：A_PUB_MIN_INTERVAL=1.0 表示最多每秒发一帧（RViz 监看用）。
+  double pub_min_interval = 0.0;
+  if (const char* env = std::getenv("A_PUB_MIN_INTERVAL")) {
+    pub_min_interval = std::atof(env);
+  }
+  auto last_pub_wall = std::make_shared<std::atomic<double>>(0.0);
   pipeline->setColoredCloudCallback(
-      [colored_pub](const std::vector<colorizer::ColoredPoint>& points, double stamp) {
+      [colored_pub, pub_min_interval, last_pub_wall](const std::vector<colorizer::ColoredPoint>& points, double stamp) {
+        if (pub_min_interval > 0.0) {
+          const double now = std::chrono::duration<double>(
+                                 std::chrono::steady_clock::now().time_since_epoch())
+                                 .count();
+          const double prev = last_pub_wall->load(std::memory_order_relaxed);
+          if (now - prev < pub_min_interval) {
+            return;
+          }
+          last_pub_wall->store(now, std::memory_order_relaxed);
+        }
         pcl::PointCloud<pcl::PointXYZRGB> cloud;
         cloud.reserve(points.size());
         const auto clamp_u8 = [](float v) {
@@ -504,6 +608,12 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
             break;
         }
       });
+
+  // 启动期确认关键着色开关（构造函数里的 log 早于回调注册，会被丢弃）
+  RCLCPP_INFO(node.get_logger(), "[visual_a] voxel_outlier_filter=%s min_nb=%d",
+              getOrDeclare<bool>(node, vp("color.voxel_outlier_filter"), false) ? "true"
+                                                                               : "false",
+              getOrDeclare<int>(node, vp("color.voxel_outlier_min_nb"), 6));
 
   // ---- 图像订阅（专属节点 + 独立 executor 线程） ----
   // 图像回调本身只做一次浅拷贝入队（微秒级），但实测在 6 线程 MultiThreadedExecutor
@@ -624,6 +734,12 @@ int main(int argc, char** argv) {
   lio->setImageTimeOffset(getOrDeclare<double>(*wrapper, vp("img_time_offset"), 0.1));
   // 在线时钟标定开关：实时跑默认开；回放 bag 必须关（手填 img_time_offset）。
   lio->setClockCalibEnabled(getOrDeclare<bool>(*wrapper, vp("clock_calib_en"), true));
+  // 视觉修正写回 ESKF（默认关；打开后修正会改变 LIO 主干与建图位姿）。
+  lio->setInjectEnabled(
+      getOrDeclare<bool>(*wrapper, vp("inject"), false),
+      getOrDeclare<double>(*wrapper, vp("inject_max_dt"), 0.15),
+      getOrDeclare<double>(*wrapper, vp("inject_sigma_rot_deg"), 0.1),
+      getOrDeclare<double>(*wrapper, vp("inject_sigma_pos"), 0.005));
 
   // ---- 视觉支路开关 ------------------------------------------------------
   // 进程内钩子直推（唯一模式，无 DDS 回环；旧 topic 对照路径已删除）

@@ -72,6 +72,7 @@ case "$SEQ" in
     ;;
   retail)
     BAG=/home/ywj/slam_data/Retail_Street
+    [ -d "$BAG" ] || BAG=/home/ywj/slam_data/livo_bag/Retail_Street
     LIDAR=/livox/lidar; LIDAR_TYPE=custom
     IMG=/left_camera/image
     PLAY_TOPICS="/livox/lidar /livox/imu /left_camera/image"
@@ -81,6 +82,11 @@ case "$SEQ" in
     FL2_BAG=$BAG; FL2_MODE=blackboard
     FL2_CFG=$OUT/fl2_wrapped.yaml
     FL2_CAM=$BAG/camera_pinhole.yaml
+    # bag 回放：图像 header 是 2000 年起的设备时钟（9.4e8 > 1e8 会进采集龄判断），
+    # 按墙钟算出的 age 极大 → A 会丢掉每一帧，故关闭采集龄门限；
+    # 在线时钟标定按 receive_time 估偏移，回放时会得到 -1.3e8 s 的伪值，必须关。
+    VOVER_EXTRA=(-p super_livo_visual.image.max_age_sec:=0.0
+                 -p super_livo_visual.clock_calib_en:=false)
     ;;
   move|test4)
     # 原 paper 轮用 move_livoxclk（图像 header 已改写为 Livox 时钟，A/B 的 yaml 里
@@ -119,6 +125,53 @@ case "$SEQ" in
     # 官方 FL2 只订阅 CustomMsg，本 bag 雷达为 PointCloud2 → 该臂不适用
     FL2_MODE=none
     ;;
+  bright)
+    # HKU FAST-LIVO2-Dataset 的 Bright_Screen_Wall（Avia + 1280x1024 相机）。
+    # 图像保留原始分辨率（未按官方 scale=0.5 缩小），内参用 calibration.yaml 第 1 组
+    # （注释里明确包含 Bright_Screen_Wall），不乘 0.5；外参与 Retail 同组，故 LIO 复用
+    # config/retail_lio.yaml（Avia extrinsic lidar-imu 一致）。
+    BAG=/home/ywj/slam_data/livo_bag/Bright_Screen_Wall
+    LIDAR=/livox/lidar; LIDAR_TYPE=custom
+    IMG=/left_camera/image
+    PLAY_TOPICS="/livox/lidar /livox/imu /left_camera/image"
+    SL_CFG=$REPO/config/retail_lio.yaml; SLK_CFG=$REPO/config/retail_lio.yaml
+    A_CFG=$REPO/solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml
+    B_CFG=$REPO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_params.yaml
+    VOVER_EXTRA=(
+      -p super_livo_visual.cam_width:=1280
+      -p super_livo_visual.cam_height:=1024
+      -p super_livo_visual.cam_fx:=1293.56944
+      -p super_livo_visual.cam_fy:=1293.3155
+      -p super_livo_visual.cam_cx:=626.91359
+      -p super_livo_visual.cam_cy:=522.799224
+      # 图像 header 是 2022 年设备时钟（1.66e9），同样关闭采集龄门限与在线时钟标定
+      -p super_livo_visual.image.max_age_sec:=0.0
+      -p super_livo_visual.clock_calib_en:=false
+    )
+    FL2_BAG=$BAG; FL2_MODE=blackboard
+    FL2_CFG=$REPO/config/bright_fl2.yaml
+    FL2_CAM=$REPO/config/camera_bright.yaml
+    ;;
+  test18)
+    # 自采 2026-11-18 测试序列（MID360 + 1280x1024 相机，1280x1024 bgr8）。
+    # 图像 header 是主机时钟（2026），雷达/IMU 是设备时钟（2020），常量差见下方
+    # MOVE_IMG_OFF；实测两路最近邻 dt 中位 4.3 ms、最大 10.4 ms ⇒ 只是时钟域不同。
+    BAG=/home/ywj/slam_data/livo_bag/test20261118_0
+    LIDAR=/livox/lidar; LIDAR_TYPE=custom
+    IMG=/left_camera/image
+    PLAY_TOPICS="/livox/lidar /livox/imu /left_camera/image"
+    SL_CFG=$REPO/common/super_livo_common/config/lio_move.yaml
+    SLK_CFG=$REPO/common/super_livo_common/config/lio_move.yaml
+    A_CFG=$REPO/solution_a_lightweight/super_livo_visual_a/config/visual_a_move.yaml
+    B_CFG=$REPO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_move.yaml
+    MOVE_IMG_OFF=-204777459.850
+    VOVER_EXTRA=(
+      -p super_livo_visual.image.max_age_sec:=0.0
+      -p super_livo_visual.clock_calib_en:=false
+      -p super_livo_visual.visual.decimate:=1
+    )
+    FL2_MODE=none
+    ;;
   *) echo "未知序列 $SEQ"; exit 2 ;;
 esac
 
@@ -137,6 +190,10 @@ esac
 VOVER=()
 [ -n "${MOVE_IMG_OFF:-}" ] && [ "$ARM" != "sl" ] && [ "$ARM" != "fl2" ] && \
   VOVER=(-p super_livo_visual.img_time_offset:=$MOVE_IMG_OFF)
+# 序列级覆盖（如 bright 的 1280x1024 内参）：只对 A/B 臂生效
+if { [ "${ARM}" = "a" ] || [ "${ARM}" = "b" ]; } && [ "${#VOVER_EXTRA[@]}" -gt 0 ]; then
+  VOVER+=("${VOVER_EXTRA[@]}")
+fi
 
 mkdir -p "$OUT"
 rm -rf "$OUT/odom" "$OUT/pcd" "$OUT/latency.csv" "$OUT/meta.txt" "$OUT/done"
@@ -314,10 +371,91 @@ else
     if [ "$SEQ" = "ntu01" ] || [ "$SEQ" = "ntu03" ]; then
       APP_ARGS+=(-p lio.observe.degeneracy_detect_en:=true -p lio.observe.degen_trans_only:=1)
     fi
+    # DEGEN=1：显式开启退化检测（bright 等 LiDAR 退化场景实验用）
+    [ "${DEGEN:-0}" = "1" ] && \
+      APP_ARGS+=(-p lio.observe.degeneracy_detect_en:=true -p lio.observe.degen_trans_only:=1)
+    # PHOTO=1：方案 C 关键帧光度直接法（SuperLIO 内，残差进 ESKF）
+    [ "${PHOTO:-0}" = "1" ] && \
+      APP_ARGS+=(-p lio.observe.photo_en:=true)
+    # PHOTO_IVAL：远参考最小间隔（s）；默认 0.3，屏幕曝光剧烈序列可调小
+    [ -n "${PHOTO_IVAL:-}" ] && \
+      APP_ARGS+=(-p lio.observe.photo_kf_interval:="$PHOTO_IVAL")
+    # PHOTO_W / PHOTO_EMAX：残差总权重 / |e| 硬门控（灰度级）
+    [ -n "${PHOTO_W:-}" ] && \
+      APP_ARGS+=(-p lio.observe.photo_weight:="$PHOTO_W")
+    [ -n "${PHOTO_EMAX:-}" ] && \
+      APP_ARGS+=(-p lio.observe.photo_e_max:="$PHOTO_EMAX")
     # 端到端延时统计（[Img->VisCloud] / [Img->VisOdom]）：yaml 里默认关闭，
     # 跑批统一开启，与主干 [Lidar->Odom] 同口径写进 node.log 的 run time 报告。
     APP_ARGS+=("${VOVER[@]}" -p super_livo_visual.pcd.save_dir:="$OUT/pcd"
                -p super_livo_visual.timing:=true)
+    mkdir -p "$OUT/pcd"
+    # B 单体进程收 SIGINT 后不一定能走到析构落盘（历史 §37），补一个周期落盘兜底
+    [ "$ARM" = "b" ] && APP_ARGS+=(-p super_livo_visual.pcd.save_interval_sec:=20.0)
+    # INJECT=1：B 视觉写回 ESKF 的对照组（b_own）。bright 的 LIO 配置里
+    # super_livo_visual.inject 默认 false，不显式打开时 b 臂与 a 臂同口径、无自身修正。
+    [ "$ARM" = "b" ] && [ "${INJECT:-0}" = "1" ] && \
+      APP_ARGS+=(-p super_livo_visual.inject:=true)
+    # B_INJECT_MAX_DT：放宽注入时差门（秒）。bright 实测视觉约束平均迟到 ~104ms，
+    # 默认 0.1 会把 ~98% 约束按过期拒掉（生效仅 10/647）。
+    [ "$ARM" = "b" ] && [ "${INJECT:-0}" = "1" ] && [ -n "${B_INJECT_MAX_DT:-}" ] && \
+      APP_ARGS+=(-p super_livo_visual.inject_max_dt:=$B_INJECT_MAX_DT)
+    # B_PHOTO_MAP=1：B 臂染色管线地图锚定（移植自 A 臂 color.photo_map_anchor，
+    # 每帧先用当前图像与灰度锚点地图做直接法对齐，精修位姿同时用于取色与建图）
+    [ "$ARM" = "b" ] && [ "${B_PHOTO_MAP:-0}" = "1" ] && \
+      APP_ARGS+=(-p super_livo_visual.color.photo_map_anchor:=true)
+    # B_ANCHOR_PCD=<path>：两遍法第二遍，冻结第一遍彩色地图作为锚点
+    [ "$ARM" = "b" ] && [ -n "${B_ANCHOR_PCD:-}" ] && \
+      APP_ARGS+=(-p "super_livo_visual.color.photo_anchor_pcd:=${B_ANCHOR_PCD}")
+    # OWN_COLOR=1：着色改用统一估计器修正后的位姿（默认仍用 lio/odom，与旧行为一致）
+    [ "${OWN_COLOR:-0}" = "1" ] && \
+      APP_ARGS+=(-p super_livo_visual.color.use_own_odom:=true)
+    # A_FORCE_VIS=1：A 臂强制让视觉参与更新（bright 墙面场景 LIO 判健康，
+    # 默认门控恒为 TrackingOnly、视觉权重 0，等于没注入）。同时放宽两道质量门：
+    #   * min_spread 0.15→0.10（实测特征散布 0.142~0.145，原阈值整帧误拒）
+    #   * max_reprojection_rmse 3.0→5.0（实测 2.4~3.7 px）
+    [ "$ARM" = "a" ] && [ "${A_FORCE_VIS:-0}" = "1" ] && \
+      APP_ARGS+=(-p super_livo_visual.gate.assist_degeneracy:=0.0
+                 -p super_livo_visual.gate.min_spread:=0.10
+                 -p super_livo_visual.gate.max_reprojection_rmse:=5.0)
+    # A_STRONG_VIS=1：在 A_FORCE_VIS 基础上加大视觉权重、放松 LiDAR 先验
+    [ "$ARM" = "a" ] && [ "${A_STRONG_VIS:-0}" = "1" ] && \
+      APP_ARGS+=(-p super_livo_visual.gate.assist_weight:=0.8
+                 -p super_livo_visual.update.prior_rot_sigma:=0.01
+                 -p super_livo_visual.update.prior_pos_sigma:=0.03)
+    # A_OUTLIER=1：着色端体素邻域密度剪枝（落盘前，压制稀疏悬浮杂点，默认关）
+    # A_OUTLIER_MIN_NB：3x3x3 邻域(2cm 体素)总点数阈值（默认 6）
+    [ "$ARM" = "a" ] && [ "${A_OUTLIER:-0}" = "1" ] && \
+      APP_ARGS+=(-p super_livo_visual.color.voxel_outlier_filter:=true)
+    [ "$ARM" = "a" ] && [ -n "${A_OUTLIER_MIN_NB:-}" ] && \
+      APP_ARGS+=(-p super_livo_visual.color.voxel_outlier_min_nb:=$A_OUTLIER_MIN_NB)
+    # A_INJECT=1：把视觉修正实时写回 Super-LIO 的 ESKF（默认关）。
+    # 同时关掉 pipeline 自身的 reinject，避免修正被 apply 两次。
+    if [ "$ARM" = "a" ] && [ "${A_INJECT:-0}" = "1" ]; then
+      APP_ARGS+=(-p super_livo_visual.inject:=true
+                 -p super_livo_visual.inject_max_dt:=${A_INJECT_MAX_DT:-0.15}
+                 -p super_livo_visual.inject_sigma_rot_deg:=${A_INJECT_SIG_ROT:-0.1}
+                 -p super_livo_visual.inject_sigma_pos:=${A_INJECT_SIG_POS:-0.005}
+                 -p super_livo_visual.update.reinject:=false)
+    fi
+    # A_PHOTO_REFINE=1：着色前用当前图像对位姿做帧间光度精修（姿态 3 DoF）。
+    [ "$ARM" = "a" ] && [ "${A_PHOTO_REFINE:-0}" = "1" ] && \
+      APP_ARGS+=(-p super_livo_visual.color.photo_refine:=true)
+    # A_PHOTO_REFINE_GEO=1：精修位姿同时也用于建图（默认只用它取色）
+    [ "$ARM" = "a" ] && [ "${A_PHOTO_REFINE_GEO:-0}" = "1" ] && \
+      APP_ARGS+=(-p super_livo_visual.color.photo_refine_geometry:=true)
+    # A_PCD_SHARD=10：彩色地图每 10 s 落一片，供按时间分段的互相关评估
+    [ "$ARM" = "a" ] && [ -n "${A_PCD_SHARD:-}" ] && \
+      APP_ARGS+=(-p "super_livo_visual.pcd.shard_interval_sec:=${A_PCD_SHARD}.0")
+    # A_PHOTO_TAU=0.2：修正量 EMA 时间常数（秒），越小越接近用瞬时修正
+    [ "$ARM" = "a" ] && [ -n "${A_PHOTO_TAU:-}" ] && \
+      APP_ARGS+=(-p "super_livo_visual.color.photo_ema_tau:=${A_PHOTO_TAU}")
+    # A_PHOTO_MAP=1：光度对齐参考改为已累积彩色地图（地图锚定）
+    [ "$ARM" = "a" ] && [ "${A_PHOTO_MAP:-0}" = "1" ] && \
+      APP_ARGS+=(-p super_livo_visual.color.photo_map_anchor:=true)
+    # A_ANCHOR_PCD=<path>：两遍法第二遍，冻结第一遍彩色地图作为锚点
+    [ "$ARM" = "a" ] && [ -n "${A_ANCHOR_PCD:-}" ] && \
+      APP_ARGS+=(-p "super_livo_visual.color.photo_anchor_pcd:=${A_ANCHOR_PCD}")
     ros2 run "$NODE_PKG" "$NODE_EXE" "${APP_ARGS[@]}" > "$OUT/node.log" 2>&1 &
     NODE_PID=$!
   else

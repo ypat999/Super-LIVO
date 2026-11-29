@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <Eigen/Core>
@@ -90,6 +91,31 @@ struct VisualPipelineOptions {
   // ---- 运行模式 ----
   /// 着色用哪条轨迹：false=LIO 原始位姿，true=本流水线视觉修正后的位姿。
   bool color_use_own_odom{false};
+
+  // ---- 着色位姿光度精修（帧间直接法，仅修正姿态 3 DoF） ----
+  /// 打开后，每帧用当前图像与上一帧图像做一次稀疏直接对齐（LiDAR 深度提供
+  /// 几何），把着色/累积位姿的姿态微调到与图像一致；不写回 LIO。
+  bool photo_refine{false};
+  /// 精修位姿是否也用于建图累积。false（默认）= 几何仍按 LIO 位姿摆放，
+  /// 精修只影响取色投影；true = 着色与几何都用精修位姿。
+  bool photo_refine_geometry{false};
+  int photo_pyr_levels{3};
+  int photo_max_iter{6};
+  /// 单次迭代姿态增量上限（弧度）与单帧累计上限，防止在纹理稀疏处跑飞。
+  double photo_max_step_rad{0.02};
+  double photo_max_total_rad{0.05};
+  /// 平移增量上限（米）与单帧累计上限；6 DoF 模式下用于抑制 z 方向跑飞。
+  /// 地图锚定是绝对参考，不会扇开，因此放宽到每步 3 cm、单帧 30 cm。
+  double photo_max_trans_step{0.03};
+  double photo_max_total_trans{0.30};
+  /// 修正量 EMA 时间常数（秒）：修正量本身做时间平滑后再应用，避免逐帧抖动。
+  double photo_ema_tau{1.0};
+  /// 地图锚定：参考不再是上一帧图像，而是已累积彩色地图的灰度（3 cm 体素）。
+  /// 绝对参考不含逐帧差分，慢漂移会显式出现在残差里。
+  bool photo_map_anchor{false};
+  /// 两遍法：以指定 PCD（第一遍建好的彩色地图）作为只读锚点，本遍不再更新它。
+  /// 非空时启用锚点冻结模式，体素 1 cm。
+  std::string photo_anchor_pcd;
   /// 视觉链路是否用"图像曝光时刻"的插值位姿（关掉即回到旧行为，用于判别实验）。
   bool use_exposure_pose{true};
   /// 持久偏移的泄漏衰减（健康方向 τ≈1/rate 秒）。
@@ -140,6 +166,13 @@ struct VisualPipelineOptions {
   bool nn_color_transfer{true};
   /// 最近邻染色搜索半径上限（米），默认 10 cm。
   double nn_color_transfer_max_dist{0.10};
+  /// 体素邻域密度剪枝（着色端后处理，默认关，保持旧行为）：落盘前统计每个点
+  /// 所在 2cm 体素的 3×3×3 邻域（±6cm）总点数，低于 voxel_outlier_min_nb 的点
+  /// 判为稀疏悬浮点删除。悬浮杂点（雷达噪声/跨时刻错位）在体素尺度上孤立，
+  /// 而墙面/文字点密集。只动落盘点云，不影响位姿与实时发布。
+  bool voxel_outlier_filter{false};
+  /// 密度剪枝阈值：3×3×3 邻域（2cm 体素）总点数低于该值的点删除。
+  int voxel_outlier_min_nb{6};
 
   // ---- 轨迹 / 图像落盘（参照 FAST-LIVO2 的 evo / image_save 开关） ----
   /// 轨迹输出开关：TUM 格式（timestamp tx ty tz qx qy qz qw），
@@ -195,6 +228,11 @@ class VisualPipeline {
   /// 因此启动后应用实测值覆盖参数初值，避免长跑后配对失败。
   void setImageTimeOffset(double offset);
   double imageTimeOffset() const;
+
+  /// 取出最近一次被接受的视觉修正（世界系左扰动 T_delta = T_corrected · T_lio⁻¹），
+  /// 供单体 app 在 ExternalObserve() 里写回 Super-LIO 的 ESKF。
+  /// 返回 true 后该修正被消费，下一次雷达帧不会重复注入。线程安全。
+  bool takeCorrection(double& stamp, Eigen::Matrix4d& T_delta);
 
   // ---- 输入（线程安全，入队后立即返回；BGR 图像内部完成去畸变+灰度） ----
   /// keepalive：允许调用方传入浅拷贝 Mat（如直接引用 ROS 消息内存）时保活
@@ -269,6 +307,21 @@ class VisualPipeline {
   void drainPendingColorization(const ColorSnapshot& snap);
   bool colorizeFrame(const PendingColorFrame& frame, const ColorSnapshot& snap);
 
+  // ---- 帧间光度精修（姿态 3 DoF，仅着色线程使用） ----
+  /// 用当前帧图像与上一帧图像做稀疏直接对齐，返回精修后的相机世界位姿 T_wc。
+  /// 失败（无上一帧/有效点太少/病态）时返回原始 T_wc 并置 ok=false。
+  Eigen::Matrix4d refineColorPose(const cv::Mat& gray_cur, double t_cloud,
+                                  const Eigen::Matrix4d& T_wl_cloud,
+                                  const std::vector<Eigen::Vector3f>& points_lidar,
+                                  const Eigen::Matrix4d& T_wc_init, bool& ok);
+  /// 更新上一帧光度参考。
+  void updatePhotoReference(const cv::Mat& gray_cur, const Eigen::Matrix4d& T_wc);
+  /// 地图锚定的光度对齐：残差 = 当前图像灰度 − 累积地图在该世界点上的灰度。
+  Eigen::Matrix4d refineColorPoseMap(const cv::Mat& gray_cur,
+                                     const Eigen::Matrix4d& T_wl_cloud,
+                                     const std::vector<Eigen::Vector3f>& points_lidar,
+                                     const Eigen::Matrix4d& T_wc_init, bool& ok);
+
   // ---- 位姿查询（工作线程：VIO 用 worker 私有缓存；着色线程：查快照） ----
   /// 通用版：在给定采样缓存上插值/clamp。
   bool poseAtFromCache(const std::vector<colorizer::PoseSample>& cache, double stamp,
@@ -295,13 +348,17 @@ class VisualPipeline {
   void decayPoseOffset(double dt, double severity, const Eigen::Vector3d& dir_w);
   /// 累积彩色地图（着色线程；位姿取快照的镜像 pose 缓存）。
   void accumulateColoredMap(const std::vector<colorizer::ColoredPoint>& points, double stamp,
-                            const ColorSnapshot& snap);
+                            const ColorSnapshot& snap,
+                            const Eigen::Matrix4d* T_wl_override = nullptr);
   /// 累积未染色点（着色线程）：机体系点用 stamp 时刻位姿变换到世界系后追加，
   /// 灰色 (128,128,128)。位姿插值失败或达到点数上限则跳过。
   void appendUncolored(const std::vector<Eigen::Vector3f>& points_lidar, double stamp,
                        const ColorSnapshot& snap);
   void saveColoredMap();
   void saveUncoloredMap();
+  /// 体素邻域密度剪枝：voxel_outlier_filter 打开时在落盘前调用（分片/整图各一处）。
+  /// 返回删除点数；voxel_outlier_filter 关闭时原样返回 0（O(1) 直通）。
+  std::size_t applyVoxelOutlierFilter(pcl::PointCloud<pcl::PointXYZRGB>& cloud) const;
   /// 未染色地图最近邻染色后另存 super_livo_visual_a_nn_colored.pcd
   /// （在 saveColoredMap/saveUncoloredMap 之后调用，复用已回填中位色的彩色地图）。
   void saveNNColoredMap();
@@ -492,6 +549,27 @@ class VisualPipeline {
   std::vector<colorizer::PoseSample> own_pose_cache_;
   double last_visual_stamp_{-1.0};
   double last_odom_stamp_{-1.0};
+
+  // ---- 待注入 ESKF 的视觉修正（世界系左扰动） ----
+  mutable std::mutex inject_mutex_;
+  bool inject_pending_{false};
+  double inject_stamp_{0.0};
+  Eigen::Matrix4d inject_delta_{Eigen::Matrix4d::Identity()};
+
+  // ---- 帧间光度精修状态（仅着色线程访问） ----
+  bool photo_prev_valid_{false};
+  cv::Mat photo_prev_gray_;
+  Eigen::Matrix4d photo_prev_T_cw_{Eigen::Matrix4d::Identity()};
+  double photo_prev_stamp_{-1.0};
+  /// 平滑后的世界系左扰动修正（T_refined = Δ * T_init）。
+  bool photo_corr_valid_{false};
+  Eigen::Matrix4d photo_corr_delta_{Eigen::Matrix4d::Identity()};
+  double photo_corr_stamp_{0.0};
+  /// 累积彩色地图的灰度哈希（3 cm 体素 -> 灰度），用于地图锚定光度对齐。
+  std::unordered_map<std::uint64_t, float> map_gray_;
+  /// 锚点是否冻结（两遍法的第二遍），以及对应体素分辨率倒数。
+  bool map_gray_frozen_{false};
+  double map_gray_inv_{1.0 / 0.03};
 
   // ---- 退化签名 ----
   mutable std::mutex degen_mutex_;

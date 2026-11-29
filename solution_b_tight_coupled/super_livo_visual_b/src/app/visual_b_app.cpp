@@ -250,17 +250,45 @@ class VisualBSuperLIO : public LI2Sup::SuperLIO {
       const double a = std::abs(age);
       ++age_hist_[a < 0.1 ? 0 : (a < 0.2 ? 1 : (a < 0.3 ? 2 : (a < 0.4 ? 3 : 4)))];
     }
+    const double dt = eskf()->GetTime() - obs.stamp;
     // 视觉帧异步于雷达帧：时间差过大说明这条约束已过期，直接丢弃（不重试）。
-    if (std::abs(obs.stamp - eskf()->GetTime()) > inject_max_dt_) {
+    if (std::abs(dt) > inject_max_dt_) {
       ++stale_;
       return;
     }
-    const bool ok = eskf()->UpdateObserveFull(
-        [&obs](const auto& /*kf_state*/, Eigen::MatrixXd& H, Eigen::VectorXd& r,
-               Eigen::MatrixXd& Rm) {
-          H = obs.H;
-          r = obs.r;
-          Rm = obs.R;
+    // 一阶时间补偿：约束 push 后平均 ~105ms 才被 ExternalObserve 取用，期间 ESKF
+    // 名义状态已按 [ωdt, vdt] 前推。残差 = 观测 ⊖ 预测，预测前推了 Δx，
+    // 故 whitened 残差相应收缩：Δr_w = Lᵀ·Δx，Δx = [ω_body·dt ; Rᵀv·dt]
+    // （体系误差坐标，L = chol(H6) 即白化雅可比 J_wᵀ）。不补偿时每帧注入
+    // ~v·dt 的系统性拉偏，实测 0.25s 门限下轨迹发散（dy P90 4.1 m）。
+    Eigen::VectorXd r_comp = obs.r;
+    if (dt > 0.0 && dt < 0.5) {
+      const auto dyn = eskf()->GetDynamicState();
+      Eigen::Matrix<double, 6, 1> dx;
+      dx << dyn.w.cast<double>() * dt,
+          dyn.R.cast<double>().transpose() * dyn.v.cast<double>() * dt;
+      const Eigen::Matrix<double, 6, 6> H6c = obs.H.leftCols<6>();
+      Eigen::LLT<Eigen::Matrix<double, 6, 6>> llt(H6c);
+      if (llt.info() == Eigen::Success) {
+        r_comp -= llt.matrixL().transpose() * dx;
+      }
+    }
+    // 生产分支 ESKF 只保留信息形式 UpdateObserve(ObsFunc)：回调填 6 维信息项
+    // HT_Vinv_H / HT_Vinv_r（对应误差状态 [δθ(0:3) δp(3:6)]，内部放入 HTRH 0:6 块）。
+    // B 的 VisualObs 是 6x18 白化雅可比（R 已白化为 I），只取 [δθ,δp] 列块：
+    //   HT_Vinv_H = H6ᵀ R⁻¹ H6，HT_Vinv_r = H6ᵀ R⁻¹ r
+    // 残差符号：publishVisualConstraint 已把 b 取负为 (观测-预测) 约定，与此处一致。
+    Eigen::Matrix<double, 6, 6> H6 = obs.H.leftCols<6>();
+    Eigen::Matrix<double, 6, 6> Ri = Eigen::Matrix<double, 6, 6>::Identity();
+    if (obs.R.rows() == 6 && obs.R.cols() == 6 && obs.R.allFinite()) {
+      Ri = obs.R.inverse();
+    }
+    const bool ok = eskf()->UpdateObserve(
+        [&H6, &Ri, &r_comp](const auto& /*kf_state*/,
+                            Eigen::Matrix<float, 6, 6>& HT_Vinv_H,
+                            Eigen::Matrix<float, 6, 1>& HT_Vinv_r) {
+          HT_Vinv_H = (H6.transpose() * Ri * H6).cast<float>();
+          HT_Vinv_r = (H6.transpose() * Ri * r_comp).cast<float>();
         });
     if (ok) {
       ++applied_;
@@ -367,8 +395,10 @@ struct MonolithVisualIo {
 };
 
 /// 把 pipeline 的输出接到唯一节点 wrapper 的发布器上，并订阅外部输入。
+/// lio：光度直接法（方案 C）需要图像与相机参数，由图像回调转发。
 std::shared_ptr<MonolithVisualIo> setupMonolithIo(
-    LI2Sup::ROSWrapper& node, const std::shared_ptr<superlivo_b::VisualPipeline>& pipeline) {
+    LI2Sup::ROSWrapper& node, const std::shared_ptr<superlivo_b::VisualPipeline>& pipeline,
+    const std::shared_ptr<VisualBSuperLIO>& lio) {
   auto io = std::make_shared<MonolithVisualIo>();
   io->colored_pub = node.create_publisher<sensor_msgs::msg::PointCloud2>(
       "super_livo_visual_b/colored_cloud", rclcpp::SensorDataQoS());
@@ -483,7 +513,8 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
   const auto image_logger = node.get_logger();
   io->image_sub = node.create_subscription<sensor_msgs::msg::Image>(
       image_topic, image_qos,
-      [pipeline, image_logger](const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
+      [pipeline, lio, image_logger](const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
+        const double img_stamp = rclcpp::Time(msg->header.stamp).seconds();
         try {
           // 轻量传递：bgr8 消息零拷贝，直接构造引用消息内存的浅拷贝 Mat，
           // 把消息 ConstSharedPtr 作为 keepalive 交给 pipeline（随事件消费完释放）；
@@ -491,15 +522,19 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
           if (msg->encoding == sensor_msgs::image_encodings::BGR8) {
             cv::Mat view(static_cast<int>(msg->height), static_cast<int>(msg->width),
                          CV_8UC3, const_cast<uint8_t*>(msg->data.data()), msg->step);
-            pipeline->submitImage(view, rclcpp::Time(msg->header.stamp).seconds(), msg);
+            // 方案 C：转发给 SuperLIO 光度直接法（内部拷贝，默认关时直通）
+            lio->submitImage(view.data, view.cols, view.rows, img_stamp);
+            pipeline->submitImage(view, img_stamp, msg);
           } else {
             const cv_bridge::CvImagePtr cv_ptr =
                 cv_bridge::toCvCopy(msg, sensor_msgs::image_encodings::BGR8);
             if (!cv_ptr || cv_ptr->image.empty()) {
               return;
             }
+            lio->submitImage(cv_ptr->image.data, cv_ptr->image.cols,
+                             cv_ptr->image.rows, img_stamp);
             pipeline->submitImage(cv_ptr->image,
-                                  rclcpp::Time(msg->header.stamp).seconds());
+                                  img_stamp);
           }
         } catch (const cv_bridge::Exception& e) {
           static rclcpp::Clock throttle_clock;
@@ -600,8 +635,37 @@ int main(int argc, char** argv) {
     const auto calib = loadCalibrationOverlay(*wrapper);
     CalibrationOverlayParamSource overlay_source(param_source, calib);
     pipeline = std::make_shared<superlivo_b::VisualPipeline>(overlay_source, bridge);
-    io = setupMonolithIo(*wrapper, pipeline);
+    io = setupMonolithIo(*wrapper, pipeline, lio);
     lio->setVisualPipeline(pipeline.get());
+    // 方案 C：相机参数注入——标定 overlay（camera_intrinsic.yaml + FAST-Calib）
+    // 优先，与 visual pipeline 同源；yaml 参数兜底。
+    lio->setCameraParams(
+        calib.has_intrinsics ? calib.fx
+                             : getOrDeclare<double>(*wrapper, "cam_fx", 646.78),
+        calib.has_intrinsics ? calib.fy
+                             : getOrDeclare<double>(*wrapper, "cam_fy", 646.66),
+        calib.has_intrinsics ? calib.cx
+                             : getOrDeclare<double>(*wrapper, "cam_cx", 313.46),
+        calib.has_intrinsics ? calib.cy
+                             : getOrDeclare<double>(*wrapper, "cam_cy", 261.40),
+        (!calib.distortion.empty() && calib.distortion.size() >= 4)
+            ? calib.distortion
+            : getOrDeclare<std::vector<double>>(
+                  *wrapper, "cam_d",
+                  std::vector<double>{-0.076160, 0.123001, -0.00113, 0.000251}),
+        (calib.has_extrinsics && calib.Rcl.size() == 9)
+            ? calib.Rcl
+            : getOrDeclare<std::vector<double>>(
+                  *wrapper, "Rcl",
+                  std::vector<double>{1, 0, 0, 0, 1, 0, 0, 0, 1}),
+        (calib.has_extrinsics && calib.Pcl.size() == 3)
+            ? calib.Pcl
+            : getOrDeclare<std::vector<double>>(*wrapper, "Pcl",
+                                                std::vector<double>{0, 0, 0}),
+        getOrDeclare<double>(*wrapper, "img_time_offset", 0.1));
+    RCLCPP_INFO(wrapper->get_logger(),
+                "Super-LIO 光度参数：calib 内参=%d 外参=%d", calib.has_intrinsics,
+                calib.has_extrinsics);
     RCLCPP_INFO(wrapper->get_logger(),
                 "Super-LIO → VisualPipeline 进程内直连（无 DDS）");
   }
