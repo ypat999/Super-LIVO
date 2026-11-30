@@ -136,7 +136,10 @@
           # 最近彩色点，距离 <= max_dist（默认 10cm）借其色写入结果、超界的点不写入，
           # 分别另存 super_livo_visual_a_nn_colored.pcd / _nn_highlight.pcd
           # （不影响上面三个整图）。
-          nn_color_transfer: true
+          # 默认关：退出时要对全量未染色点（实测 5000 万级）做最近邻查询，
+          # 还得先在 1500 万点彩色地图上单线程建 KD 树，实测 RK3588 上 >2 min，
+          # 期间 systemctl stop 一直停在 deactivating。需要这份产物时再临时打开。
+          nn_color_transfer: false
           nn_color_transfer_max_dist: 0.02
 
         # 轨迹 / 图像落盘（参照 FAST-LIVO2 的 evo / image_save）

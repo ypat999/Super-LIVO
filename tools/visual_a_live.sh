@@ -9,11 +9,12 @@
 #   SHARD_SEC=5 ./visual_a_live.sh        # 彩色分片间隔（秒，默认 5）
 #
 # 停止：Ctrl-C / systemctl stop（SIGINT 才会触发最终整图合并落盘），不要 kill -9。
-#   停止顺序：先停雷达+相机腾出 CPU，再 SIGINT visual_a_app 跑合并整图 + NN 染色。
+#   停止顺序：先停雷达+相机腾出 CPU，再 SIGINT visual_a_app 跑合并整图。
 # 产物：<out>/colored_00000.pcd ...（每 SHARD_SEC 秒一片增量）
 #       <out>/super_livo_visual_a_colored.pcd（退出时合并全图）
 #       <out>/super_livo_visual_a_uncolored.pcd（未染色全图）
-#       <out>/super_livo_visual_a_nn_colored.pcd（未染色点最近邻借色，半径内无则留灰）
+#       <out>/super_livo_visual_a_nn_colored.pcd（未染色点最近邻借色，默认关：
+#         退出时对全量点建 KD 树+逐点查询，实测 >2 min，需要时在 yaml 里打开）
 #       <out>/app.log
 # ============================================================================
 # 注意：不要开 `set -u`，ROS 的 setup.bash 里有未定义变量引用，会直接退出。
@@ -140,14 +141,29 @@ APP_PID=
 stop_sensors() {
   pkill -INT -f '[l]ivox_ros_driver2_node' 2>/dev/null
   pkill -INT -f '[m]sg_MID360_launch' 2>/dev/null
-  pkill -INT -f '[h]ik_camera_publisher\.py' 2>/dev/null
+  # 不带后缀匹配，C++ 节点 hik_camera_publisher 与 python 回退节点都能命中
+  pkill -INT -f '[h]ik_camera_publisher' 2>/dev/null
   sleep 2
   # 实测 livox 驱动收 SIGINT 后 10 s 不退出，直接兜底强杀，别占着 CPU
   pkill -9 -f '[l]ivox_ros_driver2_node' 2>/dev/null
   pkill -9 -f '[m]sg_MID360_launch' 2>/dev/null
-  pkill -9 -f '[h]ik_camera_publisher\.py' 2>/dev/null
+  pkill -9 -f '[h]ik_camera_publisher' 2>/dev/null
 }
-trap 'stop_sensors; [ -n "$APP_PID" ] && kill -INT "$APP_PID" 2>/dev/null' INT TERM
+# 幂等：systemd 停止期间可能重复发信号，第二次若落到默认处理会直接杀掉正在
+# 落盘的算法进程，合并图丢失。
+STOPPING=0
+on_stop() {
+  [ "$STOPPING" = 1 ] && return
+  STOPPING=1
+  stop_sensors
+  # 关键：APP_PID 是 `ros2 run` 的 python 包装进程，它不转发 SIGINT 给子进程
+  # （实测 stop 后 visual_a_app 仍在正常出帧，systemd 永远停在 deactivating）。
+  # 直接按进程名给算法进程发 SIGINT 才是真正触发 shutdownAndSave() 的那一下。
+  pkill -INT -x visual_a_app 2>/dev/null
+  [ -n "$APP_PID" ] && kill -INT "$APP_PID" 2>/dev/null
+  return 0
+}
+trap on_stop INT TERM
 
 ros2 run super_livo_visual_a visual_a_app --ros-args \
   --params-file "$ROOT/common/super_livo_common/config/lio_move.yaml" \
