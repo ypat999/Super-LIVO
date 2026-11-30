@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Core>
@@ -196,6 +197,8 @@ struct VisualPipelineOptions {
   std::string img_save_dir;
   /// 每 N 张图像写一张（<=0 关闭）。
   int img_save_interval{1};
+  /// 按时间抽帧（秒）：>0 时优先于 img_save_interval，最多每 N 秒写一张。
+  double img_save_interval_sec{0.0};
 
   // ---- 延时计时（口径仿 Super-LIO lio.eva.timer，见 LatencyTimer）----
   /// 开启后按 60 s 窗口打印视觉支路端到端墙钟延时：
@@ -424,11 +427,14 @@ class VisualPipeline {
   void stopColorThread();
   /// 停止落盘线程并等它写完队列里剩下的段（幂等）。
   void stopSaveThread();
+  /// 停止图像落盘线程并把队列里剩下的 PNG 编码完（幂等）。
+  void stopImgSaveThread();
   bool pushInputEvent(InputEvent event);
   bool pushColorEvent(ColorEvent event);
   void workerLoop();
   void colorLoop();
   void saveLoop();
+  void imgSaveLoop();
   /// 对镜像缓存取一致性快照（着色线程每轮开头调用）。
   ColorSnapshot takeColorSnapshot() const;
   // ---- 工作线程 → 着色线程镜像推送（短临界区 + 唤醒） ----
@@ -496,6 +502,12 @@ class VisualPipeline {
   std::condition_variable save_cv_;
   bool save_stop_{false};
   std::thread save_thread_;
+  /// 图像落盘独立线程：worker 只入队（Mat 浅拷贝），PNG 编码在此线程完成。
+  std::mutex img_save_mutex_;
+  std::condition_variable img_save_cv_;
+  std::deque<std::pair<cv::Mat, std::string>> img_save_queue_;
+  bool img_save_stop_{false};
+  std::thread img_save_thread_;
   pcl::PointCloud<pcl::PointXYZRGB> save_buffer_;
   std::shared_ptr<colorizer::VoxelColorMedian> save_median_;
   /// 分片落盘（pcd_save_interval_frames > 0）：每片一个 colored_%05zu.pcd。
@@ -613,6 +625,9 @@ class VisualPipeline {
   std::string img_save_dir_resolved_;
   std::size_t pose_frame_count_{0};
   std::size_t img_frame_count_{0};
+  /// 上一张已保存图像的墙钟时刻（时间抽帧用；不用消息时间戳，避免在线时钟
+  /// 标定把 img_time_offset 从宿主域切到雷达域时造成时间戳倒退 2 亿秒）。
+  std::chrono::steady_clock::time_point last_img_save_wall_{};
 
   // ---- 统计（worker / 着色线程 / statsString 读取线程三方触碰，全部原子化） ----
   std::atomic<std::size_t> stat_colorizer_calls_{0};

@@ -80,6 +80,9 @@
         # 360°雷达∩84°相机的视场内近似全染色上限）；颜色类参数（min_quality/
         # patch_radius/depth_tolerance）均无显著效果。2026-11-26 定 0.2。
         color.sync_max_offset: 0.2
+        # 图像层精度：着色位姿做帧间直接法光度精修（3 DoF 姿态），
+        # 只影响取色投影，不写回 LIO/几何（photo_refine_geometry 保持 false）。
+        color.photo_refine: true
         # 亮背景（过曝天空）过滤：min(R,G,B) > 225 的像素不染色（双线性邻点剔除+
         # 权重归一、patch 均值跳过、结果兜底），避免树枝等细结构采到天空而刷白。
         # 注意判定用"最小通道"：本相机 R 通道经 WB/Gamma 封顶 ~249，三通道判定永不触发。
@@ -126,9 +129,9 @@
           # 高光原色（highlight_%05zu.pcd / super_livo_visual_a_highlight.pcd），
           # 不再计入 uncolored。便于后期在 CloudCompare 里按真实颜色人工分离墙面、灯具。
           save_highlight: true
-          # 每个彩色分片附带同编号去畸变相机帧 frame_%05zu.jpg（与 colored_%05zu.pcd
-          # 一一对应），用于核对色温/曝光/视场覆盖。
-          save_frame: true
+          # 每个彩色分片附带的相机帧改为 image_save 的 PNG（时间戳命名），
+          # 不再写 frame_%05zu.jpg。
+          save_frame: false
           # 未染色/高光点云最近邻染色：退出时每个未染色（高光）点在彩色地图中找
           # 最近彩色点，距离 <= max_dist（默认 10cm）借其色写入结果、超界的点不写入，
           # 分别另存 super_livo_visual_a_nn_colored.pcd / _nn_highlight.pcd
@@ -140,11 +143,12 @@
         #   轨迹：<save_dir>/<seq_name>.txt，TUM 格式
         #   图像：<image_save.dir>/<timestamp>.png（目录留空 = <pcd.save_dir>/image）
         evo:
-          pose_output_en: false
+          pose_output_en: true
           save_dir: ""                 # 空 = pcd.save_dir
           seq_name: "scene_move"       # → scene_move.txt
           interval: 1
         image_save:
-          img_save_en: false
+          img_save_en: true
           dir: ""                      # 空 = <pcd.save_dir>/image
           interval: 1
+          interval_sec: 1.0            # 按时间抽帧（秒），>0 时优先：稳定 1 张/秒

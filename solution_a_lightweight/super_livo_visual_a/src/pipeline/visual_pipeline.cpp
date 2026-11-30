@@ -353,6 +353,14 @@ void VisualPipeline::startWorkerThreads() {
     cv::setNumThreads(3);
     workerLoop();
   });
+  // PNG 编码独立成线程：全分辨率 imwrite 在 RK3588 上单张 0.3~0.5 s，
+  // 留在 worker 里会把图像消费压到 ~2 fps，连带点云配对超时。
+  if (opt_.img_save_en && !img_save_dir_resolved_.empty()) {
+    img_save_thread_ = std::thread([this]() {
+      setCurrentThreadAffinity({2, 3});
+      imgSaveLoop();
+    });
+  }
 }
 
 void VisualPipeline::stopWorkerThreads(bool keep_save_thread) {
@@ -396,6 +404,44 @@ void VisualPipeline::stopSaveThread() {
   save_cv_.notify_one();
   if (save_thread_.joinable()) {
     save_thread_.join();  // 落盘线程写完手上剩余的段再退出
+  }
+}
+
+void VisualPipeline::stopImgSaveThread() {
+  {
+    std::lock_guard<std::mutex> lock(img_save_mutex_);
+    if (img_save_stop_) {
+      return;
+    }
+    img_save_stop_ = true;
+  }
+  img_save_cv_.notify_one();
+  if (img_save_thread_.joinable()) {
+    img_save_thread_.join();  // 队列里剩余 PNG 编码完再退出
+  }
+}
+
+void VisualPipeline::imgSaveLoop() {
+  for (;;) {
+    std::pair<cv::Mat, std::string> job;
+    {
+      std::unique_lock<std::mutex> lock(img_save_mutex_);
+      img_save_cv_.wait(lock, [this]() { return img_save_stop_ || !img_save_queue_.empty(); });
+      if (img_save_queue_.empty()) {
+        if (img_save_stop_) {
+          return;
+        }
+        continue;
+      }
+      job = std::move(img_save_queue_.front());
+      img_save_queue_.pop_front();
+    }
+    if (job.first.empty()) {
+      continue;
+    }
+    if (!cv::imwrite(job.second, job.first)) {
+      logThrottled("img_save", 5000, LogLevel::kWarn, "保存图像失败: " + job.second);
+    }
   }
 }
 
@@ -905,6 +951,8 @@ void VisualPipeline::shutdownAndSave() {
     // 先停 worker（保留落盘线程）：worker 排空输入队列后退出，随后着色线程排空
     // color_queue_ 退出（stopWorkerThreads 内部保证先 worker 后 color 的顺序）。
     stopWorkerThreads(/*keep_save_thread=*/true);
+    // worker 已停，不会再有新图入队；等剩余 PNG 编码完再继续收尾。
+    stopImgSaveThread();
     // 收尾：bag 结束时可能还有等图像/等位姿的帧，尽量补完再落盘
     // （配不到图/位的按超时丢弃并计数，与运行期口径一致）。
     // 此时 worker/color 均已 join，彩色状态只有本线程访问。
@@ -2580,16 +2628,35 @@ void VisualPipeline::saveImage(const cv::Mat& bgr, double stamp) {
   if (img_save_dir_resolved_.empty() || opt_.img_save_interval <= 0) {
     return;
   }
-  if (img_frame_count_++ % static_cast<std::size_t>(opt_.img_save_interval) != 0) {
+  if (opt_.img_save_interval_sec > 0.0) {
+    // 按时间抽帧：与相机实际帧率解耦（相机 10 fps、工作线程消费更慢时，
+    // 帧号间隔会漂成"每 N 张已消费图"，时间抽帧才能稳定 1 张/秒）。
+    // 计时必须用墙钟：消息时间戳在在线时钟标定生效时会从宿主域跳到雷达域。
+    const auto now = std::chrono::steady_clock::now();
+    if (last_img_save_wall_.time_since_epoch().count() != 0 &&
+        std::chrono::duration<double>(now - last_img_save_wall_).count() <
+            opt_.img_save_interval_sec) {
+      return;
+    }
+    last_img_save_wall_ = now;
+  } else if (img_frame_count_++ % static_cast<std::size_t>(opt_.img_save_interval) != 0) {
     return;
   }
   std::ostringstream name;
   name << std::fixed << std::setprecision(6) << stamp << ".png";
   const std::string path =
       (std::filesystem::path(img_save_dir_resolved_) / name.str()).string();
-  if (!cv::imwrite(path, bgr)) {
-    logThrottled("img_save", 5000, LogLevel::kWarn, "保存图像失败: " + path);
+  std::lock_guard<std::mutex> lock(img_save_mutex_);
+  if (img_save_stop_) {
+    return;
   }
+  // 队列有界：编码慢于抽帧时丢最旧的，守住内存（一帧 1280x1024 的 BGR 约 3.8 MB）。
+  constexpr std::size_t kMaxImgSaveQueue = 8;
+  while (img_save_queue_.size() >= kMaxImgSaveQueue) {
+    img_save_queue_.pop_front();
+  }
+  img_save_queue_.emplace_back(bgr, path);  // Mat 浅拷贝，引用计数保证生命周期
+  img_save_cv_.notify_one();
 }
 
 void VisualPipeline::publishOdomAndPath(const Eigen::Matrix4d& T_wl, double stamp) {

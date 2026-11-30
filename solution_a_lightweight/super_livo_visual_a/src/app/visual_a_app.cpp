@@ -376,6 +376,9 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   opt.img_save_en = getOrDeclare<bool>(node, vp("image_save.img_save_en"), false);
   opt.img_save_dir = getOrDeclare<std::string>(node, vp("image_save.dir"), "");
   opt.img_save_interval = getOrDeclare<int>(node, vp("image_save.interval"), 1);
+  // 按时间抽帧（秒）：>0 时优先于 image_save.interval，用于稳定 1 张/秒。
+  opt.img_save_interval_sec =
+      getOrDeclare<double>(node, vp("image_save.interval_sec"), 0.0);
   // 延时计时（仿 lio.eva.timer 口径）：[Img->VisOdom] / [Img->VisCloud]
   opt.timing_en = getOrDeclare<bool>(node, vp("timing"), false);
 

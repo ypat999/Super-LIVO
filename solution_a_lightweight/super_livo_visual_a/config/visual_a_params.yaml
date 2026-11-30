@@ -164,6 +164,8 @@
         # super_livo_visual_a_nn_colored.pcd（不影响彩色/未染色整图）。
         pcd.nn_color_transfer: true
         pcd.nn_color_transfer_max_dist: 0.02
+        # 分片伴随帧只出 PNG（image_save），不再写 frame_%05zu.jpg。
+        pcd.save_frame: false
 
         # ========================================================================
         # 轨迹 / 图像落盘（参照 FAST-LIVO2 的 evo / image_save 开关）
@@ -172,10 +174,10 @@
         #   图像：<image_save.dir>/<timestamp>.png（时间戳固定 6 位小数）
         #   两个目录留空时分别落到 pcd.save_dir 与 <pcd.save_dir>/image
         # ========================================================================
-        evo.pose_output_en: false
+        evo.pose_output_en: true
         evo.save_dir: ""
         evo.seq_name: "scene_move"
         evo.interval: 1
-        image_save.img_save_en: false
+        image_save.img_save_en: true
         image_save.dir: ""
         image_save.interval: 1
