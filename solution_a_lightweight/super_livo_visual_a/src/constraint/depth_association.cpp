@@ -8,6 +8,10 @@
 // 若只包含 <Eigen/Core>，代码仍可编译，但运行期会退化为无限递归并栈溢出。
 #include <Eigen/LU>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 namespace superlivo_a {
 
 namespace {
@@ -69,8 +73,15 @@ std::vector<FeatureDepth> LidarDepthAssociation::associate(const std::vector<Fea
     if (options_.fx <= 0.0) {
       return;
     }
+    const int n = static_cast<int>(cloud.size());
     out.reserve(cloud.size());
-    for (const auto& p_w : cloud) {
+    // 逐点投影互相独立，可并行；先写定长临时数组再按原顺序压缩，
+    // 保证输出顺序与单线程一致（栅格/近邻挑选依赖该顺序）。
+    std::vector<Projected> tmp(static_cast<std::size_t>(n));
+    std::vector<char> keep(static_cast<std::size_t>(n), 0);
+#pragma omp parallel for schedule(static)
+    for (int i = 0; i < n; ++i) {
+      const Eigen::Vector3d p_w = cloud[static_cast<std::size_t>(i)];
       const Eigen::Vector3d p_c = R_cw * p_w + t_cw;
       const double z = p_c.z();
       if (z < options_.min_depth || z > options_.max_depth) {
@@ -92,7 +103,13 @@ std::vector<FeatureDepth> LidarDepthAssociation::associate(const std::vector<Fea
           (u < 0.0 || v < 0.0 || u >= options_.image_width || v >= options_.image_height)) {
         continue;
       }
-      out.push_back(Projected{u, v, z, p_w});
+      tmp[static_cast<std::size_t>(i)] = Projected{u, v, z, p_w};
+      keep[static_cast<std::size_t>(i)] = 1;
+    }
+    for (int i = 0; i < n; ++i) {
+      if (keep[static_cast<std::size_t>(i)] != 0) {
+        out.push_back(tmp[static_cast<std::size_t>(i)]);
+      }
     }
   };
 
@@ -187,7 +204,15 @@ std::vector<FeatureDepth> LidarDepthAssociation::associate(const std::vector<Fea
     return true;
   };
 
-  for (const auto& feature : features) {
+  // 逐特征查询只读栅格、互相独立，可并行；锚点缓存的写回放到串行段，
+  // 避免多个线程同时改 recent_anchors_。
+  const int nf = static_cast<int>(features.size());
+  results.assign(static_cast<std::size_t>(nf), FeatureDepth{});
+  std::vector<char> anchor_ok(static_cast<std::size_t>(nf), 0);
+  std::vector<CachedAnchor> anchor_new(static_cast<std::size_t>(nf));
+#pragma omp parallel for schedule(dynamic, 8)
+  for (int i = 0; i < nf; ++i) {
+    const FeatureObs& feature = features[static_cast<std::size_t>(i)];
     FeatureDepth fd;
     fd.id = feature.id;
 
@@ -222,9 +247,16 @@ std::vector<FeatureDepth> LidarDepthAssociation::associate(const std::vector<Fea
     }
 
     if (ok) {
-      recent_anchors_[feature.id] = CachedAnchor{fd.xyz_world, frame_index_};
+      anchor_ok[static_cast<std::size_t>(i)] = 1;
+      anchor_new[static_cast<std::size_t>(i)] = CachedAnchor{fd.xyz_world, frame_index_};
     }
-    results.push_back(fd);
+    results[static_cast<std::size_t>(i)] = fd;
+  }
+  for (int i = 0; i < nf; ++i) {
+    if (anchor_ok[static_cast<std::size_t>(i)] != 0) {
+      recent_anchors_[features[static_cast<std::size_t>(i)].id] =
+          anchor_new[static_cast<std::size_t>(i)];
+    }
   }
 
   // 清理过期的锚点缓存。

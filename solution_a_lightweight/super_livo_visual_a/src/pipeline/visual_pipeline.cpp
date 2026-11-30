@@ -13,6 +13,7 @@
 #include <Eigen/Geometry>
 
 #include "super_livo_visual_a/color/nn_color_transfer.hpp"
+#include "super_livo_visual_a/utils/thread_tuning.hpp"
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -335,9 +336,23 @@ std::string VisualPipeline::statsString() const {
 // ============================================================================
 
 void VisualPipeline::startWorkerThreads() {
-  save_thread_ = std::thread(&VisualPipeline::saveLoop, this);
-  color_thread_ = std::thread(&VisualPipeline::colorLoop, this);
-  worker_ = std::thread(&VisualPipeline::workerLoop, this);
+  // 4 核开发板的分工：0 号核留给 LIO（LIO 侧 OpenMP 已限为 1 线程），
+  // 视觉管道线程绑到 1-3 号核；视觉帧内部再用 3 线程做 OpenMP 并行。
+  // 注意：写死核号只对本机（4 核）有意义，核不存在时 setaffinity 静默失败。
+  save_thread_ = std::thread([this]() {
+    setCurrentThreadAffinity({2, 3});
+    saveLoop();
+  });
+  color_thread_ = std::thread([this]() {
+    setCurrentThreadAffinity({1, 2, 3});
+    colorLoop();
+  });
+  worker_ = std::thread([this]() {
+    setCurrentThreadAffinity({1, 2, 3});
+    setCurrentThreadOmpThreads(3);
+    cv::setNumThreads(3);
+    workerLoop();
+  });
 }
 
 void VisualPipeline::stopWorkerThreads(bool keep_save_thread) {

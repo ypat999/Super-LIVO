@@ -85,26 +85,34 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
                              max_level);
 
     // 反向跟踪：拿正向结果回到上一帧，用于前后向一致性检查。
-    std::vector<cv::Point2f> forward_pts = next_pts;
-    for (std::size_t i = 0; i < forward_pts.size(); ++i) {
-      if (!status_forward[i]) {
-        forward_pts[i] = prev_pts[i];  // 占位，保证索引对齐
-      }
-    }
+    // 关闭时省掉这一次 LK（连同两幅图的金字塔重建），约省前端一半耗时。
     std::vector<cv::Point2f> back_pts;
     std::vector<uchar> status_backward;
-    std::vector<float> err_backward;
-    cv::calcOpticalFlowPyrLK(gray, prev_gray_, forward_pts, back_pts, status_backward, err_backward,
-                             win, max_level);
+    if (options_.use_backward_check) {
+      std::vector<cv::Point2f> forward_pts = next_pts;
+      for (std::size_t i = 0; i < forward_pts.size(); ++i) {
+        if (!status_forward[i]) {
+          forward_pts[i] = prev_pts[i];  // 占位，保证索引对齐
+        }
+      }
+      std::vector<float> err_backward;
+      cv::calcOpticalFlowPyrLK(gray, prev_gray_, forward_pts, back_pts, status_backward, err_backward,
+                               win, max_level);
+    }
 
     for (std::size_t i = 0; i < prev_obs_.size(); ++i) {
-      if (!status_forward[i] || !status_backward[i]) {
+      if (!status_forward[i]) {
         continue;  // 跟踪失败，丢弃
       }
-      const double fb_error = cv::norm(back_pts[i] - prev_pts[i]);
-      if (fb_error > options_.fb_error_threshold) {
-        ++result.rejected_fb;  // 前后向不一致，判为错误匹配
-        continue;
+      if (options_.use_backward_check) {
+        if (!status_backward[i]) {
+          continue;
+        }
+        const double fb_error = cv::norm(back_pts[i] - prev_pts[i]);
+        if (fb_error > options_.fb_error_threshold) {
+          ++result.rejected_fb;  // 前后向不一致，判为错误匹配
+          continue;
+        }
       }
       const cv::Point2f& p = next_pts[i];
       if (p.x < 0.0F || p.y < 0.0F || p.x >= static_cast<float>(gray.cols) ||

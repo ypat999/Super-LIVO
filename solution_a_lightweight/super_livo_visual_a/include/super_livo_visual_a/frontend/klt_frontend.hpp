@@ -54,6 +54,8 @@ class KltFrontend {
     int pyramid_levels{3};
     double min_distance{10.0};
     double fb_error_threshold{1.0};
+    /// 是否做前后向一致性校验（额外一次反向 LK，约占前端一半耗时）。
+    bool use_backward_check{true};
     int min_track_length{3};
     int trace_window{5};
     bool use_fast{true};

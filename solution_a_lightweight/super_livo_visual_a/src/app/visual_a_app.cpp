@@ -28,6 +28,18 @@
 #include <Eigen/Geometry>
 #include <rclcpp/rclcpp.hpp>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cstring>
+#include <string>
+
 #include <cv_bridge/cv_bridge.h>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -43,7 +55,119 @@
 #include "ros/ROSWrapper.h"
 
 #include "super_livo_common/calibration_source.hpp"
+#include "super_livo_visual_a/image/hik_shm_image.hpp"
 #include "super_livo_visual_a/pipeline/visual_pipeline.hpp"
+
+// 相机图像共享内存读取端（单消费者）。布局定义见 hik_shm_image.hpp。
+// 轮询式：每次 tryRead 检查 write_seq，有新帧则按 seqlock 校验后 memcpy 到自有
+// cv::Mat（约 2 ms），慢消费时自动跳过旧帧。
+namespace hik_shm {
+
+class ShmImageReader {
+ public:
+  explicit ShmImageReader(std::string name) : name_(std::move(name)) {}
+  ~ShmImageReader() { detach(); }
+
+  bool attach() {
+    if (base_ != nullptr) {
+      return true;
+    }
+    const int fd = ::shm_open(name_.c_str(), O_RDONLY, 0);
+    if (fd < 0) {
+      return false;
+    }
+    struct stat st;
+    if (::fstat(fd, &st) != 0 || st.st_size <= static_cast<off_t>(sizeof(Header))) {
+      ::close(fd);
+      return false;
+    }
+    void* p = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_SHARED, fd, 0);
+    ::close(fd);
+    if (p == MAP_FAILED) {
+      return false;
+    }
+    auto* hdr = static_cast<Header*>(p);
+    if (hdr->magic != kMagic || hdr->version != kVersion || hdr->slot_count == 0) {
+      ::munmap(p, static_cast<size_t>(st.st_size));
+      return false;
+    }
+    base_ = static_cast<uint8_t*>(p);
+    size_ = static_cast<size_t>(st.st_size);
+    hdr_ = hdr;
+    // 初始对齐到当前写序号：跳过接入前积压的旧帧。
+    last_seq_ = hdr_->write_seq.load(std::memory_order_acquire);
+    return true;
+  }
+
+  void detach() {
+    if (base_ != nullptr) {
+      ::munmap(base_, size_);
+      base_ = nullptr;
+      hdr_ = nullptr;
+      size_ = 0;
+    }
+  }
+
+  /// 有新帧则拷贝到 mat（自有缓冲）并返回 true；否则返回 false。
+  bool tryRead(cv::Mat& mat, double& stamp) {
+    if (base_ == nullptr && !attach()) {
+      return false;
+    }
+    const uint64_t wseq = hdr_->write_seq.load(std::memory_order_acquire);
+    if (wseq == last_seq_) {
+      return false;
+    }
+    const uint32_t slot = hdr_->latest_slot.load(std::memory_order_acquire);
+    if (slot >= hdr_->slot_count) {
+      return false;
+    }
+    uint8_t* sb =
+        base_ + hdr_->slot_region_offset + static_cast<uint64_t>(slot) * hdr_->slot_stride;
+    auto* sh = reinterpret_cast<SlotHeader*>(sb);
+    const uint64_t s1 = sh->seq.load(std::memory_order_acquire);
+    if ((s1 & 1u) != 0u) {
+      return false;  // 正在写入，下个 tick 再取
+    }
+    const uint32_t w = sh->width;
+    const uint32_t h = sh->height;
+    const uint32_t step = sh->step;
+    if (w == 0 || h == 0 || step < w * 3u || sh->encoding != kBgr8) {
+      return false;
+    }
+    if (static_cast<uint64_t>(step) * h > hdr_->max_image_bytes) {
+      return false;
+    }
+    const uint8_t* src = sb + hdr_->image_offset;
+    if (mat.rows != static_cast<int>(h) || mat.cols != static_cast<int>(w) ||
+        mat.type() != CV_8UC3) {
+      mat.create(static_cast<int>(h), static_cast<int>(w), CV_8UC3);
+    }
+    if (step == w * 3u) {
+      std::memcpy(mat.data, src, static_cast<size_t>(step) * h);
+    } else {
+      for (uint32_t r = 0; r < h; ++r) {
+        std::memcpy(mat.ptr(static_cast<int>(r)), src + static_cast<size_t>(r) * step,
+                    static_cast<size_t>(w) * 3u);
+      }
+    }
+    const uint64_t s2 = sh->seq.load(std::memory_order_acquire);
+    if (s1 != s2) {
+      return false;  // 拷贝期间被覆盖（torn），丢弃本帧
+    }
+    last_seq_ = s1 / 2;  // 该帧发布后 write_seq == s1/2，精确对齐避免重复消费
+    stamp = static_cast<double>(sh->stamp_sec) + static_cast<double>(sh->stamp_nsec) * 1e-9;
+    return true;
+  }
+
+ private:
+  std::string name_;
+  uint8_t* base_{nullptr};
+  size_t size_{0};
+  Header* hdr_{nullptr};
+  uint64_t last_seq_{0};
+};
+
+}  // namespace hik_shm
 
 namespace {
 
@@ -113,6 +237,9 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   opt.klt.pyramid_levels = getOrDeclare<int>(node, vp("klt.pyramid_levels"), 3);
   opt.klt.min_distance = getOrDeclare<double>(node, vp("klt.min_distance"), 10.0);
   opt.klt.fb_error_threshold = getOrDeclare<double>(node, vp("klt.fb_error_threshold"), 1.0);
+  // 前后向一致性校验：开启时每帧多做一次反向 LK（约前端一半开销），
+  // 仅用于剔除错匹配。默认关闭，需要校准时再打开。
+  opt.klt.use_backward_check = getOrDeclare<bool>(node, vp("klt.use_backward_check"), false);
   opt.klt.min_track_length = getOrDeclare<int>(node, vp("klt.min_track_length"), 3);
   opt.klt.trace_window = getOrDeclare<int>(node, vp("klt.trace_window"), 5);
   opt.klt.use_fast = getOrDeclare<bool>(node, vp("klt.use_fast"), true);
@@ -319,6 +446,9 @@ struct MonolithVisualIo {
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr cam_odom_sub;
   rclcpp::TimerBase::SharedPtr save_timer;
+  // 共享内存图像通道（shm 模式下启用；image_sub 为空）。
+  std::shared_ptr<hik_shm::ShmImageReader> shm_reader;
+  rclcpp::TimerBase::SharedPtr shm_timer;
   nav_msgs::msg::Path path_msg;
 };
 
@@ -639,6 +769,43 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
   const double image_max_age = getOrDeclare<double>(node, vp("image.max_age_sec"), 0.30);
   const auto image_clock = node.get_clock();
   io->image_node = std::make_shared<rclcpp::Node>("super_livo_image_ingest");
+
+  // ---- 共享内存大图通道（优先）/ DDS 话题（回退）----
+  // shm 模式彻底绕开 3.9 MB 图像的 DDS 传输：相机写 /dev/shm 环形槽，这里用
+  // 轻量轮询（默认 2 ms）读最新帧。慢消费时自动跳帧，不会反压相机。
+  const bool shm_enable = getOrDeclare<bool>(node, vp("image.shm_enable"), false);
+  if (shm_enable) {
+    const std::string shm_name =
+        getOrDeclare<std::string>(node, vp("image.shm_name"), "/superlivo_cam_image");
+    const int poll_ms = std::max(1, getOrDeclare<int>(node, vp("image.shm_poll_ms"), 2));
+    io->shm_reader = std::make_shared<hik_shm::ShmImageReader>(shm_name);
+    const auto shm_logger = node.get_logger();
+    io->shm_timer = io->image_node->create_wall_timer(
+        std::chrono::milliseconds(poll_ms),
+        [reader = io->shm_reader, pipeline, shm_logger, image_clock, image_max_age]() {
+          cv::Mat bgr;
+          double stamp = 0.0;
+          if (!reader->tryRead(bgr, stamp)) {
+            return;
+          }
+          // 采集龄保护：与 DDS 路径同口径，丢弃积压的旧帧。
+          if (image_max_age > 0.0 && stamp > 1e8) {
+            const double age = image_clock->now().seconds() - stamp;
+            if (age > image_max_age) {
+              static std::atomic<std::uint64_t> dropped{0};
+              const auto n = dropped.fetch_add(1) + 1;
+              RCLCPP_WARN_THROTTLE(shm_logger, *image_clock, 5000,
+                                   "丢弃过期图像(shm)：age=%.2fs 阈值=%.2fs 累计=%lu",
+                                   age, image_max_age, static_cast<unsigned long>(n));
+              return;
+            }
+          }
+          // bgr 为自有缓冲的 cv::Mat，submitImage 浅拷贝入队时其引用计数保活。
+          pipeline->submitImage(bgr, stamp);
+        });
+    RCLCPP_INFO(shm_logger, "图像来源：共享内存 %s（轮询 %d ms，DDS 大图已关闭）",
+                shm_name.c_str(), poll_ms);
+  } else {
   rclcpp::SubscriptionOptions sub_options;
   sub_options.callback_group =
       io->image_node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
@@ -690,6 +857,7 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
         }
       },
       sub_options);
+  }
 
   // ---- 可选：独立相机位姿源（color.cam_odom_topic） ----
   const std::string cam_odom_topic =
@@ -722,6 +890,11 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _OPENMP
+  // LIO（pclomp GICP）在主线程派生的 executor 线程上跑：把默认 OpenMP 线程数
+  // 限制为 1，让 LIO 只占 1 个核；视觉 worker 线程内部再自行设成 3。
+  omp_set_num_threads(1);
+#endif
   rclcpp::init(argc, argv);
 
   // 先声明 pipeline 容器：保证它晚于 lio 析构（lio 内持 raw 指针）。

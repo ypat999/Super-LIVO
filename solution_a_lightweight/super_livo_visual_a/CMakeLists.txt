@@ -47,6 +47,7 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 target_link_libraries(${PROJECT_NAME} PUBLIC
   Eigen3::Eigen
   ${OpenCV_LIBS}
+  OpenMP::OpenMP_CXX
 )
 
 # ---- 方案 A 单体流水线（ROS 无关） ----------------------------------------
@@ -66,6 +67,7 @@ target_include_directories(${PROJECT_NAME}_pipeline PUBLIC
 target_link_libraries(${PROJECT_NAME}_pipeline
   ${PROJECT_NAME}
   ${PCL_LIBRARIES}
+  OpenMP::OpenMP_CXX
 )
 ament_target_dependencies(${PROJECT_NAME}_pipeline pointcloud_colorizer)
 

@@ -21,8 +21,13 @@
 ROOT=/home/ztl/git/sl_ws/Super-LIVO
 LIVOX=/home/ztl/PointPanoramaTex/livox_driver2
 HIK=/home/ztl/PointPanoramaTex/hik_camera
+HIK_CPP=/home/ztl/git/sl_ws/install_hik/hik_camera_cpp/lib/hik_camera_cpp/hik_camera_publisher
+
+# 相机大图通道：C++ 节点走共享内存；回退 python 节点只能走 DDS 话题。
+if [ -x "$HIK_CPP" ]; then USE_SHM=true; else USE_SHM=false; fi
 
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-93}
+FPS=${FPS:-10}                   # 相机发布上限（C++ 节点抓取 ~250 fps，按需限速；0=不限）
 DECIMATE=${DECIMATE:-10}         # VIO 抽帧：10 ≈ 1 Hz（前端 130ms/帧太重，降载防雷达积压丢帧）
 FILTER_RATE=${FILTER_RATE:-5}    # LIO 配准抽点，3→5 可把 LIO 提到约 9.6 Hz
 SHARD_SEC=${SHARD_SEC:-5.0}
@@ -50,9 +55,15 @@ start_livox() {
       > /tmp/livox_mid360.log 2>&1 & )
 }
 start_hik() {
-  echo "[start] 海康相机 -> /tmp/hik_camera.log"
-  ( cd "$HIK" && nohup python3 src/hik_camera_publisher.py \
-      > /tmp/hik_camera.log 2>&1 & )
+  if [ -x "$HIK_CPP" ]; then
+    echo "[start] 海康相机（C++ 节点，上限 ${FPS} fps） -> /tmp/hik_camera.log"
+    ( nohup "$HIK_CPP" --ros-args -p max_fps:="${FPS}.0" \
+        > /tmp/hik_camera.log 2>&1 & )
+  else
+    echo "[start] 海康相机（python 回退） -> /tmp/hik_camera.log"
+    ( cd "$HIK" && nohup python3 src/hik_camera_publisher.py \
+        > /tmp/hik_camera.log 2>&1 & )
+  fi
 }
 
 if ! pgrep -f '[l]ivox_ros_driver2_node' >/dev/null; then
@@ -61,7 +72,9 @@ else
   echo "[skip ] Livox 驱动已在运行"
 fi
 
-if ! pgrep -f '[h]ik_camera_publisher\.py' >/dev/null; then
+if ! pgrep -f '[h]ik_camera_publisher' >/dev/null; then
+  # 清掉上一次遗留的共享内存段，确保「段存在」等价于「本次相机已就绪」。
+  [ "$USE_SHM" = "true" ] && rm -f /dev/shm/superlivo_cam_image
   start_hik; sleep 3
 else
   echo "[skip ] 海康相机已在运行"
@@ -79,9 +92,13 @@ probe_topics() {
 wait_topics() {
   for _ in $(seq 1 "$1"); do
     topics=$(probe_topics)
-    if echo "$topics" | grep -qx '/livox/lidar' &&
-       echo "$topics" | grep -qx '/left_camera/image'; then
-      return 0
+    if echo "$topics" | grep -qx '/livox/lidar'; then
+      if [ "$USE_SHM" = "true" ]; then
+        # 共享内存模式下相机不发布大图话题，改判共享内存段是否已建立。
+        [ -e /dev/shm/superlivo_cam_image ] && return 0
+      elif echo "$topics" | grep -qx '/left_camera/image'; then
+        return 0
+      fi
     fi
     sleep 1
   done
@@ -140,6 +157,7 @@ ros2 run super_livo_visual_a visual_a_app --ros-args \
   -p super_livo_visual.pcd.save_interval_frames:=0 \
   -p super_livo_visual.pcd.shard_interval_sec:="$SHARD_SEC" \
   -p super_livo_visual.visual.decimate:="$DECIMATE" \
+  -p super_livo_visual.image.shm_enable:="$USE_SHM" \
   -p lio.sensor.filter_rate:="$FILTER_RATE" \
   -p lio.ros.max_lidar_backlog:=2 \
   -p lio.publish.imu_odom_hz:=50 \
