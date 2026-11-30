@@ -62,10 +62,12 @@
           camera_intrinsic_yaml: "/home/ywj/git/Super-LIVO/config/camera_intrinsic.yaml"
           fast_calib_result: "/home/ywj/git/Super-LIVO/third_party/FAST-Calib-ROS2/output/calib_result.txt"
         # 图像-雷达时钟偏移（t_lidar = t_img + offset）的初值。
-        # 实时运行时会由 onDenseCloud 的 receive_time 在线标定并覆盖（前 20 帧
-        # 中位数 + 慢速 EMA 跟踪漂移），因此这里只需给个合理初值；仅回放 bag 时
-        # 才需要按实测值手填。
+        # 实时运行：clock_calib_en=true 时由"雷达 IMU 到达时间"一次性标定后冻结
+        # （硬件 GPS/PPS 授时下偏移不漂移，无需 EMA 跟踪）；IMU 不可用时退回
+        # dense 云高分位兜底。仅回放 bag 时须置 clock_calib_en=false 并手填实测值。
         img_time_offset: 0.0
+        # 在线时钟标定开关：实时 true；回放 bag 必须 false。
+        clock_calib_en: true
         # ---- 前端 KLT ----
         klt:
           # 金字塔层数 2（max_level=1）：当前场景无大运动，减层省金字塔构建开销。

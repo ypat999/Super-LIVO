@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -49,6 +50,7 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 
 #include "lio/super_lio.h"
@@ -438,6 +440,53 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   return opt;
 }
 
+/// 图像-雷达时钟偏移的一次性标定（收齐样本后冻结，不再跟踪）。
+///
+/// 硬件同步后雷达钟与宿主钟只差一个固定量（雷达帧由同一同步板的 GPS/PPS 授时，
+/// 不再相对漂移）。这里估的是"雷达钟 - 宿主钟"：样本 = 传感器戳 - 宿主到达时刻
+/// = C - 传输/处理延迟。延迟恒为正且随 CPU 负载大幅抖动（实测 0.05~0.65 s），
+/// 取高分位（≈最小延迟样本）逼近真值 C，而不是取中位数把平均延迟算进时钟差。
+struct ClockOffsetCalib {
+  ClockOffsetCalib(int target, double quantile)
+      : target_(target < 3 ? 3 : target), quantile_(quantile) {}
+
+  /// 喂一个样本；返回 true 表示本次刚好完成标定。
+  bool add(double est) {
+    if (ready_.load(std::memory_order_acquire)) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lk(mu_);
+    if (ready_.load(std::memory_order_relaxed)) {
+      return false;
+    }
+    samples_.push_back(est);
+    if (static_cast<int>(samples_.size()) < target_) {
+      return false;
+    }
+    const size_t k =
+        static_cast<size_t>(quantile_ * static_cast<double>(samples_.size() - 1));
+    std::nth_element(samples_.begin(), samples_.begin() + k, samples_.end());
+    offset_.store(samples_[k], std::memory_order_release);
+    ready_.store(true, std::memory_order_release);
+    return true;
+  }
+
+  bool ready() const { return ready_.load(std::memory_order_acquire); }
+  double offset() const { return offset_.load(std::memory_order_acquire); }
+  size_t count() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return samples_.size();
+  }
+
+ private:
+  mutable std::mutex mu_;
+  std::vector<double> samples_;
+  std::atomic<bool> ready_{false};
+  std::atomic<double> offset_{0.0};
+  int target_;
+  double quantile_;
+};
+
 /// 视觉流水线的 ROS I/O 适配层：只负责"话题 <-> 普通类型"的转换。
 /// 所有视觉处理都在 VisualPipeline 的内部工作线程完成，这里不做任何算法。
 struct MonolithVisualIo {
@@ -448,6 +497,7 @@ struct MonolithVisualIo {
   std::shared_ptr<rclcpp::Node> image_node;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr cam_odom_sub;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr clock_imu_sub;
   rclcpp::TimerBase::SharedPtr save_timer;
   // 共享内存图像通道（shm 模式下启用；image_sub 为空）。
   std::shared_ptr<hik_shm::ShmImageReader> shm_reader;
@@ -466,6 +516,9 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
   /// 图像-雷达时钟偏移（t_lidar = t_cam + offset），仅用于把 dense 云时间戳
   /// 换算到图像所在的墙钟基准，进而量化"事件到达时已经晚了多久"。
   void setImageTimeOffset(double offset) { image_time_offset_ = offset; }
+
+  /// 注入共享的一次性时钟偏移标定器（IMU 与 dense 云两条估计路径共用）。
+  void setClockCalib(std::shared_ptr<ClockOffsetCalib> calib) { calib_ = std::move(calib); }
 
   /// 打开后把视觉修正实时写回 Super-LIO 的 ESKF（默认关闭，保持纯 A 行为）。
   /// 修正以"世界系左扰动"注入：T_wb' = T_delta · T_wb。
@@ -582,30 +635,27 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
     if (pipeline == nullptr || !cloud) {
       return;
     }
-    // ---- 图像-雷达时钟在线标定 ----
-    // 雷达帧时间戳在雷达时钟域，相机 header.stamp 在宿主墙钟域，两者相差一个
-    // 固定量且会缓慢相对漂移（实测约 1.3 ms/s，几分钟就能漂出 0.1 s 同步窗）。
-    // 这里用"时间戳 - 宿主接收时刻"在线估计：前 20 帧取中位数收敛（抗 UDP 抖动），
-    // 之后用慢速 EMA 跟踪漂移，直接覆盖参数初值，免去每次运行前手工重标。
+    // ---- 图像-雷达时钟偏移：一次性标定后冻结 ----
+    // 硬件同步后雷达钟（GPS/PPS 授时）与宿主钟只差一个固定量，不存在缓慢漂移，
+    // 因此不再需要持续 EMA 跟踪。此处只是"兜底"估计路径：正常情况下 IMU 回调
+    // （setupMonolithIo 里订阅 /livox/imu，小包、无 LIO 处理延迟）会先完成标定，
+    // 这个共享标定器随后 ready，云路径自动跳过。dense 云已被 LIO 处理过，到达
+    // 延迟 0.1~0.6 s 且抖动大，只用它兜底。
     // 回放 bag 时必须关闭（receive_time 是宿主墙钟、stamp 是录制时的传感器钟，
     // 差值无意义），改用参数 img_time_offset 手填实测值。
-    if (clock_calib_en_ && receive_time > 0.0) {
-      const double est = stamp - receive_time;
-      if (calib_count_ < kCalibSamples) {
-        calib_buf_[calib_count_++] = est;
-        if (calib_count_ == kCalibSamples) {
-          std::nth_element(calib_buf_, calib_buf_ + kCalibSamples / 2,
-                           calib_buf_ + kCalibSamples);
-          image_time_offset_ = calib_buf_[kCalibSamples / 2];
-          pipeline->setImageTimeOffset(image_time_offset_);
-          RCLCPP_INFO(rclcpp::get_logger("dense_lag"),
-                      "[ClockCalib] 图像-雷达时钟偏移=%.3f s（%d 帧中位数），已生效",
-                      image_time_offset_, kCalibSamples);
-        }
-      } else {
-        image_time_offset_ += kCalibEmaAlpha * (est - image_time_offset_);
+    if (clock_calib_en_ && calib_ && !calib_->ready() && receive_time > 0.0) {
+      if (calib_->add(stamp - receive_time)) {
+        image_time_offset_ = calib_->offset();
         pipeline->setImageTimeOffset(image_time_offset_);
+        RCLCPP_INFO(rclcpp::get_logger("dense_lag"),
+                    "[ClockCalib] 图像-雷达时钟偏移=%.3f s（dense 云高分位兜底），已冻结",
+                    image_time_offset_);
       }
+    }
+    if (!clock_calib_en_) {
+      image_time_offset_ = pipeline->imageTimeOffset();
+    } else if (calib_ && calib_->ready()) {
+      image_time_offset_ = calib_->offset();
     }
     // 诊断：dense 云到达时的端到端延迟（含 LIO 处理），每 20 帧打一次。
     static std::atomic<std::uint64_t> lag_count{0};
@@ -629,13 +679,9 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
   }
 
  private:
-  static constexpr int kCalibSamples = 20;      ///< 初始标定样本数（中位数）
-  static constexpr double kCalibEmaAlpha = 0.02;  ///< 漂移跟踪速度（~5 s 时间常数）
-
   std::atomic<superlivo_a::VisualPipeline*> pipeline_{nullptr};
   double image_time_offset_{0.0};
-  double calib_buf_[kCalibSamples]{};
-  int calib_count_{0};
+  std::shared_ptr<ClockOffsetCalib> calib_;
   bool clock_calib_en_{true};
   bool inject_enable_{false};
   double inject_max_dt_{0.15};
@@ -648,7 +694,8 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
 
 /// 建立订阅/发布器并接上流水线回调。
 std::shared_ptr<MonolithVisualIo> setupMonolithIo(
-    LI2Sup::ROSWrapper& node, std::shared_ptr<superlivo_a::VisualPipeline> pipeline) {
+    LI2Sup::ROSWrapper& node, std::shared_ptr<superlivo_a::VisualPipeline> pipeline,
+    std::shared_ptr<ClockOffsetCalib> clock_calib) {
   auto io = std::make_shared<MonolithVisualIo>();
 
   io->colored_pub = node.create_publisher<sensor_msgs::msg::PointCloud2>(
@@ -862,6 +909,40 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
       sub_options);
   }
 
+  // ---- 雷达 IMU 时钟标定 ----
+  // dense 云到达时已被 LIO 处理（延迟 0.1~0.6 s 且随 CPU 负载抖动），用它估
+  // "雷达钟 - 宿主钟"会把这段延迟算进时钟差，导致着色位姿取错时刻。IMU 与雷达
+  // 帧同一设备钟域、消息小、几乎无处理延迟，是更干净的标定源：
+  //   est = imu_stamp - 宿主到达 = C - 传输延迟，延迟恒正 ⇒ 取高分位逼近 C。
+  // 收齐样本后冻结（硬件 GPS/PPS 授时下偏移不漂移），不再逐帧更新。
+  if (clock_calib) {
+    const std::string imu_topic =
+        getOrDeclare<std::string>(node, "lio.ros.imu_topic", "/livox/imu");
+    io->clock_imu_sub = node.create_subscription<sensor_msgs::msg::Imu>(
+        imu_topic, rclcpp::SensorDataQoS(),
+        [clock_calib, pipeline, clock = node.get_clock()](
+            const sensor_msgs::msg::Imu::ConstSharedPtr& msg) {
+          if (clock_calib->ready()) {
+            return;
+          }
+          const double s = rclcpp::Time(msg->header.stamp).seconds();
+          if (!(s > 0.0)) {
+            return;
+          }
+          const double est = s - clock->now().seconds();
+          if (!std::isfinite(est) || std::abs(est) > 1e10) {
+            return;
+          }
+          if (clock_calib->add(est)) {
+            pipeline->setImageTimeOffset(clock_calib->offset());
+            RCLCPP_INFO(rclcpp::get_logger("dense_lag"),
+                        "[ClockCalib] 图像-雷达时钟偏移=%.3f s（雷达 IMU %zu 帧高分位），"
+                        "已冻结",
+                        clock_calib->offset(), clock_calib->count());
+          }
+        });
+  }
+
   // ---- 可选：独立相机位姿源（color.cam_odom_topic） ----
   const std::string cam_odom_topic =
       getOrDeclare<std::string>(node, vp("color.cam_odom_topic"), "");
@@ -912,7 +993,15 @@ int main(int argc, char** argv) {
   // 诊断用：dense 云时间戳换算到图像墙钟基准所需的偏移。
   lio->setImageTimeOffset(getOrDeclare<double>(*wrapper, vp("img_time_offset"), 0.1));
   // 在线时钟标定开关：实时跑默认开；回放 bag 必须关（手填 img_time_offset）。
-  lio->setClockCalibEnabled(getOrDeclare<bool>(*wrapper, vp("clock_calib_en"), true));
+  const bool clock_calib_en =
+      getOrDeclare<bool>(*wrapper, vp("clock_calib_en"), true);
+  lio->setClockCalibEnabled(clock_calib_en);
+  // 共享的一次性时钟标定器：IMU（首选）与 dense 云（兜底）共用，先完成者生效。
+  std::shared_ptr<ClockOffsetCalib> clock_calib;
+  if (clock_calib_en) {
+    clock_calib = std::make_shared<ClockOffsetCalib>(50, 0.9);
+    lio->setClockCalib(clock_calib);
+  }
   // 视觉修正写回 ESKF（默认关；打开后修正会改变 LIO 主干与建图位姿）。
   lio->setInjectEnabled(
       getOrDeclare<bool>(*wrapper, vp("inject"), false),
@@ -929,7 +1018,7 @@ int main(int argc, char** argv) {
     RCLCPP_INFO(wrapper->get_logger(), "super_livo_visual.embed=false：只运行纯 LIO");
   } else {
     pipeline = std::make_shared<superlivo_a::VisualPipeline>(loadPipelineOptions(*wrapper));
-    io = setupMonolithIo(*wrapper, pipeline);
+    io = setupMonolithIo(*wrapper, pipeline, clock_calib);
     lio->setPipeline(pipeline.get());
     RCLCPP_INFO(wrapper->get_logger(),
                 "Super-LIO → VisualPipeline 进程内直连（无 DDS）");
