@@ -57,8 +57,13 @@ start_livox() {
 }
 start_hik() {
   if [ -x "$HIK_CPP" ]; then
-    echo "[start] 海康相机（C++ 节点，上限 ${FPS} fps） -> /tmp/hik_camera.log"
-    ( nohup "$HIK_CPP" --ros-args -p max_fps:="${FPS}.0" \
+    # 必须显式打开硬触发：节点默认 trigger=false（连续采集），此时相机不理外部
+    # 10 Hz 触发线，按传感器满速自由跑（实测 27.7 fps），既白烧 CPU 也让
+    # 「10 Hz 硬件同步」名存实亡。TriggerSource=Line2 / 上升沿由节点内部设定。
+    # 触发模式下限速必须关（max_fps=0）：软件限速按"距上次发布"判断，触发时刻
+    # 有毫秒级抖动，恰好卡在 100 ms 边界上会被误丢，实测把 10 Hz 压到 6.8 Hz。
+    echo "[start] 海康相机（C++ 节点，硬触发 Line2 10 Hz） -> /tmp/hik_camera.log"
+    ( nohup "$HIK_CPP" --ros-args -p max_fps:=0.0 -p trigger:=true \
         > /tmp/hik_camera.log 2>&1 & )
   else
     echo "[start] 海康相机（python 回退） -> /tmp/hik_camera.log"
