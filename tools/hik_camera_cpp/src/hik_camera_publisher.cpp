@@ -180,7 +180,8 @@ class HikCameraPublisher : public rclcpp::Node {
           (static_cast<uint64_t>(frame.stFrameInfo.nDevTimeStampHigh) << 32) |
           static_cast<uint64_t>(frame.stFrameInfo.nDevTimeStampLow);
       if (last_dev_ts != 0 && dev_ts > last_dev_ts) {
-        dev_sum += static_cast<double>(dev_ts - last_dev_ts) * 1e-6;
+        // 设备戳是 100 MHz 计数（1 tick = 10 ns），换算成秒
+        dev_sum += static_cast<double>(dev_ts - last_dev_ts) * 1e-8;
         ++dev_n;
       }
       last_dev_ts = dev_ts;
@@ -260,7 +261,7 @@ class HikCameraPublisher : public rclcpp::Node {
         const double dt = std::chrono::duration<double>(t_now - t_last_log).count();
         const double fps = log_frames / std::max(dt, 1e-6);
         RCLCPP_INFO(get_logger(), "已发布 %ld 帧 (%dx%d, %.1f fps, dev 间隔 mean=%.1f ms%s)",
-                    frames, width, height, fps, dev_n > 0 ? dev_sum / dev_n : 0.0,
+                    frames, width, height, fps, dev_n > 0 ? dev_sum / dev_n * 1000.0 : 0.0,
                     ae_mode_ == "software"
                         ? (", 快门=" + std::to_string(static_cast<int>(shutter_us_)) +
                            "us 增益=" + std::to_string(gain_db_) + "dB")
@@ -352,15 +353,17 @@ class HikCameraPublisher : public rclcpp::Node {
   /// 旧实现用"转换完成后的 now()"：Bayer→BGR、AE 灰度统计、LUT、饱和度、USB
   /// 传输全部发生在取帧之后，实测给 10 Hz 严格触发的图像戳带来数十 ms 且随
   /// CPU 负载抖动的延迟，着色按它取位姿就会拖影。这里改用相机自己打的硬件
-  /// 时间戳 dev_ts（µs，触发沿附近），只把"相机时钟 → 宿主钟"的固定差值补上：
+  /// 时间戳 dev_ts（100 MHz 计数，触发沿附近），只把"相机时钟 → 宿主钟"的固定差值补上：
   /// 启动阶段采样 (宿主到达 - dev)，取 10% 分位（≈最小传输延迟，延迟恒为正，
-  /// 最小值最接近真实偏移）作为固定偏移，之后**不再更新**，保证帧间隔严格
-  /// 10.000 ms。量级仍是宿主墙钟（>1e8），下游 max_age/文件命名口径不变。
+  /// 最小值最接近真实偏移）作为固定偏移，之后**不再更新**，保证帧间隔恒定
+  /// （10 Hz 触发下严格 100 ms）。量级仍是宿主墙钟（>1e8），下游 max_age/文件命名口径不变。
   rclcpp::Time makeStamp(uint64_t dev_ts) {
     if (!use_dev_stamp_ || dev_ts == 0) {
       return now();
     }
-    const double dev_sec = static_cast<double>(dev_ts) * 1e-6;
+    // nDevTimeStampHigh/Low 拼出来的设备戳是 100 MHz 计数（1 tick = 10 ns）：
+    // 实测 10 Hz 触发下相邻帧差 ≈1e7 tick（=100 ms），不是 µs/ns
+    const double dev_sec = static_cast<double>(dev_ts) * 1e-8;
     const double host_off = now().seconds() - dev_sec;  // 含曝光+读出+USB 延迟
     if (!stamp_ready_) {
       stamp_calib_buf_.push_back(host_off);

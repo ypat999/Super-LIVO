@@ -137,16 +137,22 @@ if [[ "$LIVOX" == "true" ]]; then
   LIVOX_PID=$!
 fi
 
-# 等话题出现（最多 30s）
+# 等话题出现（最多 60s）
+# 注意：ros2 CLI 的 daemon 会缓存图，刚启停节点时偶发返回空列表/陈旧图，
+# 这里用 --no-daemon 直接走 DDS 发现，避免误判「话题未出现」。
+list_topics() {
+  ros2 topic list --no-daemon --spin-time 1.5 2>/dev/null
+}
 echo "  等待话题就绪 ..."
 for _ in $(seq 1 30); do
   [[ "$INTERRUPTED" == true ]] && break
   ok=true
+  TL="$(list_topics)"
   if [[ "$CAMERA" == "true" ]]; then
-    ros2 topic list 2>/dev/null | grep -qx "/left_camera/image" || ok=false
+    grep -qx "/left_camera/image" <<< "$TL" || ok=false
   fi
   if [[ "$LIVOX" == "true" ]]; then
-    ros2 topic list 2>/dev/null | grep -qx "/livox/lidar" || ok=false
+    grep -qx "/livox/lidar" <<< "$TL" || ok=false
   fi
   [[ "$ok" == "true" ]] && break
   sleep 1 || true
@@ -156,13 +162,14 @@ if [[ "$INTERRUPTED" == true ]]; then
   exit 130
 fi
 
+TL="$(list_topics)"
 if [[ "$CAMERA" == "true" ]]; then
-  ros2 topic list 2>/dev/null | grep -qx "/left_camera/image" \
-    || { echo "错误: 30s 内 /left_camera/image 未出现"; tail -20 "$LOG_DIR/camera_${NAME}.log"; exit 1; }
+  grep -qx "/left_camera/image" <<< "$TL" \
+    || { echo "错误: 60s 内 /left_camera/image 未出现"; tail -20 "$LOG_DIR/camera_${NAME}.log"; exit 1; }
 fi
 if [[ "$LIVOX" == "true" ]]; then
-  ros2 topic list 2>/dev/null | grep -qx "/livox/lidar" \
-    || { echo "错误: 30s 内 /livox/lidar 未出现"; tail -20 "$LOG_DIR/livox_${NAME}.log"; exit 1; }
+  grep -qx "/livox/lidar" <<< "$TL" \
+    || { echo "错误: 60s 内 /livox/lidar 未出现"; tail -20 "$LOG_DIR/livox_${NAME}.log"; exit 1; }
 fi
 
 # ========== 2. 录制 ==========
