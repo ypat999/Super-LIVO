@@ -356,6 +356,9 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   // 高光点云：因采样像素为高光而未着色的点单独落盘（highlight_%05zu.pcd +
   // 退出时整图 super_livo_visual_a_highlight.pcd），不再计入未染色，默认开。
   opt.save_highlight = getOrDeclare<bool>(node, vp("pcd.save_highlight"), true);
+  // 高光点并入主彩色点云（默认 false；开启后高光不再单独成文件）。
+  opt.merge_highlight_into_colored =
+      getOrDeclare<bool>(node, vp("pcd.merge_highlight_into_colored"), false);
   // 每个彩色分片附带同编号的去畸变相机帧 frame_%05zu.jpg，默认开。
   opt.save_frame_jpg = getOrDeclare<bool>(node, vp("pcd.save_frame"), true);
   // 未染色点云最近邻染色：退出时每个未染色点在彩色地图中找最近彩色点，

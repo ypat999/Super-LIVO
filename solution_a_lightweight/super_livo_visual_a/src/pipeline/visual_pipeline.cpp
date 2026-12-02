@@ -1943,7 +1943,20 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   }
 
   // 累积到世界系彩色地图（定时器/析构时统一写 PCD）。
-  accumulateColoredMap(colored, t_cloud, snap,
+  // 高光点并入主彩色点云：highlight 点保留采样原色，视为有效颜色一起累积，
+  // 不再单独落盘（appendHighlight 在下方跳过）。
+  const std::vector<colorizer::ColoredPoint>* map_points = &colored;
+  std::vector<colorizer::ColoredPoint> merged_highlight;
+  if (opt_.merge_highlight_into_colored) {
+    merged_highlight = colored;
+    for (auto& p : merged_highlight) {
+      if (p.quality <= 0.0F && p.highlight) {
+        p.quality = 1.0F;
+      }
+    }
+    map_points = &merged_highlight;
+  }
+  accumulateColoredMap(*map_points, t_cloud, snap,
                        (opt_.photo_refine &&
                         (opt_.photo_refine_geometry || opt_.photo_map_anchor))
                            ? &T_wl_use
@@ -1966,7 +1979,9 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
       }
     }
     appendUncolored(rest, t_cloud, snap);
-    appendHighlight(hl_points, hl_colors, t_cloud, snap);
+    if (!opt_.merge_highlight_into_colored) {
+      appendHighlight(hl_points, hl_colors, t_cloud, snap);
+    }
   }
   const auto t_acc1 = std::chrono::steady_clock::now();
   publishColoredCloud(colored, t_cloud);

@@ -162,6 +162,10 @@ struct VisualPipelineOptions {
   /// 写 highlight_%05zu.pcd（保留高光原色，便于后期手动选区分离），退出时写
   /// super_livo_visual_a_highlight.pcd。这些点不再计入 uncolored，避免重复。
   bool save_highlight{true};
+  /// 高光点并入主彩色点云：为 true 时，因采样像素为高光/亮背景而未着色的点
+  /// 不再单独落盘，而是保留采样原色、与正常上色点一起写入同一彩色地图
+  /// （colored_*.pcd / super_livo_visual_a_colored.pcd）。默认 false（保持旧行为）。
+  bool merge_highlight_into_colored{false};
   /// 每个彩色分片同时落盘移交时刻的最新去畸变帧：frame_%05zu.jpg（与
   /// colored_%05zu.pcd 同编号），便于核对色温/曝光/视场覆盖。
   bool save_frame_jpg{true};
