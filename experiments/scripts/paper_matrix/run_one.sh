@@ -2,7 +2,8 @@
 # 论文对比矩阵：单序列 × 单前端的一次完整 1x 实时跑批。
 #
 #   bash experiments/scripts/paper_matrix/run_one.sh <seq> <arm>
-#   seq: ntu01 ntu03 rtk retail move test4 room
+#   seq: ntu01 ntu03 rtk retail move test4 room bright test18 banner4 banner4_one
+#   banner4_one = banner4 截断到去程（t_rel≤94s，无回程），其余配置同 banner4
 #   arm: fl2 a b sl
 #
 # 四臂定义：
@@ -21,6 +22,9 @@
 set -o pipefail
 
 SEQ=${1:?用法: run_one.sh <seq> <arm>}
+# b 臂序列级默认覆盖（bright 的染色锚定等）：必须在 case 之前初始化，
+# case 内按序列赋值，case 后按 ARM 合并进 VOVER
+BVOVER_EXTRA=()
 ARM=${2:?用法: run_one.sh <seq> <arm>}
 RATE=${RATE:-1.0}
 SMOKE=${SMOKE:-0}
@@ -148,6 +152,9 @@ case "$SEQ" in
       -p super_livo_visual.image.max_age_sec:=0.0
       -p super_livo_visual.clock_calib_en:=false
     )
+    # B 臂染色地图锚定（photo_map_anchor）为 bright 默认开（重影主改善路径，
+    # 方案C 终止后的落地固化；显式 B_PHOTO_MAP=0 可关闭）
+    BVOVER_EXTRA=(-p super_livo_visual.color.photo_map_anchor:=true)
     FL2_BAG=$BAG; FL2_MODE=blackboard
     FL2_CFG=$REPO/config/bright_fl2.yaml
     FL2_CAM=$REPO/config/camera_bright.yaml
@@ -169,8 +176,45 @@ case "$SEQ" in
       -p super_livo_visual.image.max_age_sec:=0.0
       -p super_livo_visual.clock_calib_en:=false
       -p super_livo_visual.visual.decimate:=1
+      # visual_a_move.yaml 的 shm_enable 自 fb03761（11-30，实时 C++ 相机）默认
+      # true：大图走 /superlivo_cam_image 共享内存、不再订阅 DDS 话题。bag 回放
+      # 没人写共享内存，A 臂会饿死（2026-12-01 banner4/a 0 odom 根因），显式关掉。
+      -p super_livo_visual.image.shm_enable:=false
     )
     FL2_MODE=none
+    ;;
+  banner4|banner4_one)
+    # 自采 2026-12-01 banner 序列（MID360 + 1280x1024，与 test18 同 rig 同标定）。
+    # 源 bag 是 mcap（mcap-python 写的，header profile 为空串，rosbags 拒读），
+    # 已原地补 profile='ros2' 并转成 banner4_ros2（sqlite3，仅三路传感器话题）；
+    # 图像 header 是主机时钟（2026），雷达/IMU 是设备时钟（2020），
+    # 实测 img_time_offset=-205899321.3040，修正域最近邻残差 P50 -11 ms。
+    # banner4_one = banner4 截断副本（sqlite 删回程消息，t_rel≤94s），标定/话题全同。
+    BAG=/home/ywj/slam_data/livo_bag/banner4_ros2
+    [ "$SEQ" = "banner4_one" ] && BAG=/home/ywj/slam_data/livo_bag/banner4_one_ros2
+    LIDAR=/livox/lidar; LIDAR_TYPE=custom
+    IMG=/left_camera/image
+    PLAY_TOPICS="/livox/lidar /livox/imu /left_camera/image"
+    SL_CFG=$REPO/common/super_livo_common/config/lio_move.yaml
+    SLK_CFG=$REPO/common/super_livo_common/config/lio_move.yaml
+    A_CFG=$REPO/solution_a_lightweight/super_livo_visual_a/config/visual_a_move.yaml
+    B_CFG=$REPO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_move.yaml
+    MOVE_IMG_OFF=-205899321.3040
+    VOVER_EXTRA=(
+      -p super_livo_visual.image.max_age_sec:=0.0
+      -p super_livo_visual.clock_calib_en:=false
+      -p super_livo_visual.visual.decimate:=1
+      # visual_a_move.yaml 的 shm_enable 自 fb03761（11-30，实时 C++ 相机）默认
+      # true：大图走 /superlivo_cam_image 共享内存、不再订阅 DDS 话题。bag 回放
+      # 没人写共享内存，A 臂会饿死（2026-12-01 banner4/a 0 odom 根因），显式关掉。
+      -p super_livo_visual.image.shm_enable:=false
+    )
+    # B 臂染色地图锚定默认开（bright 模式迁移；B_PHOTO_MAP=0 显式关闭）
+    BVOVER_EXTRA=(-p super_livo_visual.color.photo_map_anchor:=true)
+    FL2_BAG=$BAG; FL2_MODE=blackboard
+    # FL2 配置 = move_fastcalib.yaml（同 rig 同标定），仅换本序列实测 img_time_offset
+    FL2_CFG=$OUT/fl2_banner4.yaml
+    FL2_CAM=$REPO/config/camera_move.yaml
     ;;
   *) echo "未知序列 $SEQ"; exit 2 ;;
 esac
@@ -194,8 +238,18 @@ VOVER=()
 if { [ "${ARM}" = "a" ] || [ "${ARM}" = "b" ]; } && [ "${#VOVER_EXTRA[@]}" -gt 0 ]; then
   VOVER+=("${VOVER_EXTRA[@]}")
 fi
+# b 臂专属序列级默认（如 bright 的染色锚定）：显式 B_PHOTO_MAP=0 时跳过
+if [ "${ARM}" = "b" ] && [ "${#BVOVER_EXTRA[@]}" -gt 0 ] && \
+   [ "${B_PHOTO_MAP:-1}" != "0" ]; then
+  VOVER+=("${BVOVER_EXTRA[@]}")
+fi
 
 mkdir -p "$OUT"
+# banner4 的 FL2 配置拷自 move_fastcalib.yaml（同 rig 同标定），仅换本序列实测 img_time_offset
+if [[ "$SEQ" == banner4* ]] && [ "$ARM" = "fl2" ]; then
+  sed "s/img_time_offset: .*/img_time_offset: -205899321.3040/" \
+    "$REPO/config/move_fastcalib.yaml" > "$FL2_CFG"
+fi
 rm -rf "$OUT/odom" "$OUT/pcd" "$OUT/latency.csv" "$OUT/meta.txt" "$OUT/done"
 
 # ---------------- 互斥锁 + 环境 ----------------
@@ -385,6 +439,13 @@ else
       APP_ARGS+=(-p lio.observe.photo_weight:="$PHOTO_W")
     [ -n "${PHOTO_EMAX:-}" ] && \
       APP_ARGS+=(-p lio.observe.photo_e_max:="$PHOTO_EMAX")
+    # PHOTO_DEPTH=0：关闭 R1 深度可见性剔除（z-buffer + 深度一致/遮挡），
+    # 用于纯光度对照；默认开（1）
+    [ "${PHOTO_DEPTH:-1}" = "0" ] && \
+      APP_ARGS+=(-p lio.observe.photo_depth_en:=false)
+    # PHOTO_INFO_MIN：R3 弱方向门控阈值（默认 0 = 只统计不门控，P2 统计模式）
+    [ -n "${PHOTO_INFO_MIN:-}" ] && \
+      APP_ARGS+=(-p lio.observe.photo_info_min:="$PHOTO_INFO_MIN")
     # 端到端延时统计（[Img->VisCloud] / [Img->VisOdom]）：yaml 里默认关闭，
     # 跑批统一开启，与主干 [Lidar->Odom] 同口径写进 node.log 的 run time 报告。
     APP_ARGS+=("${VOVER[@]}" -p super_livo_visual.pcd.save_dir:="$OUT/pcd"
