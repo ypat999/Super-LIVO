@@ -522,8 +522,6 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
           if (msg->encoding == sensor_msgs::image_encodings::BGR8) {
             cv::Mat view(static_cast<int>(msg->height), static_cast<int>(msg->width),
                          CV_8UC3, const_cast<uint8_t*>(msg->data.data()), msg->step);
-            // 方案 C：转发给 SuperLIO 光度直接法（内部拷贝，默认关时直通）
-            lio->submitImage(view.data, view.cols, view.rows, img_stamp);
             pipeline->submitImage(view, img_stamp, msg);
           } else {
             const cv_bridge::CvImagePtr cv_ptr =
@@ -531,8 +529,6 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
             if (!cv_ptr || cv_ptr->image.empty()) {
               return;
             }
-            lio->submitImage(cv_ptr->image.data, cv_ptr->image.cols,
-                             cv_ptr->image.rows, img_stamp);
             pipeline->submitImage(cv_ptr->image,
                                   img_stamp);
           }
@@ -637,35 +633,6 @@ int main(int argc, char** argv) {
     pipeline = std::make_shared<superlivo_b::VisualPipeline>(overlay_source, bridge);
     io = setupMonolithIo(*wrapper, pipeline, lio);
     lio->setVisualPipeline(pipeline.get());
-    // 方案 C：相机参数注入——标定 overlay（camera_intrinsic.yaml + FAST-Calib）
-    // 优先，与 visual pipeline 同源；yaml 参数兜底。
-    lio->setCameraParams(
-        calib.has_intrinsics ? calib.fx
-                             : getOrDeclare<double>(*wrapper, "cam_fx", 646.78),
-        calib.has_intrinsics ? calib.fy
-                             : getOrDeclare<double>(*wrapper, "cam_fy", 646.66),
-        calib.has_intrinsics ? calib.cx
-                             : getOrDeclare<double>(*wrapper, "cam_cx", 313.46),
-        calib.has_intrinsics ? calib.cy
-                             : getOrDeclare<double>(*wrapper, "cam_cy", 261.40),
-        (!calib.distortion.empty() && calib.distortion.size() >= 4)
-            ? calib.distortion
-            : getOrDeclare<std::vector<double>>(
-                  *wrapper, "cam_d",
-                  std::vector<double>{-0.076160, 0.123001, -0.00113, 0.000251}),
-        (calib.has_extrinsics && calib.Rcl.size() == 9)
-            ? calib.Rcl
-            : getOrDeclare<std::vector<double>>(
-                  *wrapper, "Rcl",
-                  std::vector<double>{1, 0, 0, 0, 1, 0, 0, 0, 1}),
-        (calib.has_extrinsics && calib.Pcl.size() == 3)
-            ? calib.Pcl
-            : getOrDeclare<std::vector<double>>(*wrapper, "Pcl",
-                                                std::vector<double>{0, 0, 0}),
-        getOrDeclare<double>(*wrapper, "img_time_offset", 0.1));
-    RCLCPP_INFO(wrapper->get_logger(),
-                "Super-LIO 光度参数：calib 内参=%d 外参=%d", calib.has_intrinsics,
-                calib.has_extrinsics);
     RCLCPP_INFO(wrapper->get_logger(),
                 "Super-LIO → VisualPipeline 进程内直连（无 DDS）");
   }
