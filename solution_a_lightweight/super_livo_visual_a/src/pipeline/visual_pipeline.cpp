@@ -996,7 +996,9 @@ void VisualPipeline::handleImage(const cv::Mat& bgr, double stamp) {
   }
   // 文件名用 LIO 时间域（header + img_time_offset），与轨迹 T_wl 的时间戳同域，
   // 便于后续按时间与 scene_move.txt / GT 关联。
-  saveImage(rectified, stamp + img_time_offset_.load());
+  // 保存原图而非去畸变图：remap 双线性重采样会让整幅图明显发糊（FAST-LIVO2
+  // 的 image_save 也存原图），检查用图必须与输入像素一致。
+  saveImage(bgr, stamp + img_time_offset_.load());
 
   // 图像 header 时刻：与 dense 点云 header 处于同一时钟基准（实测差 < 7 ms），
   // 因此**只**用它做"图像-点云配对"。图像真实采集时刻（header + img_time_offset_）
@@ -2670,7 +2672,9 @@ void VisualPipeline::saveImage(const cv::Mat& bgr, double stamp) {
   while (img_save_queue_.size() >= kMaxImgSaveQueue) {
     img_save_queue_.pop_front();
   }
-  img_save_queue_.emplace_back(bgr, path);  // Mat 浅拷贝，引用计数保证生命周期
+  // 必须 clone：bgr 通道时输入 Mat 直接引用订阅消息内存（零拷贝，keepalive 是
+  // 输入事件而非本队列），事件消费完消息即释放，浅拷贝会在编码线程踩悬空指针。
+  img_save_queue_.emplace_back(bgr.clone(), path);  // 深拷贝，编码线程自有数据
   img_save_cv_.notify_one();
 }
 
