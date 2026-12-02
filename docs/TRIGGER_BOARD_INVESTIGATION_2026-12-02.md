@@ -168,6 +168,20 @@
 5. **降低单帧带宽**：缩小 ROI/分辨率或换更省带宽的像素格式，减少每次 bulk 传输时长，可降低触发错误概率，但只是缓解。
 6. 已排除：USB3 Hub（实测更差）、USB2 口（带宽不够 10Hz）、传输块大小调整（128KB/1MB/2MB 无差别）。
 
+### 控制器归属与 PM 状态核实（对照 Radxa RK3588 海康案例）
+
+外部调研建议确认相机连接的控制器并复测 LPM/Runtime PM，已在板上核实：
+
+1. **两个 USB3 口的控制器映射**（`lsusb -t` + `/sys/bus/platform/drivers/xhci-hcd/`）：
+   - Bus 06 = `usbhost/fd000000.dwc3` → `xhci-hcd.4.auto`（独立 USB3 Host）
+   - Bus 08 = `usbdrd/fcc00000.dwc3` → `xhci-hcd.7.auto`（DRD/OTG 控制器）
+   - 两节点 compatible 均为 `rockchip,rk3568-dwc3`；**Bus 08（OTG）实测协商 5000M**，“RK3566 的 DWC3 OTG 仅支持 USB2.0”在这块板/这棵设备树上不成立。
+2. **两个 DWC3 实例（host + drd）故障模式完全一致**（第⑧轮 9.1% vs 6.9%，同为 EPIPE+EPROTO+SET_FEATURE(HALT)）→ 缺陷在**共享软件栈**（dwc3 core、xhci core、usbfs、naneng combphy 驱动）或共享硬件资源（DDR/QoS），而非某个控制器实例。
+3. **实验 A（关 LPM/Runtime PM）已天然成立**：`6-1/power/control=on`、`runtime_status=active`；`power/` 目录**无 `usb3_hardware_lpm*` 文件**（内核未暴露该接口）。当前环境本来就满足“关闭 Runtime PM + 无 LPM”，无法再作为对照变量。
+4. **实验 B（xHCI 内部错误）已完成**（第⑧轮 `dmesg -n 8` 全程 180s）：取流期间 **0 条内核日志**——无 TRB error、无 Event Ring 报错、无 port reset、无 controller halted；错误只在 usbfs URB 层返回 EPIPE/EPROTO。`CONFIG_USB_DWC3_DEBUG` 未编译，dwc3 debugfs 不可用。
+5. **内核配置**：`CONFIG_USB_XHCI_PLATFORM=y`、`CONFIG_USB_DWC3_DUAL_ROLE=y`、`CONFIG_PHY_ROCKCHIP_NANENG_COMBO_PHY=y`。
+6. Radxa 案例（RK3588+MV-CS050-10UC）与本案差异：其故障最终损坏设备状态机（异常 VID/PID、描述符异常、需物理拔插），本案每次 halt/clear 后即恢复、设备不脱机——本案故障更轻，仅低频触发下 bulk-IN 随机中止。其“关 LPM/Runtime PM”建议在板上无法实验，剩余可行方向为**实验 C：换 6.1 BSP 内核对比**。
+
 ## 建议下一步（原）
 
 1. **交叉验证（最关键）**：把同一台相机 + 同一触发板接到**另一台主机/开发板**上跑 3 分钟 10Hz 触发；再换一台同型号相机接 3566。两次交叉即可判定是"相机个体固件问题"还是"3566 xHCI 与相机交互问题"。
