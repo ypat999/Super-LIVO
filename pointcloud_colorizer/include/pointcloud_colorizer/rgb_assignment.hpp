@@ -43,6 +43,11 @@ class RgbAssigner {
     /// 用最小通道而非三通道同时超限：本相机 R 通道封顶 ~249，三通道判定永不触发。
     /// 225 实测可滤掉 ~82% 天空像素，白色立面误伤约 3%。
     int overexposed_min{225};
+
+    /// 高光并入开关（默认开）：过曝像素不再拒绝着色，而是保留采样原色、按正常
+    /// 观测（quality 照常）并入主点云；highlight 标志仍置位，供上层区分来源。
+    /// false = 旧行为：assign 返回 false、quality=0，由上层分流到独立高光点云。
+    bool highlight_merge{true};
   };
 
   explicit RgbAssigner(const Options& options);

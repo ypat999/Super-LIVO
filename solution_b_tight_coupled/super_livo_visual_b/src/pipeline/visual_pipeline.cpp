@@ -984,6 +984,8 @@ void VisualPipeline::loadParameters() {
   colorizer_options_.rgb.bilinear = params_.getBool("color.bilinear", true);
   colorizer_options_.rgb.keep_best_quality = params_.getBool("color.keep_best_quality", true);
   colorizer_options_.rgb.min_quality = params_.getFloat("color.min_quality", 0.2F);
+  // 高光并入：过曝像素保留原色直接进主点云（默认开）；false = quality=0 丢弃。
+  colorizer_options_.rgb.highlight_merge = params_.getBool("color.highlight_merge", true);
 
   // ---- 地图锚定（移植自 A 臂 color.photo_map_anchor）----
   // 自建模式：map_gray_ 在 accumulateColoredMap 里随彩色地图累积（3 cm 体素 EMA）；

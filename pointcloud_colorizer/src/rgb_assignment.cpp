@@ -75,8 +75,12 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
         }
       }
       if (wsum <= 1e-9) {
-        point.highlight = true;  // 四邻点全为高光：本点归入高光点云
+        point.highlight = true;  // 四邻点全为高光：标记来源
         point.rgb = Eigen::Vector3f(raw_r, raw_g, raw_b);
+        if (options_.highlight_merge) {
+          point.quality = quality;  // 并入主云：原色 + 正常观测质量
+          return true;
+        }
         return false;
       }
       for (int i = 0; i < 4; ++i) {
@@ -107,6 +111,10 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
     if (over_thr > 0 && overexposed(b, g, r)) {
       point.highlight = true;
       point.rgb = Eigen::Vector3f(r, g, b);  // 高光原色
+      if (options_.highlight_merge) {
+        point.quality = quality;  // 并入主云：原色 + 正常观测质量
+        return true;
+      }
       return false;
     }
   }
@@ -150,6 +158,10 @@ bool RgbAssigner::assign(const cv::Mat& bgr,
   if (over_thr > 0 && overexposed(b, g, r)) {
     point.highlight = true;  // 兜底：插值/均值后仍整体饱和（如大面积过曝区中心）
     point.rgb = Eigen::Vector3f(r, g, b);  // 高光原色
+    if (options_.highlight_merge) {
+      point.quality = quality;  // 并入主云：原色 + 正常观测质量
+      return true;
+    }
     return false;
   }
   point.highlight = false;

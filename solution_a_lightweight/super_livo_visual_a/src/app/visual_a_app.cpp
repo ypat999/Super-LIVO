@@ -332,6 +332,9 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   // 亮背景过滤：min(R,G,B) > 该值的像素不染色（0=关）。天空点转投未染色地图。
   opt.colorizer.rgb.overexposed_min =
       getOrDeclare<int>(node, vp("color.overexposed_min"), 225);
+  // 高光并入：过曝像素保留原色直接进主点云（默认开）；false = 分流到高光点云。
+  opt.colorizer.rgb.highlight_merge =
+      getOrDeclare<bool>(node, vp("color.highlight_merge"), true);
 
   // ---- 落盘 ----
   opt.pcd_save_dir =

@@ -43,6 +43,9 @@
         img_time_offset: 0.0
         # 相机与雷达扫描存在相位差（最近邻 dt 中位 16.7ms、最大 74ms），放宽同步窗。
         color.sync_max_offset: 0.2
+        # 高光并入：过曝像素保留采样原色、按正常观测直接进主点云（默认开）；
+        # false = 旧行为，高光点 quality=0 不累积。
+        color.highlight_merge: true
 
         # 彩色点云落盘：<save_dir>/super_livo_visual_b_colored.pcd
         pcd:
