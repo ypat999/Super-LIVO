@@ -819,6 +819,12 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
   // 不会进入流水线浪费 CPU。
   const bool image_qos_reliable = getOrDeclare<bool>(node, vp("image.qos_reliable"), true);
   const int image_qos_depth = std::max(1, getOrDeclare<int>(node, vp("image.qos_depth"), 10));
+  // 输入图像的字节通道顺序。相机/录包端若把 R/B 搞反（例如海康 BayerGB8 误按
+  // GB 相位解码却标成 bgr8），图像与彩色点云会整幅红蓝互换。这里给回放/兼容
+  // 留一个出口：channel_order=rgb 时按 RGB→BGR 纠正一次，之后全链路仍是 BGR。
+  const std::string image_channel_order =
+      getOrDeclare<std::string>(node, vp("image.channel_order"), "bgr");
+  const bool image_is_rgb = (image_channel_order == "rgb");
   // 相机 header.stamp 是采集时刻的宿主墙钟（SDK host timestamp），因此可以
   // 直接算端到端"采集龄"。超过阈值说明是 DDS/队列积压出来的旧帧，直接丢弃：
   // 它既配不上当前点云，也会把后面的点云挤到超时。
@@ -838,7 +844,8 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
     const auto shm_logger = node.get_logger();
     io->shm_timer = io->image_node->create_wall_timer(
         std::chrono::milliseconds(poll_ms),
-        [reader = io->shm_reader, pipeline, shm_logger, image_clock, image_max_age]() {
+        [reader = io->shm_reader, pipeline, shm_logger, image_clock, image_max_age,
+         image_is_rgb]() {
           cv::Mat bgr;
           double stamp = 0.0;
           if (!reader->tryRead(bgr, stamp)) {
@@ -855,6 +862,12 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
                                    age, image_max_age, static_cast<unsigned long>(n));
               return;
             }
+          }
+          // 采集端若实际按 RGB 顺序写槽，这里纠正一次（全链路其余部分仍是 BGR）。
+          if (image_is_rgb) {
+            cv::Mat fixed;
+            cv::cvtColor(bgr, fixed, cv::COLOR_RGB2BGR);
+            bgr = fixed;
           }
           // bgr 为自有缓冲的 cv::Mat，submitImage 浅拷贝入队时其引用计数保活。
           pipeline->submitImage(bgr, stamp);
@@ -874,7 +887,7 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
   const auto image_logger = node.get_logger();
   io->image_sub = io->image_node->create_subscription<sensor_msgs::msg::Image>(
       image_topic, image_qos,
-      [pipeline, image_logger, image_clock, image_max_age](
+      [pipeline, image_logger, image_clock, image_max_age, image_is_rgb](
           const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
         try {
           const double stamp = rclcpp::Time(msg->header.stamp).seconds();
@@ -894,10 +907,17 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
           // 轻量传递：bgr8 消息零拷贝，直接构造引用消息内存的浅拷贝 Mat，
           // 把消息 ConstSharedPtr 作为 keepalive 交给 pipeline（随事件消费完释放）；
           // 其他编码退化为一次 toCvCopy（Mat 自有缓冲，无需 keepalive）。
-          if (msg->encoding == sensor_msgs::image_encodings::BGR8) {
+          if (msg->encoding == sensor_msgs::image_encodings::BGR8 && !image_is_rgb) {
             cv::Mat view(static_cast<int>(msg->height), static_cast<int>(msg->width),
                          CV_8UC3, const_cast<uint8_t*>(msg->data.data()), msg->step);
             pipeline->submitImage(view, stamp, msg);
+          } else if (msg->encoding == sensor_msgs::image_encodings::BGR8) {
+            // 数据实际是 RGB 顺序（采集端标错）：纠正一次后入队。
+            cv::Mat view(static_cast<int>(msg->height), static_cast<int>(msg->width),
+                         CV_8UC3, const_cast<uint8_t*>(msg->data.data()), msg->step);
+            cv::Mat bgr;
+            cv::cvtColor(view, bgr, cv::COLOR_RGB2BGR);
+            pipeline->submitImage(bgr, stamp);
           } else {
             const cv_bridge::CvImagePtr cv_ptr =
                 cv_bridge::toCvCopy(msg, sensor_msgs::image_encodings::BGR8);
@@ -913,6 +933,8 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
         }
       },
       sub_options);
+  RCLCPP_INFO(node.get_logger(), "图像通道顺序：%s%s", image_channel_order.c_str(),
+              image_is_rgb ? "（按 RGB→BGR 纠正）" : "");
   }
 
   // ---- 雷达 IMU 时钟标定 ----

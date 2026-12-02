@@ -33,6 +33,10 @@
           shm_name: /superlivo_cam_image
           # 轮询间隔（毫秒）：2 ms 足够；消费慢时自动跳帧，不会反压相机。
           shm_poll_ms: 2
+          # 输入图像的字节通道顺序：bgr（默认，相机节点正确解码后发布）| rgb。
+          # 若录包端把 R/B 搞反（海康 BayerGB8 误按 GB 相位解码却标成 bgr8），
+          # 图像与彩色点云会整幅红蓝互换；此时设 rgb，订阅端先做一次 RGB→BGR。
+          channel_order: bgr
         # 实时性控制
         visual:
           # 视觉抽帧：1=每帧都跑，2=隔帧（10 Hz -> 5 Hz）。
