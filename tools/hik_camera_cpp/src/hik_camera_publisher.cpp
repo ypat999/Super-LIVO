@@ -197,9 +197,12 @@ class HikCameraPublisher : public rclcpp::Node {
       }
 
       // BayerGB8 -> BGR
+      // 海康 BayerGB8 在 OpenCV 中对应 GR 相位（与 hik_camera_common.py 一致，
+      // 实测像素差最小）。误用 COLOR_BayerGB2BGR 会把 R/B 的采样位置对调，
+      // 输出整幅图红蓝互换（红色标牌变蓝），因此必须用 BayerGR2BGR。
       cv::Mat raw(height, width, CV_8UC1, frame.pBufAddr);
       cv::Mat bgr;
-      cv::cvtColor(raw, bgr, cv::COLOR_BayerGB2BGR);
+      cv::cvtColor(raw, bgr, cv::COLOR_BayerGR2BGR);
       MV_CC_FreeImageBuffer(cam_, &frame);
 
       // 软件 AE：用 LUT 前的灰度均值反馈，每 10 帧调一次
