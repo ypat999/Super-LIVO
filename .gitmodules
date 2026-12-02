@@ -19,3 +19,6 @@
 [submodule "third_party/FAST-LIVO-RS"]
 	path = third_party/FAST-LIVO-RS
 	url = https://github.com/hku-mars/FAST-LIVO-RS.git
+[submodule "third_party/DALIO"]
+	path = third_party/DALIO
+	url = https://github.com/hku-mars/DALIO.git
