@@ -1,0 +1,2333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PCD 地图航点规划器</title>
+  <script src="libs/three.min.js"></script>
+  <script src="libs/OrbitControls.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background-color: #1a1a2e;
+      color: #e0e0e0;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+    /* ---------- 侧边栏 ---------- */
+    #sidebar {
+      width: 372px;
+      min-width: 372px;
+      background: #16213e;
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid #0f3460;
+      overflow-y: auto;
+      overflow-x: hidden;
+      transition: width .25s ease, min-width .25s ease;
+      z-index: 100;
+    }
+    body.collapsed #sidebar { width: 0; min-width: 0; border: none; }
+    #sidebar::-webkit-scrollbar { width: 6px; }
+    #sidebar::-webkit-scrollbar-thumb { background: #0f3460; border-radius: 3px; }
+    #sidebar::-webkit-scrollbar-track { background: #16213e; }
+    .brand {
+      padding: 14px 12px;
+      background: #101a33;
+      border-bottom: 1px solid #0f3460;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    .brand h1 { font-size: 15px; color: #e94560; letter-spacing: .5px; }
+    .brand p { font-size: 10px; color: #7f8aa3; margin-top: 3px; }
+    #collapse-btn {
+      background: #0f3460; border: none; color: #cfd6e6; border-radius: 4px;
+      width: 26px; height: 26px; cursor: pointer; flex: none; font-size: 13px;
+    }
+    #collapse-btn:hover { background: #e94560; color: #fff; }
+    #expand-btn {
+      position: fixed; top: 12px; left: 12px; width: 34px; height: 34px;
+      border-radius: 6px; background: #e94560; border: none; color: #fff;
+      font-size: 16px; cursor: pointer; z-index: 300; display: none;
+      align-items: center; justify-content: center;
+    }
+    body.collapsed #expand-btn { display: flex; }
+    .section { padding: 12px; border-bottom: 1px solid #0f3460; }
+    .section-title {
+      font-size: 12px; font-weight: 600; color: #e94560; margin-bottom: 9px;
+      text-transform: uppercase; letter-spacing: 1px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .section-title .tag { font-size: 10px; color: #7f8aa3; text-transform: none; letter-spacing: 0; }
+    .row { display: flex; align-items: center; margin-bottom: 6px; gap: 6px; flex-wrap: wrap; }
+    .row > label { font-size: 12px; color: #9aa5bb; min-width: 76px; flex: none; }
+    input[type="text"], input[type="number"], select {
+      background: #1a1a2e; color: #e0e0e0; border: 1px solid #0f3460;
+      border-radius: 4px; padding: 4px 7px; font-size: 12px; min-width: 0; flex: 1;
+    }
+    input:focus, select:focus { outline: none; border-color: #e94560; }
+    input[type="number"] { font-family: "Consolas", "Courier New", monospace; }
+    .btn {
+      background: #0f3460; color: #e0e0e0; border: 1px solid #2a4a80;
+      padding: 5px 11px; border-radius: 4px; cursor: pointer; font-size: 12px;
+      transition: all .15s; white-space: nowrap;
+    }
+    .btn:hover { background: #1b4a8a; }
+    .btn:disabled { opacity: .4; cursor: not-allowed; }
+    .btn-primary { border-color: #e94560; }
+    .btn-primary:hover { background: #e94560; color: #fff; }
+    .btn-ok { border-color: #44ff44; color: #b6ffb6; }
+    .btn-ok:hover { background: #22aa22; color: #fff; }
+    .btn-danger { border-color: #ff4444; color: #ffb3b3; }
+    .btn-danger:hover { background: #ff4444; color: #fff; }
+    .btn-xs { padding: 2px 7px; font-size: 11px; }
+    .btn-block { width: 100%; }
+    .grow { flex: 1; min-width: 0; }
+    /* 滑条行 */
+    .slider-block { margin-bottom: 10px; }
+    .slider-head {
+      display: flex; align-items: center; gap: 6px; margin-bottom: 3px;
+    }
+    .slider-head .axis-chip {
+      font-size: 11px; font-weight: 700; width: 18px; height: 18px; border-radius: 4px;
+      display: flex; align-items: center; justify-content: center; color: #fff; flex: none;
+    }
+    .chip-x { background: #d93025; }
+    .chip-y { background: #1e8e3e; }
+    .chip-z { background: #1a73e8; }
+    .chip-d { background: #ffd400; color: #1a1a2e !important; }
+    .chip-v { background: #9b59b6; }
+    .chip-lbl { font-size: 10px !important; }
+    .slider-head input[type="number"] { width: 92px; flex: none; text-align: right; }
+    .slider-head .unit { font-size: 10px; color: #6f7a90; }
+    input[type="range"] {
+      width: 100%; accent-color: #e94560; height: 18px; cursor: pointer;
+    }
+    .range-limits { display: flex; justify-content: space-between; font-size: 10px; color: #6f7a90; }
+    .checkbox-row { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+    .checkbox-row input[type="checkbox"] { accent-color: #e94560; }
+    .checkbox-row label { font-size: 12px; color: #ccd3e3; }
+    .field-hint { font-size: 10px; color: #6f7a90; line-height: 1.5; margin-top: 4px; }
+    /* 航点列表 */
+    #wp-list { max-height: 250px; overflow-y: auto; }
+    #wp-list::-webkit-scrollbar { width: 5px; }
+    #wp-list::-webkit-scrollbar-thumb { background: #0f3460; border-radius: 3px; }
+    .wp-item {
+      display: flex; align-items: center; gap: 5px; padding: 5px 6px; margin-bottom: 4px;
+      background: #101a33; border: 1px solid #0f3460; border-radius: 5px;
+    }
+    .wp-item .idx {
+      flex: none; width: 20px; height: 20px; border-radius: 50%; background: #e94560;
+      color: #fff; font-size: 11px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .wp-item .coords {
+      flex: 1; min-width: 0; font-family: Consolas, monospace; font-size: 10.5px;
+      color: #9fd6ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .wp-item .ops { display: flex; gap: 3px; flex: none; }
+    .wp-item .yaw {
+      flex: none; font-family: Consolas, monospace; font-size: 10.5px; color: #ffd400;
+      white-space: nowrap;
+    }
+    .wp-item .spd {
+      flex: none; font-family: Consolas, monospace; font-size: 10.5px; color: #c39bd3;
+      white-space: nowrap;
+    }
+    .wp-item .act {
+      flex: none; font-size: 10px; color: #7fe3ff; white-space: nowrap;
+    }
+    .wp-item { cursor: pointer; }
+    /* 关键点勾选框：自绘以匹配深色主题，选中=橙底白勾 */
+    .wp-item .keybox {
+      flex: none; width: 16px; height: 16px; margin: 0; cursor: pointer;
+      appearance: none; -webkit-appearance: none; position: relative;
+      border: 1.5px solid #3a4a6b; border-radius: 4px; background: #0b1226;
+    }
+    .wp-item .keybox:hover { border-color: #ffb45e; }
+    .wp-item .keybox:checked { border-color: #ffb45e; background: #ffb45e; }
+    .wp-item .keybox:checked::after {
+      content: '✓'; position: absolute; inset: 0;
+      display: flex; align-items: center; justify-content: center;
+      color: #1a1a2e; font-size: 11px; font-weight: 700; line-height: 1;
+    }
+    .wp-item.key { border-left: 3px solid #ffb45e; background: #14213d; }
+    .wp-item.key .idx { background: #ff9d45; }
+    .wp-item.selected { border-color: #ffd400; background: #21304f; box-shadow: 0 0 0 1px #ffd400 inset; }
+    .wp-item.selected .idx { background: #ffd400; color: #1a1a2e; }
+    .edit-bar {
+      display: none; align-items: center; gap: 6px; margin-bottom: 8px;
+      padding: 5px 7px; border-radius: 5px; background: rgba(255,212,0,.12);
+      border: 1px solid #8a7418;
+    }
+    .edit-bar.on { display: flex; }
+    .edit-bar .edit-label { font-size: 11px; color: #ffd400; flex: 1; min-width: 0; }
+    .wp-empty { font-size: 11px; color: #6f7a90; padding: 6px 2px; }
+    .progress-track {
+      height: 6px; background: #101a33; border-radius: 3px; overflow: hidden; margin-top: 6px;
+    }
+    .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #e94560, #ff9a6b); transition: width .15s; }
+    /* ---------- 视图区 ---------- */
+    #viewer-container { flex: 1; position: relative; overflow: hidden; min-width: 0; }
+    #viewer-container canvas { display: block; }
+    #hud {
+      position: absolute; top: 12px; right: 12px; z-index: 10;
+      background: rgba(16,26,51,.86); border: 1px solid #0f3460; border-radius: 7px;
+      padding: 9px 12px; font-size: 11px; color: #9aa5bb; min-width: 218px;
+      backdrop-filter: blur(3px);
+    }
+    #hud .hud-title { font-size: 10px; color: #e94560; letter-spacing: 1px; margin-bottom: 5px; }
+    #hud .hud-coord { font-family: Consolas, monospace; font-size: 13px; color: #ffd966; letter-spacing: .3px; }
+    #hud .hud-line { margin-top: 4px; display: flex; justify-content: space-between; gap: 10px; }
+    #hud .hud-line span:last-child { color: #cfd6e6; font-family: Consolas, monospace; }
+    #status-bar {
+      position: absolute; bottom: 0; left: 0; right: 0; z-index: 10;
+      background: rgba(16,26,51,.9); padding: 5px 12px; font-size: 11px; color: #9aa5bb;
+      display: flex; gap: 18px; flex-wrap: wrap;
+    }
+    #status-bar .ok { color: #44ff44; }
+    #status-bar .err { color: #ff6b6b; }
+    #loading-overlay {
+      position: absolute; inset: 0; background: rgba(26,26,46,.92); z-index: 50;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+      font-size: 14px; color: #cfd6e6; text-align: center; padding: 20px;
+    }
+    #loading-overlay .lo-title { color: #e94560; font-size: 18px; font-weight: 600; }
+    #loading-overlay .lo-sub { font-size: 12px; color: #7f8aa3; line-height: 1.7; max-width: 460px; white-space: pre-line; }
+    #drop-hint {
+      position: absolute; inset: 12px; z-index: 60; border: 2px dashed #e94560;
+      border-radius: 12px; background: rgba(233,69,96,.12); display: none;
+      align-items: center; justify-content: center; font-size: 17px; color: #ffb3c0;
+      pointer-events: none;
+    }
+    body.dragging #drop-hint { display: flex; }
+    @media (max-width: 820px) {
+      #sidebar { width: 320px; min-width: 320px; }
+    }
+  </style>
+</head>
+<body>
+  <button id="expand-btn" title="展开面板" onclick="toggleSidebar()">☰</button>
+
+  <div id="sidebar">
+    <div class="brand">
+      <div>
+        <h1>PCD 地图航点规划器</h1>
+        <p>滑条选点 · 航点方向 · 点选编辑 · Z 高度过滤</p>
+      </div>
+      <button id="collapse-btn" title="收起面板" onclick="toggleSidebar()">◀</button>
+    </div>
+
+    <!-- 地图加载 -->
+    <div class="section">
+      <div class="section-title">地图加载 <span class="tag" id="map-tag">未加载</span></div>
+      <div class="row">
+        <input type="file" id="pcd-file" accept=".pcd" style="font-size:11px;">
+      </div>
+      <div class="row">
+        <input type="text" id="pcd-url" placeholder="或输入 PCD 路径 / URL，如 map.pcd">
+        <button class="btn" onclick="loadFromUrl()">加载</button>
+      </div>
+      <div class="row">
+        <input type="text" id="pcd-local" value="/home/ywj/slam_data/output/move_a/super_livo_visual_a_colored.pcd"
+               placeholder="服务端本地 PCD 绝对路径">
+        <button class="btn" onclick="loadLocalFile()">读取本地</button>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+      <div class="field-hint">
+        支持 ascii / binary / binary_compressed，字段自动识别（x y z [intensity]）。<br>
+        “读取本地”从运行 Web 服务的机器上直接读取 PCD（由 serve_web.py 提供）。<br>
+        可直接把 .pcd 文件拖到右侧视图区加载；大文件解析在后台线程进行，不卡界面。
+      </div>
+    </div>
+
+    <!-- 降采样 -->
+    <div class="section">
+      <div class="section-title">降采样（性能）<span class="tag" id="cloud-tag">0 点</span></div>
+      <div class="row">
+        <label>模式</label>
+        <select id="ds-mode" onchange="onDsModeChange()">
+          <option value="auto">自动（按点数目标自适应）</option>
+          <option value="voxel">手动体素大小</option>
+        </select>
+      </div>
+      <div class="row" id="voxel-row" style="display:none;">
+        <label>体素(m)</label>
+        <input type="range" id="voxel-range" min="0.02" max="2" step="0.01" value="0.2" style="flex:2;">
+        <input type="number" id="voxel-num" min="0.005" max="20" step="0.01" value="0.2" style="width:66px;flex:none;">
+      </div>
+      <div class="row">
+        <label>目标点数</label>
+        <input type="range" id="maxpts-range" min="100000" max="3000000" step="50000" value="800000" style="flex:2;">
+        <input type="number" id="maxpts-num" min="20000" max="4000000" step="10000" value="800000" style="width:82px;flex:none;">
+      </div>
+      <div class="row">
+        <button class="btn btn-ok grow" onclick="applyFilter()">重新降采样</button>
+      </div>
+      <div class="row">
+        <label>点大小</label>
+        <input type="range" id="point-size" min="0.02" max="2" step="0.01" value="0.15">
+      </div>
+      <div class="row">
+        <label>着色</label>
+        <select id="color-mode" onchange="applyColorMode()">
+          <option value="z">按高度 Z</option>
+          <option value="intensity">按 intensity</option>
+          <option value="flat">单色</option>
+        </select>
+      </div>
+      <div class="field-hint">
+        原始点数 / 实际渲染点数会显示在右下状态栏；体素越大、目标点数越小 → 越省性能。
+      </div>
+    </div>
+
+    <!-- 点云显示范围 -->
+    <div class="section">
+      <div class="section-title">点云显示范围（按高度 Z 过滤）<span class="tag" id="zrange-tag">全</span></div>
+      <div class="slider-block">
+        <div class="slider-head">
+          <span class="axis-chip chip-z chip-lbl">上</span>
+          <input type="number" id="zhi-num" step="0.1" value="10" onchange="onZRangeInput('zhi')">
+          <span class="unit">m</span>
+        </div>
+        <input type="range" id="zhi-range" min="-10" max="10" step="0.05" value="10" oninput="onZRangeSlider('zhi')">
+        <div class="range-limits"><span id="zhi-min-l">-10</span><span id="zhi-max-l">10</span></div>
+      </div>
+      <div class="slider-block">
+        <div class="slider-head">
+          <span class="axis-chip chip-z chip-lbl">下</span>
+          <input type="number" id="zlo-num" step="0.1" value="-10" onchange="onZRangeInput('zlo')">
+          <span class="unit">m</span>
+        </div>
+        <input type="range" id="zlo-range" min="-10" max="10" step="0.05" value="-10" oninput="onZRangeSlider('zlo')">
+        <div class="range-limits"><span id="zlo-min-l">-10</span><span id="zlo-max-l">10</span></div>
+      </div>
+      <div class="row">
+        <button class="btn grow" onclick="resetZRange()">显示全部高度</button>
+      </div>
+      <div class="field-hint">
+        只渲染 ROS Z 落在【下, 上】区间内的点，可隐藏天花板 / 楼层，避免标注时遮挡视线。该过滤仅影响显示，不改变航点与导出数据。
+      </div>
+    </div>
+
+    <!-- 航点坐标选取 -->
+    <div class="section">
+      <div class="section-title">航点坐标选取（ROS: X前 Y左 Z上）</div>
+      <div class="edit-bar" id="edit-bar">
+        <span class="edit-label" id="edit-label">✎ 编辑中</span>
+        <button class="btn btn-xs" onclick="exitEdit()">退出编辑</button>
+      </div>
+      <div class="slider-block">
+        <div class="slider-head">
+          <span class="axis-chip chip-x">X</span>
+          <input type="number" id="x-num" step="0.05" value="0" onchange="onNumInput('x')">
+          <span class="unit">m</span>
+        </div>
+        <input type="range" id="x-range" min="-10" max="10" step="0.05" value="0" oninput="onSliderInput('x')">
+        <div class="range-limits"><span id="x-min-l">-10</span><span id="x-max-l">10</span></div>
+      </div>
+      <div class="slider-block">
+        <div class="slider-head">
+          <span class="axis-chip chip-y">Y</span>
+          <input type="number" id="y-num" step="0.05" value="0" onchange="onNumInput('y')">
+          <span class="unit">m</span>
+        </div>
+        <input type="range" id="y-range" min="-10" max="10" step="0.05" value="0" oninput="onSliderInput('y')">
+        <div class="range-limits"><span id="y-min-l">-10</span><span id="y-max-l">10</span></div>
+      </div>
+      <div class="slider-block">
+        <div class="slider-head">
+          <span class="axis-chip chip-z">Z</span>
+          <input type="number" id="z-num" step="0.05" value="0" onchange="onNumInput('z')">
+          <span class="unit">m</span>
+        </div>
+        <input type="range" id="z-range" min="-10" max="10" step="0.05" value="0" oninput="onSliderInput('z')">
+        <div class="range-limits"><span id="z-min-l">-10</span><span id="z-max-l">10</span></div>
+      </div>
+      <div class="slider-block">
+        <div class="slider-head">
+          <span class="axis-chip chip-d">D</span>
+          <input type="number" id="yaw-num" step="1" value="0" onchange="onYawInput()">
+          <span class="unit">°</span>
+        </div>
+        <input type="range" id="yaw-range" min="-180" max="180" step="1" value="0" oninput="onYawSlider()">
+        <div class="range-limits"><span>-180</span><span>180</span></div>
+        <div class="checkbox-row" style="margin:4px 0 0;">
+          <input type="checkbox" id="yaw-auto" checked onchange="onYawAutoToggle()">
+          <label>方向自动（由上一航点指向本点，即飞机飞来的方向）</label>
+        </div>
+      </div>
+      <div class="slider-block">
+        <div class="slider-head">
+          <span class="axis-chip chip-v">V</span>
+          <input type="number" id="speed-num" step="0.1" value="2.0" onchange="onSpeedInput()">
+          <span class="unit">m/s</span>
+        </div>
+        <input type="range" id="speed-range" min="0.1" max="20" step="0.1" value="2.0" oninput="onSpeedSlider()">
+        <div class="range-limits"><span>0.1</span><span>20</span></div>
+        <div class="field-hint">
+          逐航点速度，默认 2.0 m/s。选中航点后调整即为该航点速度；未改动则不下发，沿用上一航点速度。滑条上限仅为界面范围，规划器不做速度上限钳制。
+        </div>
+      </div>
+      <div class="row">
+        <label>到达动作</label>
+        <select id="act-sel" onchange="onActChange()">
+          <option value="none">无（到达即停）</option>
+          <option value="hover">悬停停留</option>
+          <option value="snap">悬停拍照</option>
+        </select>
+        <input type="number" id="hover-s-num" min="0" max="600" step="1" value="5" onchange="onHoverSInput()">
+        <span class="unit">s</span>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary grow" id="add-wp-btn" onclick="addWaypoint()">＋ 添加当前坐标为航点</button>
+      </div>
+      <div class="row">
+        <label>微调步长</label>
+        <input type="number" id="step-num" min="0.01" max="5" step="0.01" value="0.05">
+        <button class="btn btn-xs" onclick="nudge('z', +1)">Z↑</button>
+        <button class="btn btn-xs" onclick="nudge('z', -1)">Z↓</button>
+      </div>
+      <div class="field-hint">拖动滑条移动黄色预览标记；参考线指向地面（Z=0），便于判断高度。选中航点后拖滑条可实时调整该航点，点列表或视图中航点即可选中。快捷键：A 添加，Delete 删除选中/最后一个，Esc 退出编辑。</div>
+    </div>
+
+    <!-- 航点列表 -->
+    <div class="section">
+      <div class="section-title">航点航线 <span class="tag" id="wp-tag">0 个</span></div>
+      <div id="wp-list"><div class="wp-empty">尚未添加航点</div></div>
+      <div class="row" style="margin-top:8px;">
+        <button class="btn grow" onclick="copyWaypoints()">复制坐标</button>
+        <button class="btn grow" onclick="exportWaypoints()">导出 JSON</button>
+        <button class="btn btn-danger" onclick="clearWaypoints()">清空</button>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <button class="btn grow" onclick="importWaypointsClick()">导入 JSON（读取已保存航线）</button>
+        <input type="file" id="wp-file" accept=".json,application/json" style="display:none;">
+      </div>
+      <div class="checkbox-row">
+        <input type="checkbox" id="show-route" checked onchange="updateRouteVisibility()">
+        <label>显示航线连线</label>
+      </div>
+    </div>
+
+    <!-- 视图 -->
+    <div class="section">
+      <div class="section-title">视图设置</div>
+      <div class="row">
+        <label>预览三轴(m)</label>
+        <input type="number" id="axis-len" min="0.5" max="200" step="0.5" value="10" onchange="rebuildPreviewMarker()">
+      </div>
+      <div class="row">
+        <label>标记大小</label>
+        <input type="range" id="marker-scale" min="0.3" max="3" step="0.1" value="1"
+               oninput="rebuildWaypoints(); rebuildPreviewMarker();">
+      </div>
+      <div class="checkbox-row"><input type="checkbox" id="show-grid" checked><label>显示网格（Z=0 平面）</label></div>
+      <div class="checkbox-row"><input type="checkbox" id="show-axes" checked><label>显示坐标轴</label></div>
+      <div class="checkbox-row"><input type="checkbox" id="show-preview" checked><label>显示预览标记</label></div>
+      <div class="checkbox-row"><input type="checkbox" id="auto-rotate"><label>自动旋转</label></div>
+      <div class="row">
+        <button class="btn grow" onclick="fitView()">适配视图</button>
+        <button class="btn grow" onclick="topView()">俯视</button>
+        <button class="btn grow" onclick="frontView()">前视</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="viewer-container">
+    <div id="hud">
+      <div class="hud-title">预览坐标 (ROS)</div>
+      <div class="hud-coord" id="hud-coord">X 0.00  Y 0.00  Z 0.00</div>
+      <div class="hud-line"><span>地图范围</span><span id="hud-bbox">-</span></div>
+      <div class="hud-line"><span>原始 / 渲染</span><span id="hud-points">- / -</span></div>
+      <div class="hud-line"><span>航点数</span><span id="hud-wp">0</span></div>
+    </div>
+    <div id="loading-overlay">
+      <div class="lo-title">等待加载 PCD 地图</div>
+      <div class="lo-sub">
+        1. 点击左侧「选择文件」或把 .pcd 拖到此处<br>
+        2. 解析完成后拖动 X / Y / Z 滑条选点，箭头指示机头方向<br>
+        3. 点击「添加当前坐标为航点」，多航点自动连成航线<br>
+        4. 点列表或视图中的航点即可选中，拖滑条实时微调坐标与方向
+      </div>
+    </div>
+    <div id="status-bar">
+      <span id="stat-stage">就绪</span>
+      <span id="stat-raw">原始点数: 0</span>
+      <span id="stat-render">渲染点数: 0</span>
+      <span id="stat-voxel">体素: -</span>
+      <span id="stat-fps" class="ok">FPS: 0</span>
+    </div>
+    <div id="drop-hint">松开鼠标以加载 PCD 文件</div>
+  </div>
+
+  <!-- ================= PCD 解析 / 降采样 Worker ================= -->
+  <script id="pcd-worker" type="text/js-worker">
+  'use strict';
+  var store = { buffer: null, header: null, bbox: null, total: 0 };
+
+  function post(msg, transfer) { self.postMessage(msg, transfer || []); }
+  function progress(stage, pct) { post({ type: 'progress', stage: stage, pct: pct }); }
+
+  function nextPow2(n) {
+    var p = 1;
+    while (p < n) p <<= 1;
+    return p;
+  }
+
+  // 64 位整数哈希（key 为 < 2^53 的非负整数）
+  function hashNum(v) {
+    var lo = v % 4294967296;
+    var hi = (v - lo) / 4294967296;
+    var h = (lo ^ hi) >>> 0;
+    h = (h ^ (h >>> 16)) >>> 0;
+    h = Math.imul(h, 0x45d9f3b) >>> 0;
+    h = (h ^ (h >>> 16)) >>> 0;
+    h = Math.imul(h, 0x45d9f3b) >>> 0;
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+
+  // liblzf 解压（PCL binary_compressed 使用的格式）
+  function lzfDecompress(src, srcLen, dst, dstLen) {
+    var ip = 0, op = 0;
+    while (ip < srcLen) {
+      var ctrl = src[ip++];
+      if (ctrl < 32) {
+        ctrl++;
+        if (op + ctrl > dstLen) throw new Error('LZF 输出越界');
+        do { dst[op++] = src[ip++]; } while (--ctrl);
+      } else {
+        var len = ctrl >> 5;
+        var ref = op - ((ctrl & 0x1f) << 8) - 1;
+        if (len === 7) len += src[ip++];
+        ref -= src[ip++];
+        if (ref < 0 || op + len + 2 > dstLen) throw new Error('LZF 数据损坏');
+        dst[op++] = dst[ref++];
+        dst[op++] = dst[ref++];
+        while (len--) dst[op++] = dst[ref++];
+      }
+    }
+    return op;
+  }
+
+  function readVal(dv, addr, type, size) {
+    if (type === 'F') return size === 8 ? dv.getFloat64(addr, true) : dv.getFloat32(addr, true);
+    if (type === 'U') {
+      if (size === 1) return dv.getUint8(addr);
+      if (size === 2) return dv.getUint16(addr, true);
+      if (size === 4) return dv.getUint32(addr, true);
+      return 0;
+    }
+    if (size === 1) return dv.getInt8(addr);
+    if (size === 2) return dv.getInt16(addr, true);
+    if (size === 4) return dv.getInt32(addr, true);
+    return 0;
+  }
+
+  // ---------- 头部解析 ----------
+  function parseHeader(bytes) {
+    var dec = new TextDecoder('latin1');
+    var head = dec.decode(bytes.subarray(0, Math.min(bytes.length, 8192)));
+    var m = /(^|\n)DATA\s+([A-Za-z_]+)[^\n]*/.exec(head);
+    if (!m) throw new Error('不是有效的 PCD 文件（未找到 DATA 行）');
+    var dataType = m[2].toLowerCase();
+    var headerLen = m.index + m[0].length;
+    if (head.charAt(headerLen) === '\r') headerLen++;
+    if (head.charAt(headerLen) === '\n') headerLen++;
+
+    var hdr = { fields: [], size: [], type: [], count: [], width: 0, height: 1, points: 0 };
+    var lines = head.slice(0, headerLen).split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      var t = lines[i].trim();
+      if (!t || t.charAt(0) === '#') continue;
+      var parts = t.split(/\s+/);
+      var key = parts[0].toUpperCase();
+      var vals = parts.slice(1);
+      if (key === 'FIELDS') hdr.fields = vals;
+      else if (key === 'SIZE') hdr.size = vals.map(Number);
+      else if (key === 'TYPE') hdr.type = vals.map(function (s) { return s.toUpperCase(); });
+      else if (key === 'COUNT') hdr.count = vals.map(Number);
+      else if (key === 'WIDTH') hdr.width = Number(vals[0]);
+      else if (key === 'HEIGHT') hdr.height = Number(vals[0]);
+      else if (key === 'POINTS') hdr.points = Number(vals[0]);
+    }
+    if (!hdr.fields.length) throw new Error('PCD 头部缺少 FIELDS');
+    if (!hdr.count.length) hdr.count = hdr.fields.map(function () { return 1; });
+    if (hdr.size.length !== hdr.fields.length || hdr.type.length !== hdr.fields.length) {
+      throw new Error('PCD 头部 SIZE/TYPE 与 FIELDS 数量不一致');
+    }
+    var total = hdr.points > 0 ? hdr.points : hdr.width * hdr.height;
+    if (!total) throw new Error('PCD 点数无效');
+
+    // 交错布局下的字段偏移 / 单点字节数 / 序号流中的平面下标
+    var n = hdr.fields.length;
+    var offset = new Array(n), stride = new Array(n), flat = new Array(n);
+    var step = 0, flatIdx = 0;
+    for (var f = 0; f < n; f++) {
+      offset[f] = step;
+      flat[f] = flatIdx;
+      step += hdr.size[f] * hdr.count[f];
+      flatIdx += hdr.count[f];
+    }
+    // 交错（DATA binary）布局：每个字段的跨点步长都是 pointStep
+    for (var s = 0; s < n; s++) stride[s] = step;
+
+    function findField(name) {
+      for (var k = 0; k < n; k++) if (hdr.fields[k].toLowerCase() === name) return k;
+      return -1;
+    }
+    var fx = findField('x'), fy = findField('y'), fz = findField('z');
+    if (fx < 0 || fy < 0 || fz < 0) throw new Error('PCD 缺少 x/y/z 字段');
+    var fi = findField('intensity');
+
+    var info = {
+      dataType: dataType,
+      headerLen: headerLen,
+      total: total,
+      fieldNames: hdr.fields,
+      size: hdr.size,
+      type: hdr.type,
+      count: hdr.count,
+      numbersPerPoint: flatIdx,
+      pointStep: step,
+      offset: offset,
+      base: offset.slice(),
+      stride: stride,
+      flat: flat,
+      fx: fx, fy: fy, fz: fz, fi: fi,
+      view: null
+    };
+    // DATA binary：点数据紧跟在头部之后，直接建立视图
+    if (dataType === 'binary') {
+      if (headerLen + total * step > bytes.length) {
+        throw new Error('PCD 文件长度不足（头部声明 ' + total + ' 点，每点 ' + step + ' 字节）');
+      }
+      info.view = new DataView(bytes.buffer, headerLen);
+    }
+    return info;
+  }
+
+  // binary_compressed: 解压为“按字段分列”的布局
+  function prepareCompressed(info, bytes) {
+    var dv0 = new DataView(store.buffer, info.headerLen);
+    var compSize = dv0.getUint32(0, true);
+    var rawSize = dv0.getUint32(4, true);
+    if (compSize <= 0 || rawSize <= 0) throw new Error('binary_compressed 头部长度无效');
+    var src = new Uint8Array(store.buffer, info.headerLen + 8, compSize);
+    var dst = new Uint8Array(rawSize);
+    var outLen = lzfDecompress(src, compSize, dst, rawSize);
+    if (outLen !== rawSize) throw new Error('LZF 解压长度不符');
+    info.view = new DataView(dst.buffer);
+    // 分列布局：每个字段独立成列，列长度为 N*size*count，列内元素步长为 size*count
+    var N = info.total;
+    var colBase = 0;
+    for (var f = 0; f < info.size.length; f++) {
+      var elBytes = info.size[f] * info.count[f];
+      info.base[f] = colBase;
+      info.stride[f] = elBytes;
+      colBase += N * elBytes;
+    }
+    return info;
+  }
+
+  // ---------- 读取器 ----------
+  function makeAsciiScanner(bytes, start) {
+    var p = start, len = bytes.length;
+    function readNum() {
+      while (p < len && bytes[p] <= 32) p++;
+      if (p >= len) return NaN;
+      var startPos = p, neg = false;
+      var c = bytes[p];
+      if (c === 45) { neg = true; p++; } else if (c === 43) { p++; }
+      var val = 0, digits = 0;
+      while (p < len) {
+        c = bytes[p];
+        if (c >= 48 && c <= 57) { val = val * 10 + (c - 48); p++; digits++; } else break;
+      }
+      if (p < len && bytes[p] === 46) {
+        p++;
+        var f = 0.1;
+        while (p < len) {
+          c = bytes[p];
+          if (c >= 48 && c <= 57) { val += (c - 48) * f; f *= 0.1; p++; digits++; } else break;
+        }
+      }
+      if (p < len && (bytes[p] === 101 || bytes[p] === 69)) {
+        p++;
+        var es = 1;
+        if (p < len && bytes[p] === 45) { es = -1; p++; } else if (p < len && bytes[p] === 43) { p++; }
+        var e = 0;
+        while (p < len) { c = bytes[p]; if (c >= 48 && c <= 57) { e = e * 10 + (c - 48); p++; } else break; }
+        val *= Math.pow(10, es * e);
+      }
+      if (!digits) { if (p === startPos) p++; return NaN; }
+      return neg ? -val : val;
+    }
+    return readNum;
+  }
+
+  function createReader() {
+    var info = store.header;
+    if (info.dataType === 'ascii') {
+      var bytes = new Uint8Array(store.buffer);
+      var readNum = makeAsciiScanner(bytes, info.headerLen);
+      var nf = info.numbersPerPoint;
+      var flatX = info.flat[info.fx], flatY = info.flat[info.fy], flatZ = info.flat[info.fz];
+      var flatI = info.fi >= 0 ? info.flat[info.fi] : -1;
+      var lastI = -1, cache = [0, 0, 0, 0];
+      return function (i, out) {
+        if (i === lastI) { out[0] = cache[0]; out[1] = cache[1]; out[2] = cache[2]; out[3] = cache[3]; return; }
+        if (i !== lastI + 1) throw new Error('ASCII 读取顺序异常');
+        var vx = 0, vy = 0, vz = 0, vi = 0;
+        for (var f = 0; f < nf; f++) {
+          var val = readNum();
+          if (f === flatX) vx = val;
+          else if (f === flatY) vy = val;
+          else if (f === flatZ) vz = val;
+          else if (f === flatI) vi = val;
+        }
+        out[0] = vx; out[1] = vy; out[2] = vz; out[3] = vi;
+        cache[0] = vx; cache[1] = vy; cache[2] = vz; cache[3] = vi;
+        lastI = i;
+      };
+    }
+    // binary / binary_compressed 均为随机访问
+    var dv = info.view;
+    var fx = info.fx, fy = info.fy, fz = info.fz, fi = info.fi;
+    var bx = info.base[fx], by = info.base[fy], bz = info.base[fz], bi = fi >= 0 ? info.base[fi] : 0;
+    var sx = info.stride[fx], sy = info.stride[fy], sz = info.stride[fz], si = fi >= 0 ? info.stride[fi] : 0;
+    var tx = info.type[fx], ty = info.type[fy], tz = info.type[fz], ti = fi >= 0 ? info.type[fi] : 'F';
+    var zx = info.size[fx], zy = info.size[fy], zz = info.size[fz], zi = fi >= 0 ? info.size[fi] : 4;
+    return function (i, out) {
+      out[0] = readVal(dv, bx + i * sx, tx, zx);
+      out[1] = readVal(dv, by + i * sy, ty, zy);
+      out[2] = readVal(dv, bz + i * sz, tz, zz);
+      out[3] = fi >= 0 ? readVal(dv, bi + i * si, ti, zi) : 0;
+    };
+  }
+
+  // ---------- 第一遍：包围盒 ----------
+  function scanBBox() {
+    var info = store.header, total = info.total;
+    var read = createReader();
+    var p = [0, 0, 0, 0];
+    var minX = Infinity, minY = Infinity, minZ = Infinity;
+    var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    var valid = 0;
+    var step = Math.max(1, Math.floor(total / 20));
+    for (var i = 0; i < total; i++) {
+      read(i, p);
+      var x = p[0], y = p[1], z = p[2];
+      if (isFinite(x) && isFinite(y) && isFinite(z)) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        valid++;
+      }
+      if ((i % step) === 0) progress('扫描包围盒', (i / total) * 100);
+    }
+    if (!valid) throw new Error('点云中没有有效点');
+    return { minX: minX, minY: minY, minZ: minZ, maxX: maxX, maxY: maxY, maxZ: maxZ, valid: valid };
+  }
+
+  // ---------- 第二遍：体素降采样 + 点数上限 ----------
+  function voxelFilter(voxelSize, maxPoints) {
+    var info = store.header, bbox = store.bbox, total = info.total;
+    var read = createReader();
+    var p = [0, 0, 0, 0];
+
+    var useVoxel = voxelSize > 0;
+    var NX = 0, NY = 0, NZ = 0, table = null, mask = 0, cap = 0, used = 0;
+    if (useVoxel) {
+      NX = Math.floor((bbox.maxX - bbox.minX) / voxelSize) + 1;
+      NY = Math.floor((bbox.maxY - bbox.minY) / voxelSize) + 1;
+      NZ = Math.floor((bbox.maxZ - bbox.minZ) / voxelSize) + 1;
+      cap = nextPow2(Math.max(1 << 16, Math.min(maxPoints, 1 << 22)));
+      table = new Float64Array(cap).fill(-1);
+      mask = cap - 1;
+    }
+
+    var CH = 1 << 16;
+    var chunks = [], intChunks = [];
+    var cur = new Float32Array(CH * 3), curI = new Float32Array(CH), cnt = 0;
+    function push(x, y, z, it) {
+      if (cnt >= CH) {
+        chunks.push(cur); intChunks.push(curI);
+        cur = new Float32Array(CH * 3); curI = new Float32Array(CH); cnt = 0;
+      }
+      cur[cnt * 3] = x; cur[cnt * 3 + 1] = y; cur[cnt * 3 + 2] = z;
+      curI[cnt] = it;
+      cnt++;
+    }
+
+    var strideMode = false, strideMod = 1;
+    var step = Math.max(1, Math.floor(total / 20));
+    var kept = 0;
+
+    for (var i = 0; i < total; i++) {
+      read(i, p);
+      var x = p[0], y = p[1], z = p[2];
+      if ((i % step) === 0) progress('体素降采样', (i / total) * 100);
+      if (!(isFinite(x) && isFinite(y) && isFinite(z))) continue;
+
+      if (!strideMode) {
+        if (!useVoxel) {
+          // 原始点数已在目标之内：不降采样，全部保留
+          push(x, y, z, p[3]);
+          kept++;
+        } else {
+          var ix = Math.floor((x - bbox.minX) / voxelSize);
+          var iy = Math.floor((y - bbox.minY) / voxelSize);
+          var iz = Math.floor((z - bbox.minZ) / voxelSize);
+          if (ix < 0) ix = 0; else if (ix >= NX) ix = NX - 1;
+          if (iy < 0) iy = 0; else if (iy >= NY) iy = NY - 1;
+          if (iz < 0) iz = 0; else if (iz >= NZ) iz = NZ - 1;
+          var key = (iz * NY + iy) * NX + ix;
+          var h = hashNum(key) & mask;
+          var exists = false;
+          while (true) {
+            var k = table[h];
+            if (k === key) { exists = true; break; }
+            if (k === -1) { table[h] = key; used++; break; }
+            h = (h + 1) & mask;
+          }
+          if (exists) continue;
+          push(x, y, z, p[3]);
+          kept++;
+          // 哈希表接近写满 → 退化为等间隔抽样，保证全局覆盖且内存可控
+          if (used >= cap - 2) {
+            strideMode = true;
+            strideMod = Math.max(2, Math.round(total / maxPoints));
+          }
+        }
+      } else {
+        if ((i % strideMod) === 0) { push(x, y, z, p[3]); kept++; }
+      }
+    }
+
+    chunks.push(cur.subarray(0, cnt * 3));
+    intChunks.push(curI.subarray(0, cnt));
+    var rawPos = new Float32Array(kept * 3);
+    var rawInt = new Float32Array(kept);
+    var off = 0;
+    for (var c = 0; c < chunks.length; c++) {
+      rawPos.set(chunks[c], off * 3);
+      rawInt.set(intChunks[c], off);
+      off += intChunks[c].length;
+    }
+    var rawCount = off;
+
+    // 最终再做一次等间隔抽样，硬性满足目标点数
+    var stride = rawCount > maxPoints ? Math.ceil(rawCount / maxPoints) : 1;
+    var outCount = Math.ceil(rawCount / stride);
+    var outPos = new Float32Array(outCount * 3);
+    var outInt = new Float32Array(outCount);
+    var m = 0;
+    for (var j = 0; j < rawCount; j += stride) {
+      outPos[m * 3] = rawPos[j * 3];
+      outPos[m * 3 + 1] = rawPos[j * 3 + 1];
+      outPos[m * 3 + 2] = rawPos[j * 3 + 2];
+      outInt[m] = rawInt[j];
+      m++;
+    }
+    return { pos: outPos.subarray(0, m * 3), inten: outInt.subarray(0, m), count: m, rawCount: rawCount };
+  }
+
+  function autoVoxelSize(maxPoints) {
+    var b = store.bbox;
+    var dx = b.maxX - b.minX, dy = b.maxY - b.minY, dz = b.maxZ - b.minZ;
+    var surface = dx * dy + dy * dz + dx * dz;   // 表面型点云的近似面积
+    var diag = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    var s = Math.sqrt(surface / maxPoints) * 0.6;
+    var lo = Math.max(0.01, diag * 0.0002);
+    var hi = Math.max(lo, diag * 0.02);
+    return Math.min(hi, Math.max(lo, s));
+  }
+
+  function runFilter(opts) {
+    var t0 = (self.performance && performance.now) ? performance.now() : Date.now();
+    var maxPoints = Math.max(20000, Math.min(Math.round(opts.maxPoints) || 800000, 4000000));
+    var isAuto = opts.mode !== 'voxel';
+    // 自动模式：原始点数已落在目标之内则不做体素降采样（voxel = 0）
+    var needVoxel = store.bbox.valid > maxPoints;
+    var voxel = isAuto ? 0 : Math.max(0.005, Number(opts.voxelSize) || 0.2);
+
+    var res = null, iter = 0;
+    while (true) {
+      if (isAuto && voxel === 0 && needVoxel) voxel = autoVoxelSize(maxPoints);
+      res = voxelFilter(voxel, maxPoints);
+      iter++;
+      if (!isAuto || voxel === 0) break;
+      // 自动模式：若结果点太少（表面稀疏），加密体素后重试；已无法再细分则提前结束
+      if (res.rawCount >= maxPoints * 0.5 ||
+          res.rawCount >= store.bbox.valid * 0.98 ||
+          iter >= 4 || voxel <= 0.01) break;
+      voxel *= 0.55;
+    }
+
+    var t1 = (self.performance && performance.now) ? performance.now() : Date.now();
+    post({
+      type: 'result',
+      positions: res.pos,
+      intensity: res.inten,
+      count: res.count,
+      rawCount: res.rawCount,
+      voxelSize: voxel,
+      totalPoints: store.header.total,
+      bbox: store.bbox,
+      fields: store.header.fieldNames,
+      encoding: store.header.dataType,
+      elapsedMs: Math.round(t1 - t0),
+      autoIterations: iter
+    }, [res.pos.buffer, res.inten.buffer]);
+  }
+  var info0 = null;
+
+  self.onmessage = function (ev) {
+    var msg = ev.data;
+    try {
+      if (msg.cmd === 'load') {
+        store.buffer = msg.buffer;
+        var bytes = new Uint8Array(store.buffer);
+        progress('解析头部', 0);
+        info0 = parseHeader(bytes);
+        store.header = info0;
+        store.total = info0.total;
+        if (info0.dataType === 'binary_compressed') {
+          progress('LZF 解压', 0);
+          prepareCompressed(info0, bytes);
+        } else if (info0.dataType !== 'binary' && info0.dataType !== 'ascii') {
+          throw new Error('不支持的数据类型: ' + info0.dataType);
+        }
+        store.bbox = scanBBox();
+        post({
+          type: 'header',
+          totalPoints: info0.total,
+          bbox: store.bbox,
+          fields: info0.fieldNames,
+          encoding: info0.dataType
+        });
+        runFilter(msg.opts || {});
+      } else if (msg.cmd === 'filter') {
+        if (!store.header) return;
+        runFilter(msg.opts || {});
+      }
+    } catch (e) {
+      post({ type: 'error', message: (e && e.message) ? e.message : String(e) });
+    }
+  };
+  </script>
+
+  <!-- ================= 主程序 ================= -->
+  <script>
+  'use strict';
+
+  // ---------- ROS(Z 轴向上) 与 Three(Y 轴向上) 的换算 ----------
+  // 与 index.html 的点云查看器保持一致：three = (ros.y, ros.z, ros.x)
+  function rosToThree(x, y, z, out) { return (out || new THREE.Vector3()).set(y, z, x); }
+  function threeToRos(v) { return { x: v.z, y: v.x, z: v.y }; }
+  // 三个坐标轴在 three 空间中的方向（用于绘制三色轴）
+  var AXIS_DEFS = [
+    { ros: 'X', dir: [0, 0, 1], color: 0xff3b30 },  // ROS +X → three +Z（红）
+    { ros: 'Y', dir: [1, 0, 0], color: 0x34c759 },  // ROS +Y → three +X（绿）
+    { ros: 'Z', dir: [0, 1, 0], color: 0x0a84ff }   // ROS +Z → three +Y（蓝）
+  ];
+
+  var scene, camera, renderer, controls, rosRoot;
+  var gridHelper = null, axesHelper = null;
+  var pointCloud = null, colorAttr = null;
+  var previewGroup = null, previewWire = null, groundLine = null, groundRing = null;
+  var waypointGroup = null, routeLine = null;
+  var cloud = null;                 // {positions(ROS), intensity, count, colorAttr}
+  var bbox = null;
+  var waypoints = [];               // {x,y,z,yaw(弧度),auto}
+  var selectedIndex = -1;           // 选中编辑中的航点下标，-1 表示自由放置
+  var previewYawRad = null;         // 预览标记当前朝向，变化时才重建
+  var clipPlaneHigh = null, clipPlaneLow = null;   // 点云 Z 上/下裁剪平面
+  var raycaster = new THREE.Raycaster();
+  var pointerNDC = new THREE.Vector2();
+  var downX = 0, downY = 0, downTime = 0;
+  var worker = null;
+  var mapDiag = 100;
+  var lastFilterOpts = null;
+  var hasResult = false;
+  var fpsFrames = 0, fpsLast = performance.now(), fpsValue = 0;
+  var NUM_KEYS = ['x', 'y', 'z'];
+
+  // ---------- 初始化 ----------
+  function init() {
+    var container = document.getElementById('viewer-container');
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1a1a2e);
+
+    rosRoot = new THREE.Group();
+    rosRoot.name = 'rosRoot';
+    scene.add(rosRoot);
+
+    camera = new THREE.PerspectiveCamera(60, container.clientWidth / container.clientHeight, 0.1, 20000);
+    camera.position.set(14, 12, 14);
+
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.localClippingEnabled = true;   // 允许按材质裁剪平面过滤点云高度
+    container.insertBefore(renderer.domElement, container.firstChild);
+
+    // 点云 Z 上/下裁剪平面（three 中 three.y == ROS z）。
+    // three.js 裁剪规则：点到平面的有符号距离 (normal·p + constant) < 0 的点被丢弃
+    // （即保留法线指向的一侧）。
+    //   上限平面 normal=(0,-1,0), constant=hi  → 有符号距离 hi - y，丢弃 y > hi
+    //   下限平面 normal=(0, 1,0), constant=-lo → 有符号距离 y - lo，丢弃 y < lo
+    // 默认 constant 取很大 → 不裁剪任何点
+    clipPlaneHigh = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1e9);   // 丢弃 y > constant
+    clipPlaneLow = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e9);      // 丢弃 y < -constant
+
+    controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.1;
+    controls.rotateSpeed = 0.8;
+    controls.panSpeed = 0.8;
+    controls.zoomSpeed = 1.2;
+    controls.target.set(0, 0, 0);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+    var dl = new THREE.DirectionalLight(0xffffff, 0.85);
+    dl.position.set(1, 2, 1.5);
+    scene.add(dl);
+
+    gridHelper = new THREE.GridHelper(100, 50, 0x3a4a6a, 0x232f4a);
+    rosRoot.add(gridHelper);
+    buildAxesHelper(5);
+
+    // 航点 / 航线 / 预览 容器
+    waypointGroup = new THREE.Group();
+    rosRoot.add(waypointGroup);
+    routeLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
+      new THREE.LineBasicMaterial({ color: 0x00e5ff })
+    );
+    routeLine.visible = false;
+    rosRoot.add(routeLine);
+
+    buildPreview();
+
+    worker = createWorker();
+
+    window.addEventListener('resize', onWindowResize);
+    bindEvents();
+    updatePreview();
+    animate();
+  }
+
+  function onWindowResize() {
+    var c = document.getElementById('viewer-container');
+    camera.aspect = c.clientWidth / c.clientHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(c.clientWidth, c.clientHeight);
+  }
+
+  // ---------- 三色坐标轴（ROS 朝向） ----------
+  function buildAxesHelper(len) {
+    if (axesHelper) {
+      rosRoot.remove(axesHelper);
+      disposeGroup(axesHelper);
+      axesHelper = null;
+    }
+    axesHelper = new THREE.Group();
+    axesHelper.name = 'axesHelper';
+    for (var i = 0; i < AXIS_DEFS.length; i++) {
+      var a = AXIS_DEFS[i];
+      var dir = new THREE.Vector3(a.dir[0], a.dir[1], a.dir[2]);
+      var arrow = new THREE.ArrowHelper(dir, new THREE.Vector3(0, 0, 0), len, a.color, len * 0.18, len * 0.08);
+      axesHelper.add(arrow);
+      var label = rosToThree(
+        a.ros === 'X' ? len * 1.12 : 0,
+        a.ros === 'Y' ? len * 1.12 : 0,
+        a.ros === 'Z' ? len * 1.12 : 0
+      );
+      axesHelper.add(makeLabelSprite(a.ros, len * 0.26, 'rgba(16,26,51,0.9)', '#' + a.color.toString(16).padStart(6, '0')));
+    }
+    rosRoot.add(axesHelper);
+  }
+
+  // ---------- 文本标签精灵（始终可见） ----------
+  function makeLabelSprite(text, worldSize, bg, fg) {
+    var cv = document.createElement('canvas');
+    cv.width = 128; cv.height = 128;
+    var ctx = cv.getContext('2d');
+    ctx.fillStyle = bg;
+    roundRect(ctx, 6, 6, 116, 116, 22);
+    ctx.fill();
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = fg;
+    roundRect(ctx, 6, 6, 116, 116, 22);
+    ctx.stroke();
+    ctx.fillStyle = fg;
+    ctx.font = 'bold ' + (text.length > 2 ? 52 : 72) + 'px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 64, 70);
+    var tex = new THREE.CanvasTexture(cv);
+    tex.minFilter = THREE.LinearFilter;
+    var spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+    spr.scale.set(worldSize, worldSize, 1);
+    spr.renderOrder = 999;
+    return spr;
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  // ---------- 航点标记：实心球 + 机头方向大箭头(X) + 半长左右/上下轴(Y/Z) + 序号 ----------
+  function markerBaseSize() {
+    var s = mapDiag * 0.007;
+    s = Math.max(0.15, Math.min(3.0, s));
+    return s * parseFloat(document.getElementById('marker-scale').value || '1');
+  }
+
+  // 航点 / 预览球半径 = 0.25 m（直径 50 cm），作为参考无人机尺寸；
+  // 固定为真实尺寸，不随 marker-scale 缩放（三轴箭头与标签仍由 marker-scale 控制）
+  var WP_SPHERE_RADIUS = 0.25;
+
+  // 一根带箭头的轴：圆柱杆 + 圆锥头（头大小可调，X 轴用更大的箭头指示机头方向）
+  function addAxisArrow(parent, dir, len, radius, headLen, headRadius, color, emissive) {
+    var mat = new THREE.MeshStandardMaterial({
+      color: color,
+      emissive: new THREE.Color(color).multiplyScalar(emissive),
+      roughness: 0.4
+    });
+    var up = new THREE.Vector3(0, 1, 0);
+    var shaftLen = Math.max(0.001, len - headLen);
+    var shaft = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, shaftLen, 10), mat);
+    shaft.quaternion.setFromUnitVectors(up, dir);
+    shaft.position.copy(dir.clone().multiplyScalar(shaftLen / 2));
+    parent.add(shaft);
+    var head = new THREE.Mesh(new THREE.ConeGeometry(headRadius, headLen, 14), mat);
+    head.quaternion.setFromUnitVectors(up, dir);
+    head.position.copy(dir.clone().multiplyScalar(len - headLen / 2));
+    parent.add(head);
+  }
+
+  function makeMarker(rosPos, label, opts) {
+    opts = opts || {};
+    var base = markerBaseSize();
+    var g = new THREE.Group();
+    var sphereColor = opts.sphereColor || 0xffffff;
+    var sphere = new THREE.Mesh(
+      new THREE.SphereGeometry(WP_SPHERE_RADIUS, 20, 14),
+      new THREE.MeshStandardMaterial({
+        color: sphereColor,
+        emissive: new THREE.Color(sphereColor).multiplyScalar(opts.selected ? 0.85 : 0.45),
+        roughness: 0.35,
+        metalness: 0.1
+      })
+    );
+    g.add(sphere);
+
+    // X 轴长度：默认取球半径的 4.2 倍；预览标记可指定固定长度（如 10 m）便于参照地形
+    var L = (opts.axisLength > 0) ? opts.axisLength : base * 4.2;
+    var yaw = opts.yaw || 0;
+    // ROS 前向 (cosθ,sinθ,0) → three (sinθ,0,cosθ)；左向 (-sinθ,cosθ,0) → three (cosθ,0,-sinθ)；上 (0,0,1) → (0,1,0)
+    var fwd = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+    var left = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    var upv = new THREE.Vector3(0, 1, 0);
+
+    var R = Math.max(0.008, base * 0.11, L * 0.01);
+    // X 轴（机头方向）：杆略粗、箭头明显放大，直观指示朝向
+    addAxisArrow(g, fwd, L, R * 1.2, L * 0.22, R * 3.6, AXIS_DEFS[0].color, 0.55);
+    // Y / Z 轴：长度减半、箭头缩小，仅辅助判断左右 / 上下
+    addAxisArrow(g, left, L * 0.5, R * 0.8, L * 0.08, R * 1.9, AXIS_DEFS[1].color, 0.35);
+    addAxisArrow(g, upv, L * 0.5, R * 0.8, L * 0.08, R * 1.9, AXIS_DEFS[2].color, 0.35);
+
+    // 编号标签整体缩小一半（框与字号等比缩小），仍保持在球体上方
+    var spr = makeLabelSprite(label, base * 2.3, 'rgba(16,26,51,0.92)', opts.labelColor || '#ffffff');
+    spr.position.set(0, base * 5.4, 0);
+    g.add(spr);
+
+    g.position.copy(rosToThree(rosPos.x, rosPos.y, rosPos.z));
+    return g;
+  }
+
+  function disposeGroup(g) {
+    g.traverse(function (o) {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        if (o.material.map) o.material.map.dispose();
+        o.material.dispose();
+      }
+    });
+  }
+
+  // ---------- 预览标记 ----------
+  function getAxisLen() {
+    var v = parseFloat(document.getElementById('axis-len').value);
+    return isFinite(v) && v > 0 ? v : 10;
+  }
+
+  // 预览标记的三轴长度由输入框决定；朝向由当前光标 / 选中航点决定，改动时整体重建（仅 1 个标记，代价可忽略）
+  function rebuildPreviewMarker() {
+    if (previewWire) {
+      previewGroup.remove(previewWire);
+      disposeGroup(previewWire);
+    }
+    previewYawRad = currentPreviewYaw();
+    previewWire = makeMarker({ x: 0, y: 0, z: 0 }, 'P', {
+      sphereColor: 0xffd400,
+      labelColor: '#ffd400',
+      axisLength: getAxisLen(),
+      yaw: previewYawRad
+    });
+    previewGroup.add(previewWire);
+    updatePreview();
+  }
+
+  // 预览箭头应指示的机头方向（弧度）：
+  //  - 正在编辑某航点 → 用该航点朝向
+  //  - 自由放置 + 自动方向 → 由上一航点指向当前光标（即“飞机飞来的方向”）
+  //  - 自由放置 + 手动方向 → 用方向控件当前值
+  function currentPreviewYaw() {
+    if (selectedIndex >= 0 && waypoints[selectedIndex]) return waypoints[selectedIndex].yaw;
+    if (!document.getElementById('yaw-auto').checked) return getYawControlRad();
+    if (!waypoints.length) return 0;
+    var last = waypoints[waypoints.length - 1];
+    var p = getPreviewRos();
+    var dx = p.x - last.x, dy = p.y - last.y;
+    if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) return last.yaw || 0;
+    return Math.atan2(dy, dx);
+  }
+
+  function buildPreview() {
+    previewGroup = new THREE.Group();
+
+    // 指向地面（ROS Z = 0）的参考线
+    groundLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 0)]),
+      new THREE.LineBasicMaterial({ color: 0xffd400, transparent: true, opacity: 0.75 })
+    );
+    previewGroup.add(groundLine);
+
+    // 地面投影圆环
+    var ringGeo = new THREE.RingGeometry(0.9, 1.0, 32);
+    ringGeo.rotateX(-Math.PI / 2);
+    groundRing = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+      color: 0xffd400, transparent: true, opacity: 0.55, side: THREE.DoubleSide
+    }));
+    previewGroup.add(groundRing);
+
+    rosRoot.add(previewGroup);
+    rebuildPreviewMarker();
+  }
+
+  function getPreviewRos() {
+    return {
+      x: parseFloat(document.getElementById('x-num').value) || 0,
+      y: parseFloat(document.getElementById('y-num').value) || 0,
+      z: parseFloat(document.getElementById('z-num').value) || 0
+    };
+  }
+
+  function updatePreview() {
+    if (!previewWire) return;
+    var p = getPreviewRos();
+    // 朝向变化时重建预览标记（箭头随选择 / 光标实时变化）
+    var wantYaw = currentPreviewYaw();
+    if (previewYawRad === null || Math.abs(wantYaw - previewYawRad) > 1e-4) { rebuildPreviewMarker(); return; }
+    var base = Math.max(markerBaseSize(), 0.05);
+    var v = rosToThree(p.x, p.y, p.z);
+
+    previewWire.position.copy(v);
+    previewWire.visible = document.getElementById('show-preview').checked;
+
+    var showRef = document.getElementById('show-preview').checked;
+    groundLine.visible = showRef;
+    groundRing.visible = showRef;
+    if (showRef) {
+      var attr = groundLine.geometry.attributes.position;
+      attr.setXYZ(0, v.x, v.y, v.z);
+      attr.setXYZ(1, v.x, 0, v.z);
+      attr.needsUpdate = true;
+      groundLine.geometry.computeBoundingSphere();
+      groundRing.position.set(v.x, 0.02, v.z);
+      groundRing.scale.setScalar(Math.max(1, base * 2.2));
+    }
+
+    document.getElementById('hud-coord').textContent =
+      'X ' + p.x.toFixed(2) + '   Y ' + p.y.toFixed(2) + '   Z ' + p.z.toFixed(2);
+  }
+
+  function setPreview(ros, syncInputs) {
+    if (syncInputs) {
+      for (var i = 0; i < NUM_KEYS.length; i++) {
+        var k = NUM_KEYS[i];
+        var range = document.getElementById(k + '-range');
+        var num = document.getElementById(k + '-num');
+        var val = Math.max(parseFloat(range.min), Math.min(parseFloat(range.max), ros[k]));
+        range.value = val;
+        num.value = val.toFixed(3);
+      }
+    }
+    updatePreview();
+  }
+
+  // ---------- 滑条 / 输入联动 ----------
+  // 拖动坐标滑条：若选中了航点则实时修改该航点，否则仅移动预览光标
+  function commitCursorChange(axis) {
+    if (selectedIndex >= 0 && waypoints[selectedIndex]) {
+      var w = waypoints[selectedIndex];
+      w[axis] = parseFloat(document.getElementById(axis + '-range').value) || 0;
+      rebuildWaypoints();       // 刷新标记 / 航线 / 列表，自动方向随之更新
+    }
+    updatePreview();
+  }
+
+  function onSliderInput(axis) {
+    var range = document.getElementById(axis + '-range');
+    document.getElementById(axis + '-num').value = parseFloat(range.value).toFixed(3);
+    commitCursorChange(axis);
+  }
+
+  function onNumInput(axis) {
+    var num = document.getElementById(axis + '-num');
+    var range = document.getElementById(axis + '-range');
+    var v = parseFloat(num.value);
+    if (!isFinite(v)) v = parseFloat(range.value) || 0;
+    v = Math.max(parseFloat(range.min), Math.min(parseFloat(range.max), v));
+    range.value = v;
+    num.value = v.toFixed(3);
+    commitCursorChange(axis);
+  }
+
+  function nudge(axis, sign) {
+    var step = parseFloat(document.getElementById('step-num').value) || 0.05;
+    var range = document.getElementById(axis + '-range');
+    var v = parseFloat(range.value) + sign * step;
+    v = Math.max(parseFloat(range.min), Math.min(parseFloat(range.max), v));
+    range.value = v;
+    document.getElementById(axis + '-num').value = v.toFixed(3);
+    commitCursorChange(axis);
+  }
+
+  // ---------- 方向控件 ----------
+  function normalizeDeg(deg) { return ((deg % 360) + 540) % 360 - 180; }
+  function getYawControlRad() {
+    return (parseFloat(document.getElementById('yaw-num').value) || 0) * Math.PI / 180;
+  }
+
+  // 方向滑条 / 数字框只在“编辑手动方向的航点”时生效，其余情况由几何自动决定
+  function applyYawFromControl() {
+    if (selectedIndex >= 0 && waypoints[selectedIndex]) {
+      var w = waypoints[selectedIndex];
+      w.auto = false;                       // 手动调整即为手动方向
+      w.yaw = getYawControlRad();
+      document.getElementById('yaw-auto').checked = false;
+      rebuildWaypoints();
+    }
+    updatePreview();
+  }
+
+  function onYawSlider() {
+    var r = document.getElementById('yaw-range');
+    document.getElementById('yaw-num').value = parseFloat(r.value).toFixed(0);
+    applyYawFromControl();
+  }
+
+  function onYawInput() {
+    var n = document.getElementById('yaw-num');
+    var v = parseFloat(n.value);
+    if (!isFinite(v)) v = 0;
+    v = normalizeDeg(v);
+    document.getElementById('yaw-range').value = v;
+    n.value = v.toFixed(0);
+    applyYawFromControl();
+  }
+
+  function onYawAutoToggle() {
+    var auto = document.getElementById('yaw-auto').checked;
+    if (selectedIndex >= 0 && waypoints[selectedIndex]) {
+      var w = waypoints[selectedIndex];
+      w.auto = auto;
+      if (!auto) w.yaw = getYawControlRad();   // 关掉自动时把当前显示值固化为手动
+      rebuildWaypoints();
+    }
+    updateDirControl();
+    rebuildPreviewMarker();
+  }
+
+  // 根据“是否选中 / 该航点是否自动方向”同步方向控件的可用状态与数值
+  function updateDirControl() {
+    var ranged = document.getElementById('yaw-range');
+    var numd = document.getElementById('yaw-num');
+    var autoBox = document.getElementById('yaw-auto');
+    var disabled;
+    if (selectedIndex >= 0 && waypoints[selectedIndex]) {
+      var w = waypoints[selectedIndex];
+      autoBox.checked = !!w.auto;
+      var deg = normalizeDeg((w.yaw || 0) * 180 / Math.PI);
+      ranged.value = deg;
+      numd.value = deg.toFixed(0);
+      disabled = !!w.auto;
+    } else {
+      disabled = autoBox.checked;   // 自由放置且自动时方向由几何决定，无需手工输入
+    }
+    ranged.disabled = disabled;
+    numd.disabled = disabled;
+    ranged.style.opacity = disabled ? 0.45 : 1;
+    numd.style.opacity = disabled ? 0.45 : 1;
+    var addBtn = document.getElementById('add-wp-btn');
+    if (addBtn) addBtn.disabled = (selectedIndex >= 0);
+  }
+
+  // ---------- 速度 / 到达动作控件 ----------
+  var DEFAULT_SPEED = 2.0;   // 与 planner manager/max_vel、task_dispatcher 三处一致
+  function getSpeedControl() {
+    var v = parseFloat(document.getElementById('speed-num').value);
+    if (!isFinite(v) || v <= 0) v = DEFAULT_SPEED;
+    return v;
+  }
+  function getActControl() { return document.getElementById('act-sel').value || 'none'; }
+  function getHoverSecControl() {
+    var v = parseFloat(document.getElementById('hover-s-num').value);
+    if (!isFinite(v) || v < 0) v = 5;
+    return v;
+  }
+
+  // 到达后动作 → endActions（可直接下发给平台执行）。stay.argv.duration 单位为毫秒。
+  function buildEndActions(action, hoverS) {
+    if (action !== 'hover' && action !== 'snap') return [];
+    var acts = [{
+      actName: 'stay',
+      argv: { duration: Math.round(hoverS * 1000) },
+      onFailed: { actName: 'skip' }
+    }];
+    if (action === 'snap') {
+      acts.push({ actName: 'snap', argv: {}, onFailed: { actName: 'skip' } });
+    }
+    return acts;
+  }
+
+  // 速度/动作控件只在“选中航点”时写回；未选中时作为待添加航点的默认值
+  function applySpeedFromControl() {
+    if (selectedIndex >= 0 && waypoints[selectedIndex]) {
+      var w = waypoints[selectedIndex];
+      w.speed = getSpeedControl();
+      w.action = getActControl();
+      w.hoverS = getHoverSecControl();
+      rebuildWaypoints();
+    }
+  }
+
+  function onSpeedSlider() {
+    var r = document.getElementById('speed-range');
+    document.getElementById('speed-num').value = parseFloat(r.value).toFixed(1);
+    applySpeedFromControl();
+  }
+
+  function onSpeedInput() {
+    var n = document.getElementById('speed-num');
+    var r = document.getElementById('speed-range');
+    var v = parseFloat(n.value);
+    if (!isFinite(v)) v = parseFloat(r.value) || DEFAULT_SPEED;
+    v = Math.max(parseFloat(r.min), Math.min(parseFloat(r.max), v));
+    r.value = v;
+    n.value = v.toFixed(1);
+    applySpeedFromControl();
+  }
+
+  function onActChange() { applySpeedFromControl(); updateSpeedControl(); }
+
+  function onHoverSInput() {
+    var n = document.getElementById('hover-s-num');
+    var v = parseFloat(n.value);
+    if (!isFinite(v) || v < 0) v = 0;
+    n.value = String(Math.round(v));
+    applySpeedFromControl();
+  }
+
+  function updateSpeedControl() {
+    var sn = document.getElementById('speed-num');
+    var sr = document.getElementById('speed-range');
+    var actS = document.getElementById('act-sel');
+    var hs = document.getElementById('hover-s-num');
+    if (selectedIndex >= 0 && waypoints[selectedIndex]) {
+      var w = waypoints[selectedIndex];
+      var sp = (typeof w.speed === 'number' && w.speed > 0) ? w.speed : DEFAULT_SPEED;
+      sn.value = sp.toFixed(1);
+      sr.value = sp;
+      actS.value = w.action || 'none';
+      hs.value = String(Math.round(typeof w.hoverS === 'number' ? w.hoverS : 5));
+    }
+    var needDur = (actS.value === 'hover' || actS.value === 'snap');
+    hs.disabled = !needDur;
+    hs.style.opacity = needDur ? 1 : 0.45;
+  }
+
+  // ---------- 航点管理 ----------
+  // 自动方向：由“上一航点 → 本航点”的连线方向决定（即飞机飞来的方向）；首个航点用第一段方向
+  function refreshAutoYaws() {
+    var n = waypoints.length;
+    for (var i = 0; i < n; i++) {
+      var w = waypoints[i];
+      if (!w.auto) continue;
+      var prev, cur;
+      if (i > 0) { prev = waypoints[i - 1]; cur = w; }
+      else if (n > 1) { prev = w; cur = waypoints[i + 1]; }
+      else { w.yaw = 0; continue; }
+      var dx = cur.x - prev.x, dy = cur.y - prev.y;
+      if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) {
+        w.yaw = (i > 0) ? (waypoints[i - 1].yaw || 0) : 0;
+        continue;
+      }
+      w.yaw = Math.atan2(dy, dx);
+    }
+  }
+
+  function addWaypoint() {
+    if (selectedIndex >= 0) { setStage('正在编辑航点，请先「退出编辑」再添加新航点', true); return; }
+    var p = getPreviewRos();
+    waypoints.push({
+      x: p.x, y: p.y, z: p.z,
+      auto: document.getElementById('yaw-auto').checked,
+      yaw: getYawControlRad(),
+      speed: getSpeedControl(),
+      action: getActControl(),
+      hoverS: getHoverSecControl()
+    });
+    rebuildWaypoints();
+    var w = waypoints[waypoints.length - 1];
+    setStage('已添加航点 ' + waypoints.length + '，方向 ' +
+      normalizeDeg((w.yaw || 0) * 180 / Math.PI).toFixed(0) + '°，速度 ' +
+      (typeof w.speed === 'number' ? w.speed.toFixed(1) : DEFAULT_SPEED.toFixed(1)) + ' m/s（点选航点可编辑）');
+  }
+
+  function removeWaypoint(i) {
+    if (i < 0 || i >= waypoints.length) return;
+    waypoints.splice(i, 1);
+    if (selectedIndex === i) selectedIndex = -1;
+    else if (selectedIndex > i) selectedIndex -= 1;
+    rebuildWaypoints();
+  }
+
+  function moveWaypoint(i, delta) {
+    var j = i + delta;
+    if (j < 0 || j >= waypoints.length) return;
+    var t = waypoints[i];
+    waypoints[i] = waypoints[j];
+    waypoints[j] = t;
+    if (selectedIndex === i) selectedIndex = j;
+    else if (selectedIndex === j) selectedIndex = i;
+    rebuildWaypoints();
+  }
+
+  function clearWaypoints() {
+    if (!waypoints.length) return;
+    waypoints = [];
+    selectedIndex = -1;
+    rebuildWaypoints();
+    setStage('已清空航点');
+  }
+
+  // 选中某航点进入编辑：坐标 / 方向滑条实时作用于该航点
+  function selectWaypoint(i) {
+    if (i < 0 || i >= waypoints.length) return;
+    selectedIndex = i;
+    rebuildWaypoints();
+    setPreview(waypoints[i], true);      // 滑条定位到该航点
+    setStage('编辑航点 ' + (i + 1) + '：拖动 X / Y / Z / 方向滑条实时调整');
+  }
+
+  function exitEdit() {
+    if (selectedIndex < 0) return;
+    selectedIndex = -1;
+    rebuildWaypoints();
+    setStage('已退出编辑，滑条控制待添加的新航点');
+  }
+
+  // 关键点：平台“沿线返航(RTL_ROUTE)”只按已走过的关键点倒序回溯，不必逐点都过
+  function toggleKeyWaypoint(i) {
+    if (i < 0 || i >= waypoints.length) return;
+    waypoints[i].key = !waypoints[i].key;
+    rebuildWaypoints();
+    setStage('航点 ' + (i + 1) + (waypoints[i].key ? ' 已标记为关键点' : ' 已取消关键点标记'));
+  }
+
+  function rebuildWaypoints() {
+    refreshAutoYaws();
+    if (selectedIndex >= waypoints.length) selectedIndex = waypoints.length - 1;
+    // 清理旧标记
+    var children = waypointGroup.children.slice();
+    for (var c = 0; c < children.length; c++) {
+      waypointGroup.remove(children[c]);
+      disposeGroup(children[c]);
+    }
+    for (var i = 0; i < waypoints.length; i++) {
+      var isSel = (i === selectedIndex);
+      var isKey = !!waypoints[i].key;
+      var g = makeMarker(waypoints[i], String(i + 1) + (isKey ? '★' : ''), {
+        sphereColor: isSel ? 0xffd400 : (isKey ? 0xff9d45 : 0xffffff),
+        labelColor: isSel ? '#ffd400' : (isKey ? '#ffb45e' : '#7fe3ff'),
+        yaw: waypoints[i].yaw || 0,
+        selected: isSel
+      });
+      g.userData.wpIndex = i;      // 供射线拾取定位到航点下标
+      waypointGroup.add(g);
+    }
+    updateRouteGeometry();
+    updateWaypointList();
+    updateDirControl();
+    updateSpeedControl();
+    var bar = document.getElementById('edit-bar');
+    if (bar) {
+      bar.classList.toggle('on', selectedIndex >= 0);
+      if (selectedIndex >= 0) {
+        document.getElementById('edit-label').textContent = '✎ 编辑中：航点 ' + (selectedIndex + 1);
+      }
+    }
+    document.getElementById('hud-wp').textContent = String(waypoints.length);
+    var keyCount = waypoints.filter(function (w) { return w.key; }).length;
+    document.getElementById('wp-tag').textContent = waypoints.length + ' 个' +
+      (keyCount ? '，关键点 ' + keyCount : '');
+    updatePreview();
+  }
+
+  function updateRouteGeometry() {
+    if (waypoints.length < 2) {
+      routeLine.visible = false;
+      return;
+    }
+    var pts = [];
+    for (var i = 0; i < waypoints.length; i++) {
+      pts.push(rosToThree(waypoints[i].x, waypoints[i].y, waypoints[i].z));
+    }
+    routeLine.geometry.dispose();
+    routeLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    routeLine.geometry.computeBoundingSphere();
+    routeLine.visible = document.getElementById('show-route').checked;
+  }
+
+  function updateRouteVisibility() {
+    routeLine.visible = waypoints.length >= 2 && document.getElementById('show-route').checked;
+  }
+
+  function updateWaypointList() {
+    var box = document.getElementById('wp-list');
+    if (!waypoints.length) {
+      box.innerHTML = '<div class="wp-empty">尚未添加航点</div>';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < waypoints.length; i++) {
+      var w = waypoints[i];
+      var txt = w.x.toFixed(2) + ', ' + w.y.toFixed(2) + ', ' + w.z.toFixed(2);
+      var deg = normalizeDeg((w.yaw || 0) * 180 / Math.PI).toFixed(0);
+      var spd = (typeof w.speed === 'number' && w.speed > 0) ? w.speed : DEFAULT_SPEED;
+      var actName = (w.action === 'snap') ? '拍照' : (w.action === 'hover' ? '悬停' : '');
+      var sel = (i === selectedIndex) ? ' selected' : '';
+      html += '<div class="wp-item' + sel + (w.key ? ' key' : '') + '" onclick="selectWaypoint(' + i + ')" title="点击选中并编辑该航点">' +
+        '<span class="idx">' + (i + 1) + '</span>' +
+        '<input type="checkbox" class="keybox" ' + (w.key ? 'checked ' : '') +
+        'title="勾选=关键点：平台“沿线返航”只按关键点回溯" ' +
+        'onclick="event.stopPropagation();toggleKeyWaypoint(' + i + ')">' +
+        '<span class="coords">' + txt + '</span>' +
+        '<span class="spd" title="逐航点速度（m/s）">' + spd.toFixed(1) + '</span>' +
+        '<span class="act" title="到达动作">' + actName + '</span>' +
+        '<span class="yaw" title="机头方向（' + (w.auto ? '自动沿航线' : '手动') + '）">' + deg + '°</span>' +
+        '<span class="ops">' +
+        '<button class="btn btn-xs" onclick="event.stopPropagation();moveWaypoint(' + i + ',-1)" title="上移">↑</button>' +
+        '<button class="btn btn-xs" onclick="event.stopPropagation();moveWaypoint(' + i + ',1)" title="下移">↓</button>' +
+        '<button class="btn btn-xs btn-danger" onclick="event.stopPropagation();removeWaypoint(' + i + ')" title="删除">✕</button>' +
+        '</span></div>';
+    }
+    box.innerHTML = html;
+  }
+
+  function waypointText() {
+    var lines = [];
+    for (var i = 0; i < waypoints.length; i++) {
+      var w = waypoints[i];
+      var deg = normalizeDeg((w.yaw || 0) * 180 / Math.PI).toFixed(1);
+      var spd = (typeof w.speed === 'number' && w.speed > 0) ? w.speed : DEFAULT_SPEED;
+      var actName = (w.action === 'snap') ? ' 悬停拍照' : (w.action === 'hover' ? ' 悬停' : '');
+      lines.push((i + 1) + ': X ' + w.x.toFixed(3) + ' Y ' + w.y.toFixed(3) +
+        ' Z ' + w.z.toFixed(3) + '  方向 ' + deg + '°' +
+        '  速度 ' + spd.toFixed(1) + 'm/s' + actName + (w.key ? '  ★关键点' : ''));
+    }
+    return lines.join('\n');
+  }
+
+  function copyWaypoints() {
+    if (!waypoints.length) { setStage('没有航点可复制', true); return; }
+    var text = waypointText();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        setStage('已复制 ' + waypoints.length + ' 个航点（坐标 + 方向）');
+      }, function () { setStage('复制失败，请手动导出 JSON', true); });
+    } else {
+      setStage('浏览器不支持剪贴板，请使用导出 JSON', true);
+    }
+  }
+
+  function exportWaypoints() {
+    if (!waypoints.length) { setStage('没有航点可导出', true); return; }
+    refreshAutoYaws();
+    var actCount = 0;
+    var arr = waypoints.map(function (w, i) {
+      var spd = (typeof w.speed === 'number' && w.speed > 0) ? w.speed : DEFAULT_SPEED;
+      var item = {
+        index: i + 1,
+        x: Number(w.x.toFixed(4)),
+        y: Number(w.y.toFixed(4)),
+        z: Number(w.z.toFixed(4)),
+        // 机头朝向（弧度），供 offline_cruise_sim_node.py 的 _pos_of 读取 pos.d
+        d: Number((w.yaw || 0).toFixed(4)),
+        // 逐航点速度（m/s）：planner 通过 /goal_vel_max 实时调速（未变化则不下发）
+        speed: Number(spd.toFixed(3)),
+        // 关键点：平台“沿线返航”只按关键点倒序回溯（offline_sim 装载时透传进 pos.key）
+        key: !!w.key
+      };
+      // 到达后动作，可直接下发给平台执行（stay=悬停，snap=拍照），none 时不写该字段
+      var ends = buildEndActions(w.action, typeof w.hoverS === 'number' ? w.hoverS : 5);
+      if (ends.length) { item.endActions = ends; actCount++; }
+      return item;
+    });
+    var out = {
+      frame: 'map',
+      count: arr.length,
+      defaultSpeed: DEFAULT_SPEED,
+      waypoints: arr
+    };
+    var blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'waypoints_' + arr.length + '.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500);
+    setStage('已导出 waypoints_' + arr.length + '.json（含方向 d、速度 speed、关键点 key' +
+      (actCount ? '、到达动作 endActions ' + actCount + ' 个' : '') + '）');
+  }
+
+  // ---------- 导入航点 JSON ----------
+  function importWaypointsClick() {
+    document.getElementById('wp-file').click();
+  }
+
+  // 把各种形态的航点 JSON 归一化成 [{x,y,z,yaw,auto,speed,action,hoverS}]：
+  //   本页导出格式 {frame,count,defaultSpeed,waypoints:[{index,x,y,z,d,speed,endActions}]}
+  //   顶层数组 [{x,y,z,...}]
+  //   完整任务 {cruises:[{pos:{x,y,z,d,speed},endActions:[...]}]} / {body:{cruises:[...]}}
+  // 方向键 d/yaw/heading 存在则视为手动方向（与 offline_cruise_sim_node._pos_of 一致），
+  // 缺失则标记为自动，交给 refreshAutoYaws 按航线几何补方向。
+  // 到达动作从 endActions 反推：stay → 悬停，再带 snap → 悬停拍照；duration(ms) 转回秒。
+  function normalizeRouteData(data) {
+    var raw = null;
+    var defaultSpeed = (data && typeof data.defaultSpeed === 'number' && data.defaultSpeed > 0)
+      ? data.defaultSpeed : DEFAULT_SPEED;
+    if (Array.isArray(data)) raw = data;
+    else if (data && Array.isArray(data.waypoints)) raw = data.waypoints;
+    else if (data && Array.isArray(data.cruises)) raw = data.cruises;
+    else if (data && data.body && Array.isArray(data.body.cruises)) raw = data.body.cruises;
+    if (!raw) throw new Error('无法识别的航点 JSON（缺少 waypoints / cruises 数组）');
+
+    var out = [];
+    var dirKeys = ['d', 'yaw', 'heading'];
+    for (var i = 0; i < raw.length; i++) {
+      var item = raw[i] || {};
+      var src = item.pos || item;                 // cruises 项的方向/坐标在 pos 里
+      var x = Number(src.x), y = Number(src.y), z = Number(src.z);
+      if (!isFinite(x) || !isFinite(y) || !isFinite(z)) continue;   // 跳过非法点
+      var yawVal = null;
+      for (var k = 0; k < dirKeys.length; k++) {
+        if (src[dirKeys[k]] !== undefined && src[dirKeys[k]] !== null &&
+            isFinite(Number(src[dirKeys[k]]))) { yawVal = Number(src[dirKeys[k]]); break; }
+      }
+      // 逐航点速度：缺失则用 defaultSpeed（与 planner/dispatcher 默认 2.0 m/s 一致）
+      var spdVal = (src.speed !== undefined && src.speed !== null &&
+                    isFinite(Number(src.speed)) && Number(src.speed) > 0)
+        ? Number(src.speed) : defaultSpeed;
+      // 到达动作反推
+      var acts = item.endActions || src.endActions || [];
+      var action = 'none', hoverS = 5;
+      if (Array.isArray(acts)) {
+        var hasStay = false, hasSnap = false;
+        for (var a = 0; a < acts.length; a++) {
+          var nm = acts[a] && acts[a].actName;
+          if (nm === 'stay') {
+            hasStay = true;
+            var dur = acts[a].argv && acts[a].argv.duration;
+            if (isFinite(Number(dur)) && Number(dur) >= 0) hoverS = Number(dur) / 1000;
+          } else if (nm === 'snap' || nm === 'rtspsnap') {
+            hasSnap = true;
+          }
+        }
+        if (hasStay) action = hasSnap ? 'snap' : 'hover';
+      }
+      out.push({
+        x: x, y: y, z: z,
+        yaw: (yawVal === null) ? 0 : yawVal,
+        auto: (yawVal === null),                // 有显式方向 → 手动；没有 → 自动
+        key: !!(item.key || src.key),           // 关键点标记（waypoints/cruises 两种层级都认）
+        speed: spdVal,
+        action: action,
+        hoverS: hoverS
+      });
+    }
+    return out;
+  }
+
+  function importWaypoints(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onerror = function () { setStage('读取文件失败', true); };
+    reader.onload = function () {
+      try {
+        var list = normalizeRouteData(JSON.parse(reader.result));
+        if (!list.length) { setStage('该 JSON 内没有有效航点', true); return; }
+        waypoints = list;                        // 导入即替换当前航线
+        selectedIndex = -1;
+        rebuildWaypoints();
+        fitView();
+        setStage('已从 ' + file.name + ' 导入 ' + list.length + ' 个航点');
+      } catch (err) {
+        setStage('导入失败: ' + (err && err.message ? err.message : err), true);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  // ---------- Worker ----------
+  function createWorker() {
+    var src = document.getElementById('pcd-worker').textContent;
+    var blob = new Blob([src], { type: 'application/javascript' });
+    var w = new Worker(URL.createObjectURL(blob));
+    w.onmessage = function (ev) { onWorkerMessage(ev.data); };
+    w.onerror = function (e) { setStage('Worker 错误: ' + (e.message || '未知'), true); };
+    return w;
+  }
+
+  function getFilterOpts() {
+    var mode = document.getElementById('ds-mode').value;
+    return {
+      mode: mode,
+      voxelSize: parseFloat(document.getElementById('voxel-num').value) || 0.2,
+      maxPoints: parseInt(document.getElementById('maxpts-num').value, 10) || 800000
+    };
+  }
+
+  function applyFilter() {
+    if (!worker || !hasResult) { setStage('请先加载 PCD 地图', true); return; }
+    lastFilterOpts = getFilterOpts();
+    setStage('重新降采样中…');
+    worker.postMessage({ cmd: 'filter', opts: lastFilterOpts });
+  }
+
+  function onDsModeChange() {
+    var mode = document.getElementById('ds-mode').value;
+    document.getElementById('voxel-row').style.display = (mode === 'voxel') ? 'flex' : 'none';
+  }
+
+  function onWorkerMessage(msg) {
+    if (msg.type === 'progress') {
+      setProgress(msg.pct);
+      setStage(msg.stage + ' ' + msg.pct.toFixed(0) + '%');
+    } else if (msg.type === 'header') {
+      setStage('已读取 ' + msg.totalPoints.toLocaleString() + ' 点，编码 ' + msg.encoding + '，字段 [' + msg.fields.join(' ') + ']');
+      setProgress(100);
+    } else if (msg.type === 'result') {
+      onCloudResult(msg);
+    } else if (msg.type === 'error') {
+      setStage('解析失败: ' + msg.message, true);
+      setProgress(0);
+      document.getElementById('loading-overlay').style.display = 'flex';
+      setOverlaySub('PCD 解析失败：' + msg.message, true);
+    }
+  }
+
+  function onCloudResult(msg) {
+    bbox = msg.bbox;
+    mapDiag = Math.sqrt(
+      Math.pow(bbox.maxX - bbox.minX, 2) +
+      Math.pow(bbox.maxY - bbox.minY, 2) +
+      Math.pow(bbox.maxZ - bbox.minZ, 2)
+    ) || 10;
+
+    // 位置转 three 坐标（ros.y, ros.z, ros.x）
+    var n = msg.count;
+    var posArr = new Float32Array(n * 3);
+    var P = msg.positions;
+    for (var i = 0; i < n; i++) {
+      var x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+      posArr[i * 3] = y;
+      posArr[i * 3 + 1] = z;
+      posArr[i * 3 + 2] = x;
+    }
+
+    if (pointCloud) {
+      rosRoot.remove(pointCloud);
+      pointCloud.geometry.dispose();
+      pointCloud.material.dispose();
+      pointCloud = null;
+    }
+    var geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+    colorAttr = new THREE.BufferAttribute(new Float32Array(n * 3), 3);
+    geom.setAttribute('color', colorAttr);
+    geom.computeBoundingSphere();
+
+    var mat = new THREE.PointsMaterial({
+      size: parseFloat(document.getElementById('point-size').value) || 0.15,
+      sizeAttenuation: true,
+      vertexColors: true,
+      clippingPlanes: [clipPlaneHigh, clipPlaneLow]   // 按 Z 上下限隐藏天花板 / 楼层
+    });
+    pointCloud = new THREE.Points(geom, mat);
+    pointCloud.frustumCulled = false;
+    rosRoot.add(pointCloud);
+
+    cloud = {
+      positions: P,          // ROS 顺序
+      intensity: msg.intensity,
+      count: n,
+      minZ: bbox.minZ,
+      maxZ: bbox.maxZ
+    };
+    hasResult = true;
+    applyColorMode();
+
+    // 视图 / 辅助物件随地图尺度重建
+    var dx = bbox.maxX - bbox.minX, dy = bbox.maxY - bbox.minY;
+    var gridSize = Math.max(dx, dy) * 1.4 || 20;
+    var divisions = Math.max(10, Math.min(200, Math.round(gridSize / Math.max(1, mapDiag / 60))));
+    if (gridHelper) { rosRoot.remove(gridHelper); disposeGroup(gridHelper); }
+    gridHelper = new THREE.GridHelper(gridSize, divisions, 0x3a4a6a, 0x232f4a);
+    gridHelper.position.set((bbox.minY + bbox.maxY) / 2, 0, (bbox.minX + bbox.maxX) / 2);
+    rosRoot.add(gridHelper);
+    buildAxesHelper(Math.max(2, mapDiag * 0.08));
+
+    setupSliders(bbox);
+    document.getElementById('loading-overlay').style.display = 'none';
+    document.getElementById('map-tag').textContent = msg.encoding + ' / ' + msg.totalPoints.toLocaleString() + ' 点';
+    document.getElementById('cloud-tag').textContent = n.toLocaleString() + ' 点';
+    document.getElementById('stat-raw').textContent = '原始点数: ' + msg.totalPoints.toLocaleString();
+    document.getElementById('stat-render').textContent = '渲染点数: ' + n.toLocaleString();
+    var voxelText = msg.voxelSize > 0 ? msg.voxelSize.toFixed(3) + ' m' : '未降采样';
+    document.getElementById('stat-voxel').textContent = '体素: ' + voxelText;
+    document.getElementById('hud-bbox').textContent =
+      'X[' + bbox.minX.toFixed(1) + ',' + bbox.maxX.toFixed(1) + '] Y[' + bbox.minY.toFixed(1) + ',' +
+      bbox.maxY.toFixed(1) + '] Z[' + bbox.minZ.toFixed(1) + ',' + bbox.maxZ.toFixed(1) + ']';
+    document.getElementById('hud-points').textContent = msg.totalPoints.toLocaleString() + ' / ' + n.toLocaleString();
+    // 自动模式下把实际选用的体素大小回填到输入框，方便切到手动模式继续微调
+    var vr = document.getElementById('voxel-range'), vn = document.getElementById('voxel-num');
+    if (msg.voxelSize > 0) {
+      var vShown = Math.max(parseFloat(vr.min), Math.min(parseFloat(vr.max), msg.voxelSize));
+      vr.value = vShown;
+      vn.value = vShown.toFixed(3);
+    }
+    setStage('降采样完成（' + msg.encoding + '，体素 ' + voxelText +
+      (msg.autoIterations > 1 ? '，自动迭代 ' + msg.autoIterations + ' 次' : '') + '，' + msg.elapsedMs + ' ms）');
+    setProgress(0);
+
+    rebuildWaypoints();
+    if (!window.__viewFitted || msg.__forceFit) { fitView(); window.__viewFitted = true; }
+  }
+
+  function setupSliders(b) {
+    var steps = [b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ];
+    for (var i = 0; i < 3; i++) {
+      var k = NUM_KEYS[i];
+      var lo = Math.floor(steps[i * 2] * 10) / 10;
+      var hi = Math.ceil(steps[i * 2 + 1] * 10) / 10;
+      if (hi - lo < 0.5) { lo -= 0.5; hi += 0.5; }
+      var step = Math.max(0.01, Math.round((hi - lo) / 4000 * 1000) / 1000);
+      var range = document.getElementById(k + '-range');
+      range.min = lo; range.max = hi; range.step = step;
+      document.getElementById(k + '-num').step = step;
+      var mid = (lo + hi) / 2;
+      range.value = mid;
+      document.getElementById(k + '-num').value = mid.toFixed(3);
+      document.getElementById(k + '-min-l').textContent = lo.toFixed(1);
+      document.getElementById(k + '-max-l').textContent = hi.toFixed(1);
+    }
+    // 默认高度取地图 z 区间的中低部，便于观察
+    var zr = document.getElementById('z-range');
+    var zlo = parseFloat(zr.min), zhi = parseFloat(zr.max);
+    var zDefault = zlo + (zhi - zlo) * 0.3;
+    zr.value = zDefault;
+    document.getElementById('z-num').value = zDefault.toFixed(3);
+    configureZRangeSliders(b.minZ, b.maxZ);
+    updatePreview();
+  }
+
+  // ---------- 点云 Z 上下限过滤 ----------
+  function configureZRangeSliders(minZ, maxZ) {
+    var lo = Math.floor(minZ * 10) / 10 - 0.1;
+    var hi = Math.ceil(maxZ * 10) / 10 + 0.1;
+    var step = Math.max(0.02, Math.round((hi - lo) / 400 * 1000) / 1000);
+    var rLo = document.getElementById('zlo-range'), rHi = document.getElementById('zhi-range');
+    rLo.min = lo; rLo.max = hi; rLo.step = step;
+    rHi.min = lo; rHi.max = hi; rHi.step = step;
+    document.getElementById('zlo-num').min = lo; document.getElementById('zlo-num').max = hi;
+    document.getElementById('zhi-num').min = lo; document.getElementById('zhi-num').max = hi;
+    document.getElementById('zlo-min-l').textContent = lo.toFixed(1);
+    document.getElementById('zlo-max-l').textContent = hi.toFixed(1);
+    document.getElementById('zhi-min-l').textContent = lo.toFixed(1);
+    document.getElementById('zhi-max-l').textContent = hi.toFixed(1);
+    resetZRange();
+  }
+
+  function resetZRange() {
+    var rLo = document.getElementById('zlo-range'), rHi = document.getElementById('zhi-range');
+    rLo.value = parseFloat(rLo.min);
+    rHi.value = parseFloat(rHi.max);
+    document.getElementById('zlo-num').value = parseFloat(rLo.min).toFixed(2);
+    document.getElementById('zhi-num').value = parseFloat(rHi.max).toFixed(2);
+    applyZRange('');
+  }
+
+  function onZRangeSlider(which) {
+    var r = document.getElementById(which + '-range');
+    document.getElementById(which + '-num').value = parseFloat(r.value).toFixed(2);
+    applyZRange(which);
+  }
+
+  function onZRangeInput(which) {
+    var n = document.getElementById(which + '-num');
+    var r = document.getElementById(which + '-range');
+    var v = parseFloat(n.value);
+    if (!isFinite(v)) v = parseFloat(r.value);
+    v = Math.max(parseFloat(r.min), Math.min(parseFloat(r.max), v));
+    r.value = v;
+    n.value = v.toFixed(2);
+    applyZRange(which);
+  }
+
+  // 上限定 → 裁掉 three.y（= ROS z）> 上限的点；下限定 → 裁掉 < 下限的点
+  function applyZRange(changed) {
+    if (!clipPlaneHigh || !clipPlaneLow) return;
+    var rLo = document.getElementById('zlo-range'), rHi = document.getElementById('zhi-range');
+    var lo = parseFloat(rLo.value), hi = parseFloat(rHi.value);
+    var gap = Math.max(parseFloat(rLo.step) || 0.05, 0.05);
+    if (changed === 'zlo' && lo > hi - gap) {
+      lo = hi - gap; rLo.value = lo;
+      document.getElementById('zlo-num').value = lo.toFixed(2);
+    }
+    if (changed === 'zhi' && hi < lo + gap) {
+      hi = lo + gap; rHi.value = hi;
+      document.getElementById('zhi-num').value = hi.toFixed(2);
+    }
+    clipPlaneHigh.constant = hi;
+    clipPlaneLow.constant = -lo;
+    var tag = document.getElementById('zrange-tag');
+    if (cloud && lo <= cloud.minZ && hi >= cloud.maxZ) tag.textContent = '全';
+    else tag.textContent = lo.toFixed(1) + ' ~ ' + hi.toFixed(1) + ' m';
+  }
+
+  // ---------- 点云着色 ----------
+  function zAxisColor(t) {
+    if (t < 0.25) { var s = t / 0.25; return { r: 1, g: s, b: 0 }; }
+    if (t < 0.5) { var s2 = (t - 0.25) / 0.25; return { r: 1 - s2, g: 1, b: 0 }; }
+    if (t < 0.75) { var s3 = (t - 0.5) / 0.25; return { r: 0, g: 1, b: s3 }; }
+    var s4 = (t - 0.75) / 0.25;
+    return { r: 0, g: 1 - s4, b: 1 };
+  }
+  function intensityColor(t) {
+    if (t < 0.5) { var s = t / 0.5; return { r: 0, g: s, b: 1 - s }; }
+    var s2 = (t - 0.5) / 0.5;
+    return { r: s2, g: 1, b: 0 };
+  }
+
+  function applyColorMode() {
+    if (!cloud || !colorAttr) return;
+    var mode = document.getElementById('color-mode').value;
+    var n = cloud.count, P = cloud.positions, it = cloud.intensity;
+    var arr = colorAttr.array;
+
+    if (mode === 'flat') {
+      for (var i = 0; i < n; i++) {
+        arr[i * 3] = 0.72; arr[i * 3 + 1] = 0.78; arr[i * 3 + 2] = 0.9;
+      }
+    } else if (mode === 'intensity' && it) {
+      var minI = Infinity, maxI = -Infinity;
+      for (var k = 0; k < n; k++) {
+        var v = it[k];
+        if (v < minI) minI = v;
+        if (v > maxI) maxI = v;
+      }
+      var range = maxI - minI;
+      for (var j = 0; j < n; j++) {
+        var t = range > 0 ? (it[j] - minI) / range : 0.5;
+        var c = intensityColor(Math.max(0, Math.min(1, t)));
+        arr[j * 3] = c.r; arr[j * 3 + 1] = c.g; arr[j * 3 + 2] = c.b;
+      }
+    } else {
+      var minZ = cloud.minZ, maxZ = cloud.maxZ;
+      var zr = maxZ - minZ;
+      for (var m = 0; m < n; m++) {
+        var z = P[m * 3 + 2];
+        var tz = zr > 0 ? (z - minZ) / zr : 0.5;
+        var cc = zAxisColor(Math.max(0, Math.min(1, tz)));
+        arr[m * 3] = cc.r; arr[m * 3 + 1] = cc.g; arr[m * 3 + 2] = cc.b;
+      }
+    }
+    colorAttr.needsUpdate = true;
+  }
+
+  // ---------- 视图操作 ----------
+  function fitView() {
+    if (!bbox) return;
+    var center = new THREE.Vector3(
+      (bbox.minY + bbox.maxY) / 2,
+      (bbox.minZ + bbox.maxZ) / 2,
+      (bbox.minX + bbox.maxX) / 2
+    );
+    var dist = Math.max(6, mapDiag * 1.05);
+    camera.near = Math.max(0.05, mapDiag * 0.0005);
+    camera.far = Math.max(5000, mapDiag * 20);
+    camera.updateProjectionMatrix();
+    camera.position.copy(center.clone().add(new THREE.Vector3(0.8, 0.75, 1).normalize().multiplyScalar(dist)));
+    controls.target.copy(center);
+    controls.minDistance = mapDiag * 0.004;
+    controls.maxDistance = mapDiag * 12;
+    controls.update();
+  }
+
+  function topView() {
+    if (!bbox) return;
+    var c = controls.target.clone();
+    var dist = Math.max(6, mapDiag * 1.05);
+    camera.position.set(c.x, c.y + dist, c.z + 0.01);
+    controls.update();
+  }
+
+  function frontView() {
+    if (!bbox) return;
+    var c = controls.target.clone();
+    var dist = Math.max(6, mapDiag * 1.05);
+    // 前视：沿 ROS +X 反方向观察 → three -Z
+    camera.position.set(c.x, c.y + dist * 0.15, c.z + dist);
+    controls.update();
+  }
+
+  function toggleSidebar() {
+    document.body.classList.toggle('collapsed');
+  }
+
+  // ---------- 状态显示 ----------
+  function setStage(text, isError) {
+    var el = document.getElementById('stat-stage');
+    el.textContent = text;
+    el.className = isError ? 'err' : '';
+  }
+  function setProgress(pct) {
+    document.getElementById('progress-fill').style.width = Math.max(0, Math.min(100, pct)) + '%';
+  }
+
+  // ---------- 加载 ----------
+  function setOverlaySub(html, isError) {
+    var sub = document.querySelector('#loading-overlay .lo-sub');
+    sub.textContent = html;
+    sub.style.color = isError ? '#ff6b6b' : '';
+  }
+
+  function loadFromFile(file) {
+    if (!file) return;
+    document.getElementById('loading-overlay').style.display = 'flex';
+    document.querySelector('#loading-overlay .lo-title').textContent = '正在读取 ' + file.name;
+    setOverlaySub('文件大小 ' + (file.size / 1048576).toFixed(1) + ' MB\n解析与降采样在后台线程进行，请稍候…', false);
+    setStage('读取文件中…');
+    setProgress(0);
+    var sizeMb = file.size / 1048576;
+    file.arrayBuffer().then(function (buf) {
+      startWorkerLoad(buf, file.name + '（' + sizeMb.toFixed(1) + ' MB）');
+    }, function (e) {
+      setStage('文件读取失败: ' + e.message, true);
+    });
+  }
+
+  function loadFromUrl() {
+    var url = document.getElementById('pcd-url').value.trim();
+    if (!url) { setStage('请输入 PCD 文件路径', true); return; }
+    document.getElementById('loading-overlay').style.display = 'flex';
+    document.querySelector('#loading-overlay .lo-title').textContent = '正在下载 ' + url;
+    setOverlaySub('下载完成后将在后台线程解析与降采样…', false);
+    setStage('下载中…');
+    setProgress(0);
+    fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      startWorkerLoad(buf, url + '（' + (buf.byteLength / 1048576).toFixed(1) + ' MB）');
+    }).catch(function (e) {
+      setStage('下载失败: ' + e.message + '（若为本地文件，请启动 run_web.sh 后通过相对路径访问）', true);
+      setProgress(0);
+    });
+  }
+
+  // 从运行 Web 服务的机器上直接读取 PCD（serve_web.py 的 /__local_pcd 接口）
+  function loadLocalFile() {
+    var input = document.getElementById('pcd-local');
+    var path = input.value.trim() || '/home/ywj/slam_data/output/move_a/super_livo_visual_a_colored.pcd';
+    document.getElementById('loading-overlay').style.display = 'flex';
+    document.querySelector('#loading-overlay .lo-title').textContent = '正在读取服务端文件 ' + path;
+    setOverlaySub('下载完成后将在后台线程解析与降采样…', false);
+    setStage('读取服务端文件中…');
+    setProgress(0);
+    fetch('/__local_pcd?path=' + encodeURIComponent(path)).then(function (r) {
+      return r.arrayBuffer().then(function (buf) {
+        if (!r.ok) {
+          var msg = '';
+          try {
+            var text = new TextDecoder().decode(buf);
+            msg = JSON.parse(text).error || text;
+          } catch (ignored) {
+            msg = 'HTTP ' + r.status;
+          }
+          throw new Error(msg || ('HTTP ' + r.status));
+        }
+        return buf;
+      });
+    }).then(function (buf) {
+      startWorkerLoad(buf, path + '（' + (buf.byteLength / 1048576).toFixed(1) + ' MB）');
+    }).catch(function (e) {
+      setStage('本地文件读取失败: ' + e.message, true);
+      setProgress(0);
+      setOverlaySub('读取服务端文件失败：' + e.message +
+        '\n请确认该路径在服务器上存在，且已通过 run_web.sh 启动 Web 服务。', true);
+    });
+  }
+
+  // ---------- 3D 点击拾取航点 ----------
+  function onCanvasPointerDown(e) {
+    downX = e.clientX; downY = e.clientY; downTime = performance.now();
+  }
+
+  function onCanvasPointerUp(e) {
+    if (e.button !== 0) return;
+    var dx = e.clientX - downX, dy = e.clientY - downY;
+    if (Math.sqrt(dx * dx + dy * dy) > 5) return;       // 拖动旋转视角 → 不当作点击
+    if (performance.now() - downTime > 700) return;      // 长按 → 不当作点击
+    var rect = renderer.domElement.getBoundingClientRect();
+    pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointerNDC, camera);
+    var hits = raycaster.intersectObjects(waypointGroup.children, true);
+    if (hits.length) {
+      var obj = hits[0].object;
+      while (obj && obj.parent !== waypointGroup) obj = obj.parent;
+      if (obj && obj.parent === waypointGroup && obj.userData.wpIndex >= 0) {
+        selectWaypoint(obj.userData.wpIndex);
+        return;
+      }
+    }
+    if (selectedIndex >= 0) exitEdit();                 // 点击空白处退出编辑
+  }
+
+  function startWorkerLoad(buf, label) {
+    lastFilterOpts = getFilterOpts();
+    window.__viewFitted = false;
+    setStage('解析中… ' + label);
+    worker.postMessage({ cmd: 'load', buffer: buf, opts: lastFilterOpts }, [buf]);
+  }
+
+  // ---------- 事件绑定 ----------
+  function bindEvents() {
+    document.getElementById('pcd-file').addEventListener('change', function (e) {
+      loadFromFile(e.target.files[0]);
+      e.target.value = '';
+    });
+    document.getElementById('wp-file').addEventListener('change', function (e) {
+      importWaypoints(e.target.files[0]);
+      e.target.value = '';
+    });
+    document.getElementById('point-size').addEventListener('input', function () {
+      if (pointCloud) pointCloud.material.size = parseFloat(this.value) || 0.15;
+    });
+    document.getElementById('show-preview').addEventListener('change', updatePreview);
+
+    // 视图区点击 → 选中 / 退出编辑
+    renderer.domElement.addEventListener('pointerdown', onCanvasPointerDown);
+    renderer.domElement.addEventListener('pointerup', onCanvasPointerUp);
+
+    // 体素 / 目标点数 双向同步
+    var vr = document.getElementById('voxel-range'), vn = document.getElementById('voxel-num');
+    vr.addEventListener('input', function () { vn.value = vr.value; });
+    vn.addEventListener('change', function () { vr.value = vn.value; });
+    var mr = document.getElementById('maxpts-range'), mn = document.getElementById('maxpts-num');
+    mr.addEventListener('input', function () { mn.value = mr.value; });
+    mn.addEventListener('change', function () { mr.value = mn.value; });
+
+    // 拖拽加载
+    ['dragenter', 'dragover'].forEach(function (ev) {
+      window.addEventListener(ev, function (e) {
+        e.preventDefault();
+        document.body.classList.add('dragging');
+      });
+    });
+    ['dragleave', 'drop'].forEach(function (ev) {
+      window.addEventListener(ev, function (e) {
+        e.preventDefault();
+        if (ev === 'drop' || e.relatedTarget === null) document.body.classList.remove('dragging');
+      });
+    });
+    window.addEventListener('drop', function (e) {
+      var files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length) loadFromFile(files[0]);
+    });
+
+    window.addEventListener('keydown', function (e) {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+      if (e.key === 'Escape') { exitEdit(); return; }
+      if (e.key === 'a' || e.key === 'A') addWaypoint();
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedIndex >= 0) removeWaypoint(selectedIndex);
+        else if (waypoints.length) removeWaypoint(waypoints.length - 1);
+      }
+    });
+  }
+
+  // ---------- 渲染循环 ----------
+  function animate() {
+    requestAnimationFrame(animate);
+    controls.update();
+    controls.autoRotate = document.getElementById('auto-rotate').checked;
+    controls.autoRotateSpeed = 1.6;
+
+    gridHelper.visible = document.getElementById('show-grid').checked;
+    if (axesHelper) axesHelper.visible = document.getElementById('show-axes').checked;
+
+    renderer.render(scene, camera);
+
+    fpsFrames++;
+    var now = performance.now();
+    if (now - fpsLast >= 1000) {
+      fpsValue = Math.round(fpsFrames * 1000 / (now - fpsLast));
+      var el = document.getElementById('stat-fps');
+      el.textContent = 'FPS: ' + fpsValue;
+      el.className = fpsValue >= 30 ? 'ok' : 'err';
+      fpsFrames = 0;
+      fpsLast = now;
+    }
+  }
+
+  init();
+  </script>
+</body>
+</html>
