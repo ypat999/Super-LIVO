@@ -38,6 +38,8 @@ def generate_launch_description():
         executable='livox_ros_driver2_node',
         name='livox_lidar_publisher',
         output='screen',
+        # 强制点云/IMU 用宿主时钟打戳：雷达与相机统一到宿主基准，bag 自对齐
+        additional_env={'LIVOX_HOST_TS': '1'},
         parameters=livox_ros2_params
         )
 

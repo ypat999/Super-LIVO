@@ -1,0 +1,36 @@
+雷达时间戳强制宿主时钟补丁
+===========================
+
+背景：同步板同时触发雷达与相机（事件级同步），但 MID360 上报 GPS 同步模式
+而 GPS 无 fix 时，设备时间戳停在陈旧纪元（≈2020-05），与宿主/相机基准相差
+约 2.06e8 秒，导致录制的 bag 内雷达与相机戳不可直接比较。
+
+本补丁给 livox_ros_driver2 的 PubHandler::GetEthPacketTimestamp 增加
+LIVOX_HOST_TS=1 开关：强制点云/IMU 用宿主时钟打戳（驱动原本对非 GPS/PTP
+类型就走宿主时钟，本补丁只是让 GPS 模式也能强制走该分支）。默认行为不变。
+
+用法：
+  cd livox_driver2/src/livox_ros_driver2   # 驱动源码根目录
+  patch -p1 < host_timestamp.patch
+  colcon build 后由 msg_MID360_launch.py 的 additional_env 自动启用。
+
+--- a/src/comm/pub_handler.cpp
++++ b/src/comm/pub_handler.cpp
+@@ -266,6 +266,17 @@
+   LdsStamp time;
+   memcpy(time.stamp_bytes, time_stamp, size);
+
++  // 强制宿主时间戳（LIVOX_HOST_TS=1）：点云/IMU 戳统一到宿主时钟。
++  // 同步板已保证雷达与相机事件级同时触发，两端各自映射到宿主时钟后即完成
++  // 绝对对齐；雷达 GPS 无 fix 时设备戳为陈旧纪元，必须绕开。
++  static const bool kForceHostTs = [] {
++    const char* v = std::getenv("LIVOX_HOST_TS");
++    return v != nullptr && v[0] == '1';
++  }();
++  if (kForceHostTs) {
++    return std::chrono::high_resolution_clock::now().time_since_epoch().count();
++  }
++
+   if (timestamp_type == kTimestampTypeGptpOrPtp ||
+       timestamp_type == kTimestampTypeGps) {
+     return time.stamp;
