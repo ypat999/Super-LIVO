@@ -1,0 +1,167 @@
+# 硬件同步触发板排查记录 · 2026-12-02
+
+## 背景
+
+怀疑硬件同步触发板有问题，在 RK3566 开发板（ztl@10.0.4.136）上对相机（Hik MV-CB013-A0UC-S，Line2 外部上升沿触发，10Hz）与 Mid-360 雷达进行多轮测试。
+
+## 测试方法
+
+| 阶段 | 条件 | 测量方式 |
+|---|---|---|
+| ① 基线 | 旧口 6-1、旧供电 | 相机 dev_ts + host_ts 双路记录 |
+| ② 换口 | 8-1 口 | 同上 |
+| ③ 换线+改善供电 | 旧口 6-1 + 新线 | 同上 |
+| ④ 换旧线+改善供电 | 旧口 6-1 + 旧线 | 同上 |
+| ⑤ 触发板换电源 | 旧线+旧口 | 相机独立采集 + 雷达 UDP 原始包并行 300s |
+
+相机侧脚本 `~/usb_drop_monitor.py` 记录每帧 `(dev_ts, host_ts)`；雷达侧脚本 `~/lidar_udp_log.py` 直接绑 UDP 56301 端口收 Mid-360 原始点云包，绕过 ROS 驱动。
+
+## 关键发现
+
+### 1. dev_ts 时标换算错误（代码 bug）
+
+`hik_camera_common.py` 的 `grab_frame` 把相机 dev_ts 直接当作 ns，但该计数器实际是 **100MHz**（例如相邻帧 dev 差 9,999,096 ticks ÷ 1e8 = 99.99ms，与 10Hz 触发一致）。不换算会得到"10ms 周期"的假象。
+
+### 2. USB 链路问题（非触发板）
+
+- 旧线+旧供电：丢帧 87–90%，内核频繁 `error -71` / `reset SuperSpeed`
+- 换口 8-1：丢帧 90%，`Cannot enable. Maybe the USB cable is bad?`
+- 换旧线+改善供电后：**丢帧率降至 5.72%，内核 0 disconnect**，free-run 实测 66fps 稳定
+- 新线有数据对问题（连续 7 分钟 config error 无法枚举），弃用
+
+### 3. 触发板换电源后的最终测试（300s 联合）
+
+| 指标 | 结果 |
+|---|---|
+| 相机 | 2775/3000 帧，丢 7.5% |
+| 相机缺口 | 36 次 = **32×700ms + 3×1200ms + 1×200ms** |
+| 相机触发网格 | 99.990929ms，**std 19ns** |
+| 雷达 UDP | 62.5 万包，最大缺口 51ms，**零丢** |
+| 内核 USB | 窗口内 **0 错误** |
+| 相机/雷达缺口重叠 | **0ms** |
+
+## 第⑥轮：3566 侧根因排查（usbmon + LineStatusAll，2026-12-02 晚间）
+
+之前的结论④（"触发板相机输出通道丢脉冲"）是**推断**，本轮用直接观测推翻了它。
+
+### 测试设计
+
+| 试验 | 做法 | 目的 |
+|---|---|---|
+| A 触发波形 | 相机 `TriggerMode=Off`，以 3.5kHz 轮询 `LineStatusAll` 185s | 直接看触发板送到相机 Line2 的电平 |
+| B 缺口对照 | 10Hz 触发取流 180s，同时抓 `/sys/kernel/debug/usb/usbmon/6t` | 缺口期间 USB 总线上到底有没有帧数据 |
+| C 自由运行 | 关闭触发、关闭内部限速，连续取流 60–120s + usbmon | 满速连续出流是否正常 |
+| D 软件触发 | `TriggerSource=Software`，~4Hz 定时触发 | 完全不接 Line2 信号，是否仍复现 |
+| E 长曝光 | 10Hz 触发 + 95ms 曝光（相机几乎无空闲） | 排除占空比因素 |
+| F 主机侧 | performance governor + 4 核满载；USB 运行时电源管理 control=on | 排除 CPU 深睡眠/USB 挂起 |
+
+### 结果
+
+1. **触发板输出完全正常**：185s 内 3700 个边沿，严格 **50.000ms 方波**（10Hz、50% 占空比），**零缺失**，间隔波动仅 ±3ms（轮询分辨率所限）。触发板、线缆、共地到此全部排除。
+2. **缺口期间 USB 无完整帧**：32 个缺口窗口内，EP03 只有 1–2 帧的数据，其余时间总线静默。
+3. **每次缺口都伴随端点 halt/clear 序列**：usbmon 显示缺口内固定出现
+   - `Co:014:00 SET_FEATURE(ENDPOINT_HALT, ep=0x83)`，该控制传输**阻塞 493ms 或 998ms** 才返回
+   - 紧接着 `CLEAR_FEATURE(ENDPOINT_HALT, ep=0x83)`（0.4ms 完成），随后恢复出流
+   即 700ms / 1200ms 缺口 ≈ 这条挂起的控制传输耗时 + 1 个触发周期。
+4. **中止点随机**：bulk-IN URB 在 **533504、349184、970752 等随机字节处**返回 `EPIPE(-32)`，其后排队的 10 个 URB 全部 `EPROTO(-71)`。URB 早在帧开始前 86ms 就已全部提交，主机不缺位 → 是**设备端主动中止**。
+5. **与触发源无关**：软件触发（不接 Line2）、限速自由运行同样复现 EPIPE/EPROTO。
+6. **满速连续出流基本正常**：关闭 `AcquisitionFrameRateEnable` 后 free-run 54.6fps、60s 仅 1 次错误；而同为 free-run 但内部限速开启时，60s 有 65 次错误。
+7. **主机侧无异常**：内核无 xHCI 报错/重连；USB 运行时电源管理本来就已关闭（control=on、runtime_status=active、LPM 被内核禁用）；performance + 4 核满载下缺口照旧（29 次/180s）。
+
+### 结论（修订）
+
+1. **触发板无问题**——输出是被直接测到的完美 10Hz 方波，缺口与它无关。（原结论③作废）
+2. **3566 主机侧无明显问题**——电源管理、LPM、CPU 调度/深睡眠、xhci 内核态均已排除；缺口时长的构成也由相机的控制通道阻塞 + SDK 的 halt/clear 恢复动作解释。
+3. **异常出在 3566 与相机之间的 USB3 链路（第⑦轮交叉验证后确认在 3566 主机侧，见下节）**：按触发节奏（低频）出帧时，3566 上的 bulk-IN 在 payload 随机位置失败（`EPIPE/-32` 后接 `EPROTO/-71`），随后 SDK 的 halt+clear 控制传输阻塞约 0.5–1s → 每次丢 4–7 个触发周期。
+4. 满速连续出流时几乎不复现，说明 USB3 链路本身、带宽、线材、供电在当前状态下是够用的。
+
+## 第⑦轮：本机（x86_64 PC）交叉验证（2026-12-02 18:20）
+
+把同一台相机连同 Line2 触发线（仍接同一块触发板）挪到本机 Ubuntu x86_64 PC（经 USB3 Hub，5000M，MVS 5.1.1），跑同样的用例：
+
+| 试验 | 本机结果 | 3566 结果 |
+|---|---|---|
+| LineStatusAll 20s | 400 边沿，50.001ms 方波 | 同（3700 边沿/185s） |
+| 10Hz 外部触发 120s | **1200 帧，10.0fps，缺口 0，丢帧 0%** | 1540 帧/180s，缺口 29 次，丢 12.9% |
+| usbmon EP03 统计 | 4800 次完成 = 1200 帧×4，错误仅 32×`ENOENT`（停流时 URB 出队，正常），**零 EPIPE/EPROTO** | 每次缺口都在随机字节处 `EPIPE(-32)` + 一串 `EPROTO(-71)` |
+
+同一台相机、同一块触发板、同样的 10Hz 触发：本机 2 分钟零丢帧、零 USB 错误；3566 每 ~6 秒丢 0.7–1.2s。
+
+### 结论更新
+
+**故障在 RK3566 主机侧的 USB3 主机控制器/驱动，而不是相机固件、不是触发板、不是线材。** 之前在 3566 上看到的"相机端点在随机位置中止"，本质是 3566 侧 xHCI/DWC3 链路异常导致 URB 失败，SDK 随后 SET_FEATURE(CLEAR_HALT) 恢复（该控制传输在 3566 上要阻塞 0.5–1s，正是缺口时长）。
+
+### 3566 侧下一步建议
+
+1. 提高内核日志级别（`echo 8 > /proc/sys/kernel/printk`）后复跑，抓缺口时刻 dwc3/xhci 是否有 link training / port reset / U1U2 相关打印。
+2. 换 USB3 口（bus 8）与 USB2 口各复测 120s：口无关 → 驱动/内核；仅在 SS 口复现 → SS PHY/链路。
+3. 检查 Rockchip DWC3 已知问题与内核版本（5.10.226 定制内核），必要时升级/回退内核或加 xhci quirk。
+4. **不要**用 USB2 口规避：10Hz × 1.25MB 对 480Mbps 的带宽余量不足，实测无法稳定 10Hz。
+
+## 第⑧轮：满级内核日志 + 双 USB3 控制器 + 传输块大小（2026-12-02 晚）
+
+### 试验
+
+| 试验 | 条件 | 时长 |
+|---|---|---|
+| G 满级日志 | `dmesg -n 8`、清空 ring buffer，Bus 06 口取流 + usbmon/6t | 180s |
+| H 换控制器 | 相机移到 **Bus 08（fcc00000.dwc3，usbdrd/OTG）**，同样 10Hz + usbmon/8t | 180s |
+| I 传输块 128KB | `MV_USB_SetTransferSize(131072)`，Bus 08 | 120s |
+| J 传输块 2MB | `MV_USB_SetTransferSize(2097152)`，Bus 08 | 120s |
+
+### 结果
+
+| 试验 | 帧数 | 丢帧率 | 缺口 | EP03 错误 |
+|---|---|---|---|---|
+| G Bus 06，默认 1MB | 1637/1800 | 9.1% | 29 | -32×33、-71×337、-2×12 |
+| H Bus 08，默认 1MB | 1675/1800 | 6.9% | 21 | -32×41、-71×190、-2×12 |
+| I Bus 08，128KB | 1094/1200 | 8.8% | 15 | 同上模式 |
+| J Bus 08，2MB | 1106/1200 | 7.8% | 15 | 同上模式 |
+
+补充观测：
+
+1. **内核日志全程只有 3 行，且都是打开相机瞬间**的 `reset SuperSpeed`（x86 上同样存在），取流期间 **0 条 dwc3/xhci 报错、0 次断连**。说明故障不经过内核错误路径，是 bulk-IN 被设备/链路中止后由 SDK 自行恢复。
+2. **两个口是不同 DWC3 控制器实例**：Bus 06 = `usbhost/fd000000.dwc3`，Bus 08 = `usbdrd/fcc00000.dwc3`。两者现象、丢帧率、错误码分布**完全一致** → 不是某个端口/PHY 个体，而是 RK3566 的 USB3 公共栈（内核 5.10.226 + Rockchip DWC3/xHCI 粘合层）。
+3. **缺口与 halt/clear 一一对应**：Bus 06 是 29 缺口 / 29 次 `SET_FEATURE(ENDPOINT_HALT, 0x83)`；Bus 08 是 21 缺口 / 21 次，与缺口起点对齐偏差 <10ms。x86 侧抓包里只有 `CLEAR_FEATURE`、**没有 SET_FEATURE(HALT)**，进一步确认 SET_FEATURE(HALT) 是 3566 出错后的恢复动作。
+4. **传输块大小无关**：128KB 与 2MB 丢帧率与默认 1MB 持平（8%–9%），排除“单个 1MB URB 过大”这一假设。
+5. **`usbfs: did not claim interface 2` 告警是 SDK 通病**：本机 x86 上完全相同，与故障无关。
+
+### 结论（第⑧轮）
+
+同一台相机、同一触发板、同 10Hz 触发：
+- RK3566 的两个 USB3 控制器（usbhost 与 OTG）都以相同概率在 bulk-IN 随机位置失败；
+- 内核完全不报错，SDK 用 SET_FEATURE(HALT)+CLEAR_FEATURE 恢复，每次阻塞约 0.5–1s，造成 0.7–1.2s 断流；
+- 调整传输块大小无效。
+
+**根因收敛到 RK3566 的 USB3 主机栈（Rockchip 5.10.226 内核的 DWC3/xHCI 实现）与海康相机 bulk 传输的交互，而非相机、触发板、线材、端口或 USB 供电。**
+
+### 补充：经 USB3 Hub 复测（同一 Bus 08 口）
+
+在 Bus 08 与相机之间插入 VIA Labs USB3.0 Hub（相机枚举为 8-1.3，5000M）后：
+
+| 条件 | 帧数 | 丢帧率 | 缺口 |
+|---|---|---|---|
+| 直连 Bus 08 | 1675/1800 | 6.9% | 21 |
+| 经 USB3 Hub | 1526/1800 | **15.2%** | 42 |
+
+- 同样是 `SET_FEATURE(ENDPOINT_HALT, 0x83)` 44 次 / `CLEAR_FEATURE` 45 次，失败模式完全相同；
+- 加 Hub **没有改善，反而更差**（多了 `usb 8-1.3` 一跳，丢帧率翻倍）。
+
+→ 排除“Hub 重新定时链路”的规避思路，也再次说明问题跟随 3566 主机栈而非链路形态。
+
+## 建议下一步（原）
+
+1. **交叉验证（最关键）**：把同一台相机 + 同一触发板接到**另一台主机/开发板**上跑 3 分钟 10Hz 触发；再换一台同型号相机接 3566。两次交叉即可判定是"相机个体固件问题"还是"3566 xHCI 与相机交互问题"。
+2. **相机固件**：向海康确认 MV-CB013-A0UC-S 在低频触发下 bulk 被设备中止是否为已知问题，尝试升级/回退固件。
+3. **临时规避**：`AcquisitionFrameRateEnable=False`（关闭相机内部限速）能显著改善，但对 10Hz 触发仍会复现，只能算缓解。
+4. **代码修复**：`hik_camera_common.py` 里 dev_ts 应按 100MHz 解析（或直接统一用 host_ts），现在的时间戳结论都是按"数值×10 当 ns"换算的。
+
+## 数据文件
+
+- 板端 `~/cam_log.csv`：相机 300s 逐帧 `(dev_ts, host_ts)`
+- 板端 `~/lidar_pkts.csv`：雷达 300s 逐包 `(host_ns, pkt_len)`
+- 板端 `~/cam_log4.csv`、`~/line_edges.csv`、`~/cam_log_free.csv`、`~/cam_log_trig_norate.csv`：第⑥轮各试验原始数据
+- 板端 `/tmp/usb6t.txt`、`/tmp/usb_duty.txt`、`/tmp/usb_free.txt`、`/tmp/usb_trig_norate.txt`：usbmon 文本抓到（`/sys/kernel/debug/usb/usbmon/6t`）
+- 第⑧轮：`/tmp/usb_verbose.txt`（Bus 06）、`/tmp/usb8t_verbose.txt`（Bus 08）、`/tmp/dmesg_verbose.txt`、`/tmp/dmesg_verbose8.txt`；`~/cam_log_ts128k.csv`、`~/cam_log_ts2m.csv`；脚本 `~/cam_mon5.py`（可调传输块）、`/tmp/gap_halt2.py`、`/tmp/gap_halt8.py`
+- 板端脚本：`~/usb_drop_monitor.py`、`~/lidar_udp_log.py`、`~/correlate.py`、`~/cam_mon4.py`、`~/probe_line2.py`、`~/line_analyze.py`、`~/usb_errstat.py`、`~/analyze_aligned.py`、`~/gap_ctrl.py`、`~/cam_ctrl.py`、`~/cam_duty.py`
+- 注：板端没有 tcpdump/tshark，usbmon 一律用 debugfs 文本接口采集（`6t` 只打印每包前 32B，够用于判断有无流量）
