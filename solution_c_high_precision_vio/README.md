@@ -1,0 +1,181 @@
+# 方案 C · 独立高精度单目直接法 VIO（super_livo_visual_c）
+
+DM-VIO/DSO 风格的独立 VIO：只消费相机 + IMU，不依赖 LiDAR 深度与 LIO 位姿。
+固定滑窗非线性 BA 后端（Ceres），输出带尺度的完整轨迹。
+
+设计方案见 [gpt_solution_c.md](gpt_solution_c.md)。v1 范围为**独立 VIO**，
+与 Super-LIO 的融合层不在本包内；本包不链接 super_lio，许可为 MIT。
+
+## 构建
+
+```bash
+cd ~/git/Super-LIVO
+source /opt/ros/humble/setup.bash
+colcon build --packages-select super_livo_visual_c --cmake-args -DCMAKE_BUILD_TYPE=Release
+```
+
+**必须使用 `-DCMAKE_BUILD_TYPE=Release`**：后端含大量 Eigen/Ceres 稠密运算，
+Debug 模式（无优化 + 边界检查）实测慢一个数量级以上，无法满足在线运行。
+
+单元测试（8 个套件 / 30 个用例，全部通过）：
+
+```bash
+colcon test --packages-select super_livo_visual_c
+colcon test-result --verbose
+```
+
+## 运行
+
+```bash
+source install/setup.bash
+ros2 launch super_livo_visual_c run_c.launch.py
+# 回放数据（示例：Retail_Street）
+ros2 bag play <bag_path>
+```
+
+## 话题接口
+
+| 方向 | 话题 | 类型 |
+|------|------|------|
+| 订阅 | `image_topic`（默认 `/left_camera/image`） | `sensor_msgs/Image` |
+| 订阅 | `imu_topic`（默认 `/livox/imu`） | `sensor_msgs/Imu` |
+| 发布 | `super_livo_visual_c/odom` | `nav_msgs/Odometry`（frame: world→imu） |
+| 发布 | `super_livo_visual_c/path` | `nav_msgs/Path`（frame: world） |
+| TF   | `world` → `imu` | `geometry_msgs/TransformStamped`（`odom.enable_tf`） |
+
+图像时间戳口径与 A/B 方案一致：`stamp = header.stamp + img_time_offset`。
+
+## 输出
+
+- TUM 轨迹：`odom.tum_save_dir`（默认 `/home/ywj/slam_data/output/visual_c`），
+  格式 `timestamp tx ty tz qx qy qz qw`（IMU 体位姿 T_w_i，秒）。
+- 评测口径（evo）：
+
+```bash
+evo_traj tum est.txt --ref groundtruth.txt --align --t_max_diff 0.05 -v
+evo_ape tum groundtruth.txt est.txt --align --correct_scale -v   # APE RMSE
+evo_rpe tum groundtruth.txt est.txt --align -v                   # RPE
+```
+
+## 模块结构
+
+```
+frontend/   point_selector（梯度网格选点）、direct_tracker（GN 光度对齐）、
+            pyramid（CV_32F 金字塔；sample() 返回双线性面元精确导数）
+map/        stereo_depth（1D 极线光度搜索初始化逆深度）
+keyframe/   keyframe_selector（光流/旋转/可见度判据 + 曝光强制帧）
+init/       visual_bootstrap（静止检测 → essential 矩阵 → 三角化）、
+            vio_aligner（视觉尺度 + 重力 + IMU bias 联合对齐）
+imu/        preintegration（Forster 口径 9 维协方差传播）、imu_buffer
+backend/    sliding_window（Ceres 光度 BA，光度仿射 a/b 联合估计）、
+            imu_factor（15 维预积分残差，解析雅可比）、
+            photometric_factor（8 点 pattern，解析雅可比）、
+            marginalization（Schur LLᵀ 先验，SE3 切空间流形）、
+            se3_param（ceres 2.0 LocalParameterization 适配层）
+trajectory/ tum_writer
+```
+
+## 参数表（config/visual_c_params.yaml，`super_livo_visual.*` 前缀）
+
+### 标定与输入
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `image_topic` / `imu_topic` | `/left_camera/image` / `/livox/imu` | 输入话题 |
+| `img_time_offset` | 0.1 s | 图像时间戳补偿 |
+| `scale` | 0.5 | 图像缩放；内参按 scale 同步缩放 |
+| `cam_fx/fy/cx/cy` `cam_d` | Retail 相机 | scale 后口径；`calib.camera_intrinsic_yaml` 有值时被 overlay 覆盖 |
+| `calib.T_imu_cam` | 单位阵 | 相机在 IMU 系位姿（行优先 4×4）。**实机必须重新标定** |
+| `imu.gyro_noise` 等 4 项 | 对齐 retail_lio.yaml | 连续噪声密度（σ/√dt 口径进协方差） |
+| `imu.gravity_norm` | 9.7946 | 初始化对齐时的重力模长约束 |
+
+### 前端 / 关键帧 / 深度
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `frontend.pyramid_levels` | 4 | 粗到细 |
+| `frontend.block_size` / `max_active_points` | 16 / 1200 | 选点网格与上限 |
+| `frontend.min_gradient` | 20 | 选点梯度阈值 |
+| `frontend.max_gn_iterations` | 15 | 前端 GN 迭代 |
+| `frontend.outlier_photo_thresh` / `sigma_photo` | 20 / 8 | 外点剔除与光度噪声 |
+| `kf.min_flow_px` / `min_rot_deg` / `min_visibility` | 25 / 6 / 0.6 | 关键帧判据 |
+| `kf.exposure_force_frames` | 3 | 强制插入 KF 以更新仿射曝光参数 |
+| `stereo.min_depth` / `max_depth` / `accept_err` | 0.4 / 30 / 14 | 极线搜索逆深度范围 |
+
+### 后端 / 初始化
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `backend.window_size` | 8 | 滑窗 KF 数 |
+| `backend.min_obs_per_landmark` | 3 | 低于此观测数的点不进 BA |
+| `backend.huber_delta` | 10 | 光度残差 Huber 核 |
+| `backend.max_iterations` / `num_threads` | 8 / 4 | Ceres 求解配置 |
+| `init.still_gyro_thresh` | 0.05 rad/s | 静止检测阈值 |
+| `init.bootstrap_min_kfs` | 30 | essential 内点下限 |
+| `init.delay_marg_kfs` | 8 | 对齐成功前延迟边缘化的 KF 数（尺度收敛前不撕裂先验） |
+
+## Retail_Street 端到端实测（2026-11-30，v1 首次真数据回放）
+
+回放口径：`Retail_Street` bag（1355 帧 640×512 rgb8 @10Hz + 27447 条 IMU @200Hz，
+header stamp 为 livox epoch，与参考轨迹一致）；图像已预缩放，`scale=0.5` 与
+bag 自带 `camera_pinhole.yaml`（fx=1293.57@1280 → 646.78@640）自洽，
+**必须禁用 `calib.camera_intrinsic_yaml` overlay**（那是另一台相机的标定）。
+参考轨迹：`/home/ywj/slam_data/pcd/retail_street_superlio_poses.txt`（同 bag Super-LIO 输出，1317 帧）。
+
+结果（TUM 1200 帧 vs ref，t_max_diff=0.05，Umeyama）：
+
+| 指标 | align+scale | align only |
+|------|------------|------------|
+| APE RMSE | 8.27 m | 10.99 m |
+| APE median | 7.21 m | 8.01 m |
+| RPE trans RMSE | 0.197 m | — |
+| 路径长度 ref/est | 67.0 / 42.6 m | — |
+| 尺度 | 0.371 | — |
+
+链路验证结论：bootstrap → VO 跟踪 → 关键帧 → 滑窗 BA → 边缘化 → TUM 落盘
+全链路在真数据上跑通（无崩溃、TUM 1200 帧落盘），初始化（essential + 三角化）
+与后端求解均正常触发。但精度尚不可用，主要瓶颈：
+
+1. **帧间跟踪失败率 ~85%**（track_fail 1160/1355，全程仅 7 个 KF、6 次后端求解），
+   路径长度只有参考的 64%，跟踪一断就靠惯性漂移。
+2. 本次修复的三个真数据暴露缺陷（均已修 + 加回归测试）：
+   - 前端 GN 梯度白化失配（雅可比乘了 1/σ 而残差没有，步长放大 8 倍 →
+     仿射 b 参数每步撞钳位、位姿发散）——`direct_tracker.cpp`，合成收敛测试
+     `test_direct_tracker` 兜底；
+   - 金字塔采样坐标未按层缩放（uv 是全分辨率口径，粗层全出界）；
+   - bootstrap 锚定帧金字塔误用当前帧图像（host_color 光度错位）。
+3. 待办：跟踪失败率压降（初始引导、外点阈值按噪声自标定）、VO→VIO 对齐
+   触发（本次全程未进 kVio）、尺度估计（0.37 偏离）。
+
+### 迭代 3 后（2026-11-30，同口径全量回放）
+
+| 指标 | 迭代 3 | v1 |
+|------|--------|-----|
+| APE RMSE（align+scale） | 9.15 m | 8.27 m |
+| track_fail | 1200/1352 (89%) | 1160/1355 (85%) |
+| KF 数 / 后端求解 | 30 / 29 | 7 / 6 |
+| VO→VIO 对齐 | **成功（scale=0.173，全程保持）** | 从未触发 |
+
+结构性质变：修复跟踪器 host 图案采样坐标 bug（host≠latest 时采错图案，首帧
+err 330→92）、旋转主导 bootstrap 激励门、连续失败重置回路、边缘化两处崩溃、
+aligner 退化尺度下限后，**vio_aligner 首次端到端触发并全程保持 kVio**。
+但精度未改善：跟踪失败率仍是第一瓶颈（err 水平 90-230，深度/曝光质量待查）。
+bootstrap 单窗口 IMU 定尺度经实测证明物理不可行（匀速段 Δp≈v0T 残差恒零），
+尺度由对齐器多窗口闭式解负责。详见 super_livo_visual_c/ITERATION_LOG.md 迭代 3。
+
+单元测试现为 8 套件 / 30 用例，全部通过。
+
+## 已知风险与限制
+
+1. **外参 `T_imu_cam` 默认单位阵**：Retail 数据集相机与 IMU 近似同刚性，
+   实机部署必须标定，否则尺度/重力对齐与 BA 一致性都会退化。
+2. **初始化需要激励**：`vio_aligner` 要求非匀加速运动（匀加速下尺度不可观），
+   起步段请保证平移加减速 + 旋转；静止段过短会导致 bootstrap 失败重试。
+3. **光照/曝光突变**：光度直接法对全局曝光变化敏感，仿射 a/b 依靠关键帧
+   联合估计吸收慢变；剧烈闪光仍可能引起跟踪漂移。
+4. **纯旋转/低视差段**：无平移视差时逆深度不可初始化，依赖延迟边缘化
+   与 IMU 预积分撑住尺度。
+5. **IMU 预积分 bias 一阶修正**：|Δb| 较大时由滑窗触发重积分兜底，
+   长时间强机动下注意 bias 漂移。
+6. **v1 未含**：与 Super-LIO 的融合、回环；端到端评测已做首跑
+   （见上方实测节，精度待后续迭代）。

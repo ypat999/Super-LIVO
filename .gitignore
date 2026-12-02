@@ -224,3 +224,8 @@ wsl.txt
 /build/
 /install/
 /log/
+
+# 方案 C 子包在本包目录内构建，产物落在子目录（根级 /install/ /log/ 不覆盖）
+solution_c_high_precision_vio/build/
+solution_c_high_precision_vio/install/
+solution_c_high_precision_vio/log/

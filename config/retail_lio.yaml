@@ -72,6 +72,20 @@
     lio.observe.degeneracy_detect_en: true
     lio.observe.degen_trans_only: 1
 
+    # ---------------- 关键帧光度直接法（方案 C，默认关 = 原行为） ----------------
+    lio.observe.photo_en: false
+    lio.observe.photo_kf_interval: 0.3
+    lio.observe.photo_stride: 4
+    lio.observe.photo_grad_th: 25.0
+    lio.observe.photo_weight: 0.3
+    lio.observe.photo_huber: 0.3
+    lio.observe.photo_e_max: 0.8
+    lio.observe.photo_sync_max_dt: 0.12
+    # R3 弱方向门控：0 = 只统计不门控（P2 先以统计模式验证弱方向新增信息）
+    lio.observe.photo_info_min: 0.0
+    # R1 深度可见性：false = 不建 z-buffer 不做遮挡剔除（纯光度对照）
+    lio.observe.photo_depth_en: true
+
     lio.eva.timer: true
 
     # ---------------- 同进程视觉支路（A/B 单体 app 用）----------------

@@ -1,0 +1,108 @@
+/**:
+  ros__parameters:
+    super_livo_visual:
+        # ========================================================================
+        # topic 订阅（独立 VIO 只消费相机 + IMU，不依赖任何 /lio/* 话题）
+        # ========================================================================
+        image_topic: "/left_camera/image"
+        imu_topic: "/livox/imu"
+        # 图像真实采集时刻 = header.stamp + img_time_offset（秒），同 A/B 口径
+        img_time_offset: 0.1
+        image.qos_reliable: true
+
+        # ========================================================================
+        # 相机内参与畸变（scale 后口径，同方案 B）
+        # ========================================================================
+        scale: 0.5
+        cam_width: 640.0
+        cam_height: 512.0
+        cam_fx: 646.78472
+        cam_fy: 646.65775
+        cam_cx: 313.456795
+        cam_cy: 261.399612
+        cam_d: [-0.076160, 0.123001, -0.00113, 0.000251]
+        # 标定 overlay（可选）：camera_intrinsic.yaml 的内参优先于上面的值
+        calib.camera_intrinsic_yaml: "/home/ywj/git/Super-LIVO/config/camera_intrinsic.yaml"
+        # T_imu_cam：相机在 IMU 系中的位姿（4x4 行优先，T_w_c = T_w_i * T_i_c）。
+        # 来源：retail_fl2.yaml 的 Rcl/Pcl（=T_cam_lidar）+ extrinsic_R/T（=T_lidar_imu，旋转单位阵）
+        # 推得 R_i_c = Rclᵀ、t_i_c = -Rclᵀ·Pcl + extrinsic_T。
+        # ⚠ 绝不能用单位阵：真实外参是 ~90° 旋转（相机光轴=IMU x），用单位阵会让
+        #   陀螺帧间传播把旋转加在错误坐标系上，跟踪每帧系统性漂移 10-20px 后永久失败。
+        calib.T_imu_cam: [0.006102, -0.006154, 0.999962, 0.067370,
+                          -0.999863, 0.015380, 0.006196, 0.041242,
+                          -0.015417, -0.999863, -0.006060, 0.076422,
+                          0.000000, 0.000000, 0.000000, 1.000000]
+
+        # ========================================================================
+        # IMU 噪声（命名同 B 的 est.*；缺省对齐 retail_lio.yaml 实测口径）
+        # ========================================================================
+        imu.gyro_noise: 0.001
+        imu.acc_noise: 0.01
+        imu.bias_gyro_noise: 0.00001
+        imu.bias_acc_noise: 0.0001
+        imu.gravity_norm: 9.7946
+        imu.imu_buffer_sec: 5.0
+        # Livox IMU 加速度以 g 为单位（Retail bag 静止段 |acc|≈1.0），换算 m/s²
+        imu.acc_scale: 9.80665
+
+        # ========================================================================
+        # 前端（DSO 风格直接法）
+        # ========================================================================
+        frontend.pyramid_levels: 4
+        frontend.block_size: 16
+        frontend.min_gradient: 20.0
+        frontend.max_active_points: 1200
+        frontend.max_gn_iterations: 15
+        frontend.outlier_photo_thresh: 400.0   # 单样本均方光度外点阈值（avg |r|≈20 灰度，对齐 Retail 实测噪声 p90≈33）
+        frontend.sigma_photo: 8.0
+
+        # ========================================================================
+        # 关键帧判据（步行 10Hz 场景：单帧光流 ~10px、旋转 ~1.5°，阈值过松会让
+        # 锚定帧陈旧、光度参考失配漂移）
+        # ========================================================================
+        kf.min_flow_px: 12.0
+        kf.min_rot_deg: 3.0
+        kf.min_visibility: 0.6
+        kf.exposure_force_frames: 3
+
+        # 深度初始化（1D 极线光度搜索）
+        stereo.min_depth: 0.4
+        stereo.max_depth: 30.0
+        stereo.accept_err: 14.0
+
+        # ========================================================================
+        # 后端（Ceres 固定滑窗）
+        # ========================================================================
+        backend.window_size: 8
+        backend.min_obs_per_landmark: 3
+        backend.huber_delta: 10.0
+        backend.max_iterations: 8
+        backend.num_threads: 4
+
+        # ========================================================================
+        # VIO 帧间旋转（DM-VIO：帧间旋转由 IMU 主导）
+        # ========================================================================
+        # 旋转 IMU 一致性门：视觉 GN 旋转与陀螺预积分残差 > max(5σ_gyro, 此值)
+        # 时旋转取 IMU 值（该帧不落 KF/不记观测）。0 = 禁用。
+        vio.rot_gate_deg: 1.0
+        # 旋转 IMU 先验（Iteration 7，DM-VIO coarse tracking 精神）：帧间光度 GN
+        # 的旋转块加 λ·I 正则、g 加 λ·log(R_init^T R_cur)，λ = 权重/max(陀螺1σ,
+        # 0.01rad)²。光度差时旋转被拉回陀螺预测（IMU 兜底），光度强时仍可修正。
+        # 光度内点<10 但先验有效 → IMU 主导帧仍判 ok（不落 KF）。0 = 禁用。
+        vio.imu_rot_weight: 100.0
+
+        # ========================================================================
+        # 初始化
+        # ========================================================================
+        init.max_features: 400
+        init.still_gyro_thresh: 0.05      # 静止检测（rad/s）
+        init.bootstrap_min_kfs: 30        # essential 内点下限
+        init.delay_marg_kfs: 8            # 简化版 delayed marginalization：
+                                          # 对齐成功前/前 N 个 KF 不边缘化，
+                                          # 保证尺度收敛前不撕裂先验
+
+        # ========================================================================
+        # 输出
+        # ========================================================================
+        odom.enable_tf: true
+        odom.tum_save_dir: "/home/ywj/slam_data/output/visual_c"
