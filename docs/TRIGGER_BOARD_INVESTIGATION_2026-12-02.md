@@ -149,6 +149,25 @@
 
 → 排除“Hub 重新定时链路”的规避思路，也再次说明问题跟随 3566 主机栈而非链路形态。
 
+## 外部案例调研（2026-12-02）
+
+没有搜到与“RK3566 + 海康 MVS + 外部触发”完全相同的公开案例，但找到几类高度相似的证据：
+
+1. **Arducam B0495（AR0234，USB3）在 RK3588（Orange Pi 5 Max）上流传输 10–276s 后必死**：dmesg 报 `-71 EPROTO`，需要重新插拔/USB reset 才能恢复；同一相机接普通笔记本 USB3 口可无限稳定运行。Arducam 官方回复：已知 Rockchip 平台 USB3 稳定性问题，**无固件修复计划**，建议改用 Jetson / Raspberry Pi 5；其折中方案是用 USB2 线强制降到 480Mbps（走 EHCI，绕过 xHCI），代价是分辨率/帧率受限。该案例是 UVC 等时传输，与本例 bulk 传输不同，但“Rockchip xHCI 与 USB3 工业相机不兼容、换 x86 就好”的结论一致。
+2. **瑞芯微 356x 量产接口专题**：USB3.0 眼图 TX 幅度/眼高不达标是 RK356x 的常见量产问题，根因多为板级差分阻抗偏离 90Ω、走线不连续、连接器/线材；软件侧可调 `drivers/phy/rockchip/phy-rockchip-naneng-combphy.c` 的 `rk3568_combphy_cfg()` USB3 分支（SSC 展频 `0x1f<<2`、自适应 CTLE `0x0e<<2`、PLL KVCO `0x20<<2`、loop divider `0x32`、KVCO min + charge pump max `0xf0`），可配合寄存器在线读写 `0xfcc00424 / 0xfcc00430 / 0xfd000430` 做小幅校准。
+3. **Rockchip USB SQ Tool（官方 PHY 调优工具）**：RK3566/RK3568 使用同一套 “RK3528 USB3.1 Tuning interface”，可调 TX driver voltage / swing / pre-emphasis，需要配合眼图逐步调整；官方强调参数并非越大越好。
+4. **内核 quirk `XHCI_SG_TRB_CACHE_SIZE_QUIRK`**（Linux 6.6.17 起可由 xhci-plat 设备属性开启）：用于修复 Synopsys DWC3 xHCI 在 **SG 缓冲区**下的 XHC timeout。本例走 usbfs 非 SG，未必适用，但若升级内核可一并验证。
+5. **TI 公开的 DWC3 bulk-IN 停滞报告**：已成功武装并被硬件确认的 bulk-IN 传输不产生完成事件，链路保持 U0、SOF 正常、GEVNTCOUNT 为 0 —— 属于控制器/硅片级事件环缺陷，与本例“出现 SET_FEATURE(HALT) 需要 ~490ms 才响应”的现象同类。
+
+### 可尝试的解决方案（按可行性排序）
+
+1. **向海康机器人技术支持提单**：附上本记录（usbmon 的 `SET_FEATURE(HALT) 0x83` 阻塞 ~490ms、EPIPE/EPROTO 分布、x86 对照零丢帧），询问是否有 MVS/SDK 参数（传输方式、URB 数量）或相机固件可规避。
+2. **换主机平台**：已在 x86_64 上验证 120s 零丢帧；若项目允许，采集端改用 x86 或 Jetson 是最确定的方案。
+3. **内核升级/回退**：当前 5.10.226 定制内核；可试 Rockchip 6.1 BSP（内含 xHCI/DWC3 修复），并验证 `XHCI_SG_TRB_CACHE_SIZE_QUIRK`。
+4. **板级 USB3 信号质量整改 / PHY 调优**：用眼图确认 TX 幅度与眼高，必要时按官方 SQ Tool 调 `combphy` 参数（属硬件+驱动层，风险较高，需谨慎）。
+5. **降低单帧带宽**：缩小 ROI/分辨率或换更省带宽的像素格式，减少每次 bulk 传输时长，可降低触发错误概率，但只是缓解。
+6. 已排除：USB3 Hub（实测更差）、USB2 口（带宽不够 10Hz）、传输块大小调整（128KB/1MB/2MB 无差别）。
+
 ## 建议下一步（原）
 
 1. **交叉验证（最关键）**：把同一台相机 + 同一触发板接到**另一台主机/开发板**上跑 3 分钟 10Hz 触发；再换一台同型号相机接 3566。两次交叉即可判定是"相机个体固件问题"还是"3566 xHCI 与相机交互问题"。
