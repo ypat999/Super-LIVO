@@ -194,6 +194,47 @@
 - 若指向链路本身，下一步需要 USB3 协议分析仪或 PHY 眼图调优。
 - 若指向 QoS，下一步需要调整 Rockchip DDR/USB QoS 配置（参考 Rockchip USB 开发指南）。
 
+## 第⑩轮：空载复现 + DWC3 LTSSM 连续采样（2026-12-03）
+
+停掉 `hik_camera_publisher`、两个 `livox_ros_driver2_node` 与 `colcon build` 后，空载跑 `cam_mon4.py` 180s，同时抓 xHCI tracepoint 并以 50ms 周期轮询 `fd000000.dwc3/regdump` 的 `GDBGLTSSM`。
+
+### 结果
+
+- 帧数 1484/1800，**丢帧 17.6%**（空载照样复现，甚至更高）。
+- dmesg 全程仅 3 行（开相机的 reset、`LPM exit latency is zeroed, disabling LPM`、usbfs claim 告警），无链路/控制器报错。
+- **xHCI Completion Code 分布**：
+
+| Completion Code | 数量 | 含义 |
+|---|---|---|
+| Success | 4828 | 正常 |
+| Short Packet | 3266 | 帧边界短包（正常） |
+| **USB Transaction Error (4)** | **715** | 链路事务失败 → EPROTO |
+| **Stall Error (6)** | **52** | 端点 STALL → EPIPE |
+| **Context State Error (13)** | **27** | 端点上下文状态异常（恢复竞态） |
+| Stopped | 12 | Stop Endpoint 命令结果（恢复期） |
+| **Data Buffer Error (2)** | **0** | — |
+| **TRB Error (5)** | **0** | — |
+
+- 恢复命令：reset_ep×767、set_deq×563、stop_ep×39。
+- **LTSSM 2442 个采样全程恒为 `0x40000042`（U0）**，断流瞬间链路状态机无任何变化。
+
+### 结论（第⑩轮）
+
+三个假设被同时排除，方向收敛：
+
+1. **排除负载/QoS**：空载仍复现 715 次 Transaction Error、丢帧 17.6%，第⑨轮的 colcon build 混杂因素不成立。
+2. **排除 DMA/Buffer 与 Ring 损坏**：`Data Buffer Error=0`、`TRB Error=0`，失败全是 Code 4/6/13。
+3. **排除链路电源状态/重训练**：LTSSM 全程 U0 恒定，无 retraining、无 U1/U2、无掉链。
+
+**根因收敛到 USB3 PHY 信号完整性（位级）**：链路保持 U0，但主机 bulk-IN 收到的数据包存在 CRC/协议错误，控制器重试 3 次（CErr 3）仍失败 → Transaction Error。这正是"眼图余量不足但不掉链"的典型特征，与瑞芯微 356x 量产专题中"USB3.0 TX 幅度/眼高达标边缘"一致。
+
+### 下一步（按优先级）
+
+1. **USB3 协议分析仪**：确认 Transaction Error 是主机侧 CRC 还是设备侧未响应/NAK 异常，区分"信号质量"与"相机固件时序"。
+2. **PHY 眼图 + Rockchip USB SQ Tool 调优**：按官方指南测 TX 幅度/眼高，调 `phy-rockchip-naneng-combphy.c` 的 `rk3568_combphy_cfg()` USB3 分支（RX 自适应/TX pre-emphasis）。
+3. **对照实验（低成本）**：换更短/带屏蔽更好的 USB3 线、加磁环、相机端改供电（已部分做过）——若眼图余量是临界问题，线材/接地改善应能降低 Transaction Error 计数（可用本 tracepoint 方法量化）。
+4. **内核侧**：试 Rockchip 6.1 BSP 的 combphy 初始化参数差异。
+
 ## 外部案例调研（2026-12-02）
 
 没有搜到与“RK3566 + 海康 MVS + 外部触发”完全相同的公开案例，但找到几类高度相似的证据：
@@ -243,3 +284,4 @@
 - 第⑧轮：`/tmp/usb_verbose.txt`（Bus 06）、`/tmp/usb8t_verbose.txt`（Bus 08）、`/tmp/dmesg_verbose.txt`、`/tmp/dmesg_verbose8.txt`；`~/cam_log_ts128k.csv`、`~/cam_log_ts2m.csv`；脚本 `~/cam_mon5.py`（可调传输块）、`/tmp/gap_halt2.py`、`/tmp/gap_halt8.py`
 - 板端脚本：`~/usb_drop_monitor.py`、`~/lidar_udp_log.py`、`~/correlate.py`、`~/cam_mon4.py`、`~/probe_line2.py`、`~/line_analyze.py`、`~/usb_errstat.py`、`~/analyze_aligned.py`、`~/gap_ctrl.py`、`~/cam_ctrl.py`、`~/cam_duty.py`
 - 注：板端没有 tcpdump/tshark，usbmon 一律用 debugfs 文本接口采集（`6t` 只打印每包前 32B，够用于判断有无流量）
+- 第⑨/⑩轮 xHCI tracepoint：`/tmp/xhci_trace.txt`（重负载）、`/tmp/xhci_trace_idle.txt`（空载）、`/tmp/ltssm_idle.txt`（LTSSM 连续采样）、`/tmp/dmesg_idle.txt`；脚本 `/tmp/cap_xhci.sh`、`/tmp/cap_idle.sh`、`/tmp/analyze_xhci_trace.py`、`/tmp/trace_seq.py`
