@@ -149,6 +149,51 @@
 
 → 排除“Hub 重新定时链路”的规避思路，也再次说明问题跟随 3566 主机栈而非链路形态。
 
+## 第⑨轮：xHCI Tracepoint 捕获（2026-12-03）
+
+### 背景
+
+之前 usbmon 只能看到 URB 完成状态（EPIPE/EPROTO），无法看到 xHCI 控制器内部的 Completion Code。本轮启用 `xhci-hcd` tracepoint，直接观察 Event Ring 中的完成事件。
+
+### 方法
+
+1. 确认内核支持：`CONFIG_TRACING=y`、`CONFIG_USB_XHCI_HCD=y`、`CONFIG_DEBUG_FS=y`。
+2. 启用 tracepoint：`xhci_handle_event`、`xhci_urb_giveback`、`xhci_handle_cmd_reset_ep`、`xhci_handle_cmd_set_deq_ep` 等。
+3. 在生产服务 `hik_camera_publisher.py` 运行期间（CPU 95%、同时有 `colcon build` 84%）抓取约 10s 的 trace（trace buffer 8MB）。
+4. 分析 Event Ring 中的 Completion Code 分布与故障序列。
+
+### 结果
+
+**Event Ring 完成事件分布**（1988 个事件）：
+
+| Completion Code | 含义 | 数量 |
+|---|---|---|
+| Success | 成功 | 515 |
+| Short Packet | 短包（正常，帧边界） | 483 |
+| **USB Transaction Error** | **链路事务失败（Code 4 → EPROTO）** | **14** |
+| **Stall Error** | **端点 STALL（Code 6 → EPIPE）** | **1** |
+
+**单次故障链完整解码**（ts=71925.879，对应一次 700ms 断流）：
+
+1. `71925.879343` — **首个真实错误 = `USB Transaction Error`**，发生在 1MB URB 中途的一个 16KB TD 上（`len 12288`）。端点上下文 `CErr 3` = 控制器已硬件重试 3 次仍失败。
+2. `71925.879452` — 同一 TRB 报 **`Stall Error`**，端点进入 halt。
+3. `71925.8796→.8812`（1.8ms 内）— 驱动对每个排队 URB 反复执行 **`Reset Endpoint` + `Set TR Dequeue Pointer`** 恢复命令（reset_ep×15、set_deq×11），把后续 URB 全部以错误 giveback（`actual=0`）。
+4. `71925.8858` — 控制端点 ep0 开始活动 = SDK 的 SET_FEATURE/CLEAR_FEATURE。
+
+### 结论（第⑨轮）
+
+1. **usbmon 里看到的几百个 EPROTO 不是一百次独立链路错误**，而是 xHCI 驱动在首个 Transaction Error + Stall 后，对环上每个已排队 URB 做 reset/set_deq 恢复时的连锁 giveback。**真正的物理层错误只有开头那 1 个 Transaction Error（+1 Stall）**。
+2. 按 Completion Code 判定表，这落在 **情况 B：USB Transaction Error（Code 4）**——既不是 Code 2（DMA/Buffer，会报 ENOSR，没出现），也不是 Code 5（TRB/Ring 损坏，会报 EILSEQ，没出现）。**xHCI Ring/DMA 路径可以排除**，方向收敛到 **USB3 链路层事务失败**（主机在 3 次重试内没收到有效包/ACK）。
+3. **混杂因素**：这次 trace 是在重负载下抓的（`hik_camera_publisher.py` 占 95% CPU，同时有 `colcon build` 84%）。Transaction Error 可能是 DDR/AXI 争抢导致控制器没能及时取放数据。需要一次**空载复现**来区分"链路本身的问题" vs "负载导致的 QoS 饥饿"。
+4. **DWC3 DebugFS 完全可用**（之前判断错了）：两个控制器都有 `regdump`、`lsp_dump`、`link_state`。可以在空载复现时同步抓 `GDBGLTSSM` 链路状态机快照，看链路是否掉出 U0。
+
+### 剩余待验证
+
+- 空载复现（停 `hik_camera_publisher` + `colcon build`），确认 Transaction Error 是否在空载下同样出现。
+- 若空载仍复现，则指向 USB3 链路本身（PHY/信号质量/相机固件）；若空载不复现，则指向 DDR/QoS 争抢。
+- 若指向链路本身，下一步需要 USB3 协议分析仪或 PHY 眼图调优。
+- 若指向 QoS，下一步需要调整 Rockchip DDR/USB QoS 配置（参考 Rockchip USB 开发指南）。
+
 ## 外部案例调研（2026-12-02）
 
 没有搜到与“RK3566 + 海康 MVS + 外部触发”完全相同的公开案例，但找到几类高度相似的证据：
