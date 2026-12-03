@@ -43,6 +43,9 @@ class HikCameraPublisher : public rclcpp::Node {
     frame_id_ = declare_parameter<std::string>("frame_id", "left_camera");
     camera_index_ = declare_parameter<int>("camera_index", 0);
     use_trigger_ = declare_parameter<bool>("trigger", false);
+    // 触发输入线：相机实测仅 Line2 / Line5 可作外部触发源（见 SDK 枚举探针）。
+    // 默认 Line2 = 当前接线（触发板 10 Hz 接 Line2），保持原有行为不变。
+    trigger_source_ = declare_parameter<std::string>("trigger_source", "Line2");
     exposure_us_ = declare_parameter<double>("exposure_us", 12000.0);
     exposure_min_us_ = declare_parameter<double>("exposure_min_us", 100.0);
     exposure_max_us_ = declare_parameter<double>("exposure_max_us", 3000.0);
@@ -115,7 +118,14 @@ class HikCameraPublisher : public rclcpp::Node {
     MV_CC_SetEnumValue(cam_, "AcquisitionMode", MV_ACQ_MODE_CONTINUOUS);
     MV_CC_SetEnumValue(cam_, "TriggerMode", use_trigger_ ? MV_TRIGGER_MODE_ON : MV_TRIGGER_MODE_OFF);
     if (use_trigger_) {
-      MV_CC_SetEnumValue(cam_, "TriggerSource", MV_TRIGGER_SOURCE_LINE2);
+      unsigned src = MV_TRIGGER_SOURCE_LINE2;
+      if (trigger_source_ == "Line5") src = MV_TRIGGER_SOURCE_LINE5;
+      else if (trigger_source_ == "Software") src = MV_TRIGGER_SOURCE_SOFTWARE;
+      else if (trigger_source_ != "Line2") {
+        RCLCPP_WARN(get_logger(), "未知 trigger_source=%s，回退 Line2（相机仅支持 Line2/Line5）",
+                    trigger_source_.c_str());
+      }
+      MV_CC_SetEnumValue(cam_, "TriggerSource", src);
       MV_CC_SetEnumValue(cam_, "TriggerActivation", 0);  // 0 = RisingEdge
     }
     checkRet(MV_CC_SetEnumValue(cam_, "PixelFormat", kPixelTypeBayerGB8), "SetPixelFormat",
@@ -494,6 +504,7 @@ class HikCameraPublisher : public rclcpp::Node {
   int timeout_ms_{1000};
   int log_every_{50};
   bool use_trigger_{false};
+  std::string trigger_source_{"Line2"};
   bool auto_white_balance_{true};
   double exposure_us_{12000.0};
   double exposure_min_us_{100.0};
