@@ -281,6 +281,34 @@ USB3↔2.4G 耦合物理上确实存在，但在本板本链路不是主因。�
 
 恢复到原线基线（~850 帧 / ~5% / TE ~110），确认第⑫轮的高丢帧是那条劣质新线所致、可复现可逆。**~5% 本底丢帧为板级 USB3 PHY 余量，换线已无法进一步压低**，后续需走板端（更短优质线 / PHY 眼图调优 / 协议分析仪）。
 
+## 第⑬轮：0.7s 空洞的精确拆解与"只掉 1 帧"方案（2026-12-03）
+
+目标：错误若不可避，能否把每次 0.7s 空洞压到只丢 1 帧。用 usbmon + tracepoint 抓单次空洞的精确时间线（µs）：
+
+```
+1518710714–711157  一串 bulk-IN 失败 (-71 EPROTO)
+1518711685  SET_FEATURE(ENDPOINT_HALT, ep=0x83) 提交
+1519211998  SET_FEATURE 完成        ← 阻塞 500.3ms ★（空洞主体）
+1519212352  CLEAR_FEATURE 提交
+1519212915  CLEAR_FEATURE 完成      (0.56ms)
+1519213286+ SDK 重新下发命令、重排队 URB  (~9ms)
+1519222024+ bulk-IN 恢复出流
+```
+
+### 关键发现
+
+1. **700ms 空洞里 500ms 全是 `SET_FEATURE(ENDPOINT_HALT)` 一条控制传输**——相机对"被要求 halt 端点"的命令响应耗时 500ms。SET_FEATURE 之后的真正恢复（CLEAR_FEATURE + 重排队 + 续流）只需约 10ms。
+2. **与在途数据量无关**：传输块从 1MB 缩到 128KB，空洞时长几乎不变（gap_mean 0.75s→0.70s，gap_max 都 1.20s），证明这 500ms 不是"排空在途 URB"，而是相机对 SET_FEATURE(HALT) 的固有慢响应。
+3. **相机在事务错误时已自行 STALL 端点**（trace 的 Stall Error / Code 6）。SDK 却又先 `SET_FEATURE(HALT)`（对已 halt 端点再 halt）——这步相机要 500ms 才回。标准 USB 恢复只需 `CLEAR_FEATURE`（`usb_clear_halt()`），不需要 SET_FEATURE(HALT)。
+
+### 结论与方案
+
+空洞是**主机侧恢复路径**问题（SDK 多做的 SET_FEATURE(HALT) 触发相机 500ms 慢响应），不是相机不出帧（空洞期间相机仍按 10Hz 触发、总线上有 1–2 帧数据）。因此**可压到 ~1 帧**：
+
+1. **首选（最省事）**：向海康提单，附本时间线，问 SDK 能否配置为 clear-only 恢复 / 缩短该 500ms。
+2. **真正修复**：用 libusb 自实现抓取与恢复——预排一批 EP03 URB；bulk-IN 返回 -EPIPE/-71 时**只发 `CLEAR_FEATURE(ENDPOINT_HALT)`（≈0.5ms）并立即重排，跳过 SET_FEATURE**。需自行解析 U3V 帧格式（52B leader + payload + 256KB + 32B trailer，已摸清）。预计空洞从 700ms → 10–20ms，只丢 1 帧。
+3. **风险**：跳过 SET_FEATURE(HALT) 可能影响 bulk 数据翻转(toggle)同步，需实测连续错误下是否稳定；若 toggle 失步，改用一次轻量端点 reset 替代 SET_FEATURE。
+
 ## 外部案例调研（2026-12-02）
 没有搜到与“RK3566 + 海康 MVS + 外部触发”完全相同的公开案例，但找到几类高度相似的证据：
 
@@ -330,3 +358,5 @@ USB3↔2.4G 耦合物理上确实存在，但在本板本链路不是主因。�
 - 板端脚本：`~/usb_drop_monitor.py`、`~/lidar_udp_log.py`、`~/correlate.py`、`~/cam_mon4.py`、`~/probe_line2.py`、`~/line_analyze.py`、`~/usb_errstat.py`、`~/analyze_aligned.py`、`~/gap_ctrl.py`、`~/cam_ctrl.py`、`~/cam_duty.py`
 - 注：板端没有 tcpdump/tshark，usbmon 一律用 debugfs 文本接口采集（`6t` 只打印每包前 32B，够用于判断有无流量）
 - 第⑨/⑩轮 xHCI tracepoint：`/tmp/xhci_trace.txt`（重负载）、`/tmp/xhci_trace_idle.txt`（空载）、`/tmp/ltssm_idle.txt`（LTSSM 连续采样）、`/tmp/dmesg_idle.txt`；脚本 `/tmp/cap_xhci.sh`、`/tmp/cap_idle.sh`、`/tmp/analyze_xhci_trace.py`、`/tmp/trace_seq.py`
+- 第⑪轮 WiFi A/B：`/home/ztl/cam_ab.py`、`/home/ztl/cap_ab.sh`、`/tmp/trace_{off1,on1,off2,on2}.txt`
+- 第⑬轮空洞拆解：`/tmp/cap_hole.sh`、`/tmp/hole_trace.txt`、`/tmp/hole_usbmon.txt`、`/home/ztl/cam_hole.csv`、`/home/ztl/gap_ts1048576.csv`、`/home/ztl/gap_ts131072.csv`、`/tmp/gapdur.py`
