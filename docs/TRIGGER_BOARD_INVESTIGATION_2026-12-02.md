@@ -235,8 +235,26 @@
 3. **对照实验（低成本）**：换更短/带屏蔽更好的 USB3 线、加磁环、相机端改供电（已部分做过）——若眼图余量是临界问题，线材/接地改善应能降低 Transaction Error 计数（可用本 tracepoint 方法量化）。
 4. **内核侧**：试 Rockchip 6.1 BSP 的 combphy 初始化参数差异。
 
-## 外部案例调研（2026-12-02）
+## 第⑪轮：WiFi/蓝牙干扰假设的受控 A/B（2026-12-03）
 
+板子改接有线（eth0=192.168.144.100），通过有线 SSH 操作避免关 WiFi 断连。假设：USB3 SuperSpeed 与 2.4GHz WiFi/BT 存在射频耦合，可能是 Transaction Error 来源。
+
+方法：`rfkill block/unblock wifi` + 开 WiFi 时后台 `ping` 制造 2.4G 射频流量；`cam_ab.py` 跑 90s 触发采集 + xHCI tracepoint，统计 Transaction Error。off/on/off/on 交替 4 组。
+
+| 运行 | WiFi | 帧数(满900) | Transaction Error | Stall | 丢帧 |
+|---|---|---|---|---|---|
+| off1 | 关 | 853 | 112 | 8 | 5.2% |
+| on1 | 开 | 853 | 110 | 8 | 5.2% |
+| off2 | 关 | 871 | 68 | 5 | 3.2% |
+| on2 | 开 | 847 | 123 | 9 | 5.9% |
+
+### 结论（第⑪轮）
+
+**WiFi/蓝牙不是显著因素。** 受控交替对照下，开/关 WiFi 的 Transaction Error 速率与丢帧率无系统性差异（off1 112 ≈ on1 110；组内方差 68↔123 大于开关差异）。第⑩→⑪轮单样本看到的"715→412"是 run-to-run 噪声，非 WiFi 所致。
+
+USB3↔2.4G 耦合物理上确实存在，但在本板本链路不是主因。主因仍是空载、关 WiFi 下都稳定复现的 USB3 PHY 位级 Transaction Error（LTSSM 全程 U0、无 Data Buffer/TRB 错误）。下一步仍按第⑩轮：协议分析仪 / PHY 眼图调优 / 线材屏蔽对照。
+
+## 外部案例调研（2026-12-02）
 没有搜到与“RK3566 + 海康 MVS + 外部触发”完全相同的公开案例，但找到几类高度相似的证据：
 
 1. **Arducam B0495（AR0234，USB3）在 RK3588（Orange Pi 5 Max）上流传输 10–276s 后必死**：dmesg 报 `-71 EPROTO`，需要重新插拔/USB reset 才能恢复；同一相机接普通笔记本 USB3 口可无限稳定运行。Arducam 官方回复：已知 Rockchip 平台 USB3 稳定性问题，**无固件修复计划**，建议改用 Jetson / Raspberry Pi 5；其折中方案是用 USB2 线强制降到 480Mbps（走 EHCI，绕过 xHCI），代价是分辨率/帧率受限。该案例是 UVC 等时传输，与本例 bulk 传输不同，但“Rockchip xHCI 与 USB3 工业相机不兼容、换 x86 就好”的结论一致。
