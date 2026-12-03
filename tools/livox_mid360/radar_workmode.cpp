@@ -1,12 +1,13 @@
 // 切换 Livox MID-360 工作模式
-// 用法: radar_workmode <config.json> <normal|wakeup|wake|sleep|standby>
+// 用法: radar_workmode <config.json> <normal|standby|sleep|wakeup>
 //
 // 实测（MID-360, SN 47MCNAH0036492, 2026-12-03）:
-//   work mode 0x01(Normal) -> ret_code=0   成功
-//   work mode 0x02(WakeUp) -> ret_code=0   成功
-//   work mode 0x03(Sleep)  -> ret_code=3   固件不支持
-//   DisableLivoxLidarPointSend 返回 32 且点云包数不变 -> 无效
-// 结论: 该固件无法软件待机/停点云；省电/停激光只能物理断电。
+//   work mode 0x01(Normal)  -> ret_code=0, 正常扫描并发送点云
+//   work mode 0x02(WakeUp)  -> ret_code=0, 即 Livox Viewer 的 "Standby"：
+//                              停止扫描/不发送点云（eth0 静默、点云 0 包）
+//   work mode 0x03(Sleep)   -> ret_code=3, 固件不支持
+//   回读 key 0x001a(kKeyWorkMode) / 0x8006(kKeyCurWorkState) 可确认当前模式。
+// 注意: "WakeUp" 是该固件对"待机态"的命名，语义与字面相反。
 
 #include "livox_lidar_def.h"
 #include "livox_lidar_api.h"
@@ -25,8 +26,8 @@ static LivoxLidarWorkMode g_mode = kLivoxLidarNormal;
 static const char* ModeName(LivoxLidarWorkMode m) {
   switch (m) {
     case kLivoxLidarNormal: return "Normal";
-    case kLivoxLidarWakeUp: return "WakeUp";
-    case kLivoxLidarSleep:  return "Sleep(standby)";
+    case kLivoxLidarWakeUp: return "Standby(WakeUp)";
+    case kLivoxLidarSleep:  return "Sleep";
     default:                return "Other";
   }
 }
@@ -41,12 +42,9 @@ static void WorkModeCallback(livox_status status, uint32_t handle,
   if (ret == 0) {
     printf("[ok] work mode -> %s\n", ModeName(g_mode));
     g_rc = 0;
-  } else if (g_mode == kLivoxLidarSleep) {
-    printf("[err] 该固件不支持 Sleep/待机（ret_code=%u）。\n"
-           "      软件无法让 MID-360 进入待机或停止激光；要停止激光/省电请物理断电。\n", ret);
-    g_rc = 1;
   } else {
-    printf("[err] lidar rejected work mode -> %s\n", ModeName(g_mode));
+    printf("[err] lidar rejected work mode -> %s (ret_code=%u)\n",
+           ModeName(g_mode), ret);
     g_rc = 1;
   }
   g_done = true;
@@ -71,10 +69,9 @@ int main(int argc, char** argv) {
 
   if (mode == "normal") {
     g_mode = kLivoxLidarNormal;
-  } else if (mode == "wakeup" || mode == "wake") {
+  } else if (mode == "standby" || mode == "sleep" || mode == "wakeup" || mode == "wake") {
+    // 该固件用 WakeUp(0x02) 表示待机态（停止扫描/不发送点云）
     g_mode = kLivoxLidarWakeUp;
-  } else if (mode == "sleep" || mode == "standby") {
-    g_mode = kLivoxLidarSleep;
   } else {
     printf("invalid mode: %s\n", mode.c_str());
     return 2;
