@@ -20,7 +20,7 @@ ROOT=/home/ztl/git/sl_ws/Super-LIVO
 SOL="$ROOT/solution_d_fastlivo2"
 FASTLIVO="$ROOT/third_party/FAST-LIVO2-ROS2"
 LIVOX=/home/ztl/PointPanoramaTex/livox_driver2
-HIK=/home/ztl/PointPanoramaTex/hik_camera
+HIK_CPP=/home/ztl/git/sl_ws/install_hik/hik_camera_cpp/lib/hik_camera_cpp/hik_camera_publisher
 
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-93}
 OUT=${1:-/home/ztl/slam_data/output/live_d_$(date +%m%d_%H%M%S)}
@@ -53,8 +53,12 @@ start_livox() {
       > /tmp/livox_mid360.log 2>&1 & )
 }
 start_hik() {
-  echo "[start] 海康相机 -> /tmp/hik_camera.log"
-  ( cd "$HIK" && nohup python3 src/hik_camera_publisher.py \
+  if [ ! -x "$HIK_CPP" ]; then
+    echo "[err ] 未找到 C++ 相机节点 $HIK_CPP（先编译 hik_camera_cpp）"
+    exit 1
+  fi
+  echo "[start] 海康相机（C++ 节点，硬触发 Line2 10 Hz，发布 DDS 话题） -> /tmp/hik_camera.log"
+  ( nohup "$HIK_CPP" --ros-args -p max_fps:=0.0 -p trigger:=true -p publish_image:=true \
       > /tmp/hik_camera.log 2>&1 & )
 }
 

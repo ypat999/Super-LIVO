@@ -21,10 +21,9 @@
 
 ROOT=/home/ztl/git/sl_ws/Super-LIVO
 LIVOX=/home/ztl/PointPanoramaTex/livox_driver2
-HIK=/home/ztl/PointPanoramaTex/hik_camera
 HIK_CPP=/home/ztl/git/sl_ws/install_hik/hik_camera_cpp/lib/hik_camera_cpp/hik_camera_publisher
 
-# 相机大图通道：C++ 节点走共享内存；回退 python 节点只能走 DDS 话题。
+# 相机大图通道：C++ 节点走共享内存。
 if [ -x "$HIK_CPP" ]; then USE_SHM=true; else USE_SHM=false; fi
 
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-93}
@@ -56,20 +55,18 @@ start_livox() {
       > /tmp/livox_mid360.log 2>&1 & )
 }
 start_hik() {
-  if [ -x "$HIK_CPP" ]; then
-    # 必须显式打开硬触发：节点默认 trigger=false（连续采集），此时相机不理外部
-    # 10 Hz 触发线，按传感器满速自由跑（实测 27.7 fps），既白烧 CPU 也让
-    # 「10 Hz 硬件同步」名存实亡。TriggerSource=Line2 / 上升沿由节点内部设定。
-    # 触发模式下限速必须关（max_fps=0）：软件限速按"距上次发布"判断，触发时刻
-    # 有毫秒级抖动，恰好卡在 100 ms 边界上会被误丢，实测把 10 Hz 压到 6.8 Hz。
-    echo "[start] 海康相机（C++ 节点，硬触发 Line2 10 Hz） -> /tmp/hik_camera.log"
-    ( nohup "$HIK_CPP" --ros-args -p max_fps:=0.0 -p trigger:=true \
-        > /tmp/hik_camera.log 2>&1 & )
-  else
-    echo "[start] 海康相机（python 回退） -> /tmp/hik_camera.log"
-    ( cd "$HIK" && nohup python3 src/hik_camera_publisher.py \
-        > /tmp/hik_camera.log 2>&1 & )
+  if [ ! -x "$HIK_CPP" ]; then
+    echo "[err ] 未找到 C++ 相机节点 $HIK_CPP（先编译 hik_camera_cpp）"
+    exit 1
   fi
+  # 必须显式打开硬触发：节点默认 trigger=false（连续采集），此时相机不理外部
+  # 10 Hz 触发线，按传感器满速自由跑（实测 27.7 fps），既白烧 CPU 也让
+  # 「10 Hz 硬件同步」名存实亡。TriggerSource=Line2 / 上升沿由节点内部设定。
+  # 触发模式下限速必须关（max_fps=0）：软件限速按"距上次发布"判断，触发时刻
+  # 有毫秒级抖动，恰好卡在 100 ms 边界上会被误丢，实测把 10 Hz 压到 6.8 Hz。
+  echo "[start] 海康相机（C++ 节点，硬触发 Line2 10 Hz） -> /tmp/hik_camera.log"
+  ( nohup "$HIK_CPP" --ros-args -p max_fps:=0.0 -p trigger:=true \
+      > /tmp/hik_camera.log 2>&1 & )
 }
 
 if ! pgrep -f '[l]ivox_ros_driver2_node' >/dev/null; then
@@ -146,7 +143,7 @@ APP_PID=
 stop_sensors() {
   pkill -INT -f '[l]ivox_ros_driver2_node' 2>/dev/null
   pkill -INT -f '[m]sg_MID360_launch' 2>/dev/null
-  # 不带后缀匹配，C++ 节点 hik_camera_publisher 与 python 回退节点都能命中
+  # 不带后缀匹配，C++ 节点 hik_camera_publisher 能命中
   pkill -INT -f '[h]ik_camera_publisher' 2>/dev/null
   sleep 2
   # 实测 livox 驱动收 SIGINT 后 10 s 不退出，直接兜底强杀，别占着 CPU
