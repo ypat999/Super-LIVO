@@ -202,18 +202,20 @@
 
 - 帧数 1484/1800，**丢帧 17.6%**（空载照样复现，甚至更高）。
 - dmesg 全程仅 3 行（开相机的 reset、`LPM exit latency is zeroed, disabling LPM`、usbfs claim 告警），无链路/控制器报错。
-- **xHCI Completion Code 分布**：
+- **xHCI Completion Code 分布**（**已按 `analyze_xhci_trace.py` 对保存的原始 trace `/tmp/xhci_trace_idle.txt` 重新解码修正**，见第⑯轮；此处为修正后数字）：
 
-| Completion Code | 数量 | 含义 |
-|---|---|---|
-| Success | 4828 | 正常 |
-| Short Packet | 3266 | 帧边界短包（正常） |
-| **USB Transaction Error (4)** | **715** | 链路事务失败 → EPROTO |
-| **Stall Error (6)** | **52** | 端点 STALL → EPIPE |
-| **Context State Error (13)** | **27** | 端点上下文状态异常（恢复竞态） |
-| Stopped | 12 | Stop Endpoint 命令结果（恢复期） |
-| **Data Buffer Error (2)** | **0** | — |
-| **TRB Error (5)** | **0** | — |
+| Completion Code（字符串） | 数量 | 数值 | 含义 |
+|---|---|---|---|
+| Success | 4481 | 1 | 正常 |
+| Short Packet | 3474 | 13 | 帧边界短包（正常） |
+| **USB Transaction Error** | **412** | **4** | 链路事务失败 → EPROTO |
+| **Stall Error** | **41** | **6** | 端点 STALL → EPIPE |
+| **Stopped** | **12** | **26** | Stop Endpoint 命令结果（恢复期） |
+| **Context State Error** | **9** | **19** | 端点上下文状态异常（恢复竞态） |
+| Data Buffer Error | 0 | 2 | — |
+| TRB Error | 0 | 5 | — |
+
+> **勘误（第⑯轮）**：本表早期版本曾写作 Success 4828 / Short Packet 3266 / Transaction Error 715 / Stall 52 / **Context State Error (13) 27** / Stopped 12。该版本有两个问题：① 数字无法由现存原始 trace 复现（来自另一次未保存的抓取或手工汇总）；② **Completion Code 数字标错**——Linux `xhci.h` 中 `COMP_SHORT_PACKET=13`、`COMP_CONTEXT_STATE_ERROR=19`、`COMP_STOPPED=26`，把 Context State Error 标成 13 会与"Short Packet 3266/3474"自相矛盾。以本表（原始 trace 重算）为准。
 
 - 恢复命令：reset_ep×767、set_deq×563、stop_ep×39。
 - **LTSSM 2442 个采样全程恒为 `0x40000042`（U0）**，断流瞬间链路状态机无任何变化。
@@ -301,6 +303,8 @@ USB3↔2.4G 耦合物理上确实存在，但在本板本链路不是主因。�
 2. **与在途数据量无关**：传输块从 1MB 缩到 128KB，空洞时长几乎不变（gap_mean 0.75s→0.70s，gap_max 都 1.20s），证明这 500ms 不是"排空在途 URB"，而是相机对 SET_FEATURE(HALT) 的固有慢响应。
 3. **相机在事务错误时已自行 STALL 端点**（trace 的 Stall Error / Code 6）。SDK 却又先 `SET_FEATURE(HALT)`（对已 halt 端点再 halt）——这步相机要 500ms 才回。标准 USB 恢复只需 `CLEAR_FEATURE`（`usb_clear_halt()`），不需要 SET_FEATURE(HALT)。
 
+> **本结论已被第⑮轮修正**：第⑮轮用 `RAWCLEAR` 直接发原始 `CLEAR_FEATURE` 仍实测 ~495ms，跳过 clear 又无法恢复；因此 500ms **不能**归因于"SDK 多发的 SET_FEATURE(HALT)"。详见第⑮/⑯轮。
+
 ### 结论与方案
 
 空洞是**主机侧恢复路径**问题（SDK 多做的 SET_FEATURE(HALT) 触发相机 500ms 慢响应），不是相机不出帧（空洞期间相机仍按 10Hz 触发、总线上有 1–2 帧数据）。因此**可压到 ~1 帧**：
@@ -360,3 +364,249 @@ USB3↔2.4G 耦合物理上确实存在，但在本板本链路不是主因。�
 - 第⑨/⑩轮 xHCI tracepoint：`/tmp/xhci_trace.txt`（重负载）、`/tmp/xhci_trace_idle.txt`（空载）、`/tmp/ltssm_idle.txt`（LTSSM 连续采样）、`/tmp/dmesg_idle.txt`；脚本 `/tmp/cap_xhci.sh`、`/tmp/cap_idle.sh`、`/tmp/analyze_xhci_trace.py`、`/tmp/trace_seq.py`
 - 第⑪轮 WiFi A/B：`/home/ztl/cam_ab.py`、`/home/ztl/cap_ab.sh`、`/tmp/trace_{off1,on1,off2,on2}.txt`
 - 第⑬轮空洞拆解：`/tmp/cap_hole.sh`、`/tmp/hole_trace.txt`、`/tmp/hole_usbmon.txt`、`/home/ztl/cam_hole.csv`、`/home/ztl/gap_ts1048576.csv`、`/home/ztl/gap_ts131072.csv`、`/tmp/gapdur.py`
+
+## 第⑭轮：libusb 自实现抓取 + clear-only 快速恢复原型（2026-12-03）
+
+### 目标
+
+验证第⑬轮的方案：绕开 MVS SDK，用 libusb 自己抓 EP0x83、自己恢复，把每次 ~700ms 空洞压到 ~1 帧（100ms）。
+
+### 原型设计（`tools/u3v_proto.py` + 板端 `/home/ztl/u3v_proto.py`）
+
+1. **启动流重放**：从 `/tmp/bringup_usbmon.txt` 提取 SDK open→首帧的 **198 条 U3V WriteMem 控制写**（`55335643`="U3VC" magic，24B，EP0x01 OUT + EP0x81 IN 应答成对），存成 `/home/ztl/u3v_startup.py` 的 `WRITES` 列表。原型用 pyusb 逐条重放（每条写后读 EP81 应答），**不用 SDK** 即可把相机拉进触发出流状态。其中**第 195 条 = AcquisitionStart（地址 `0x00062004`，值 1）**，单独留作"重启取流"的杠杆。
+2. **收流**：在 EP0x83 上阻塞式 `read(buf=1.25MB)`，一帧分 4 次读到（52B leader + 72472B payload + 4B + 32B trailer）。
+3. **快速恢复**：读失败时先 `clear_halt(0x83)` 再重发 AcquisitionStart；若连续失败 4 次则重放全量 198 条启动流兜底，避免死循环。
+
+### 结果（10Hz 外部触发，Bus 006 直连）
+
+| 试验 | 帧数 | 错误事件 | 空洞 >150ms | 最大空口 |
+|---|---|---|---|---|
+| SDK 基线（第⑧轮 180s） | 1637/1800 | 每次缺口一次 halt/clear | 29 次 | 700–1200ms |
+| 原型 60s | 600/600 | 0 | 0 | 91ms |
+| 原型 90s | 900/900 | 0 | 0 | 90ms |
+| 原型 120s（含 1× EIO） | ~1200/1200 | 1 | **0** | 93ms |
+| 原型 300s（首轮，含 2×EPIPE） | ~2990/3000 | 2 | 2（802/402ms） | 802ms |
+| 原型 300s（终版，含 1× EIO） | **~2995/3000** | **1** | **1（600ms）** | 600ms |
+
+### 关键结论
+
+> **重要条件差异（第⑯轮补充）**：第⑭轮 CSV（`/tmp/u3v_final.csv`）每次 read 的长度只有 `52 / 72472 / 4 / 32`，即该轮**每帧 payload 仅 72,472 B**（10Hz 下约 0.72 MB/s），而生产配置（1280×1024 BayerGB8）每帧 payload 为 **1,310,720 B**（约 13 MB/s），相差约 18 倍。因此**不能把第⑭轮的"几乎无错误"直接外推到生产配置**——它的低错误率可能来自更小的传输负载/不同分辨率，而非单纯"单块阻塞读取"这一形态。补充核查：现在重放同一 `u3v_startup.py` 后读一帧 52B leader，解码为 `offset0x20=1280(H) / 0x24=1024 / 0x1c=0x0108000a(BayerGB8)`，即当前相机已是 1280×1024；说明第⑭轮的 72,472B 运行处于另一次（更小分辨率/不同相机状态）条件下，必须在 1280×1024 下重跑才能与生产对比。
+
+1. **错误率骤降 ~50 倍**：SDK 深队列（预排 10 个 1MB URB）下丢帧 5–17%（每 ~6s 一次空洞）；原型"单块阻塞收流"300s 仅 1–2 次错误（≈0.05%），接近 x86 水平。说明 SDK 的在途队列深度会显著放大 RK3566 链路的事务错误概率。
+2. **EPIPE（端点真 stall）恢复成功压到 ~1 帧**：`clear_halt` 约 10ms、随后重发 AcquisitionStart，实测空洞 ≈100ms（只丢 1 帧），**完全达成"只掉一帧"的目标**。
+3. **EIO（-5）恢复仍偶发 600ms**：EIO 路径下 `clear_halt` 控制传输会**阻塞 ~500ms**（与第⑬轮 SDK 的 SET_FEATURE 阻塞同源——相机对端点复位类控制请求慢响应）。这属于相机固件行为，软件侧无法再压缩，但 EIO 极罕见（300s 内 0–1 次）。
+4. **toggle 同步稳定**：连续多次 `clear_halt` 后 bulk 数据翻转未失步，恢复后立即有正确帧头（52B leader）到达，不需要整端点 reset。
+
+### 结论与建议
+
+- **方案可行**：libusb 自抓 + clear-only 恢复，能把"每 ~6 秒 0.7s 空洞"降到"每几分钟一次 ~0.6s、且绝大多数错误只丢 1 帧"，是对 SDK 抓取路径的实质性改进。
+- **剩余天花板在相机固件**：不论 SDK 还是自实现，只要端点进入错误态、需要 clear/复位控制传输，相机就要 ~500ms 才回。要从根上消除，仍需：①向海康提单询问该 500ms 是否可配；②或彻底消除链路上的事务错误（第⑩轮已定位为 RK3566 USB3 PHY 信号余量，需硬件/PHY 调优）。
+- **集成建议**：若用于生产，可在 `hik_camera_common.py` 旁挂一个"仅出错时接管"的恢复器；但更简单的做法是直接把抓取循环换成原型形态（单块阻塞收流 + clear_halt + 重发 AcquisitionStart），错误恢复路径完全由自己掌控。
+
+### 数据文件（第⑭轮）
+
+- 原型脚本：`tools/u3v_proto.py`（本机源）、`/home/ztl/u3v_proto.py`（板端运行）
+- 启动流数据：`/home/ztl/u3v_startup.py`（198 条 WriteMem 十六进制）
+- 采集结果：`/tmp/u3v_60.csv`、`/tmp/u3v_90.csv`、`/tmp/u3v_120d.csv`、`/tmp/u3v_300.csv`、`/tmp/u3v_300b.csv`、`/tmp/u3v_final.csv`（列：`ts_ns,nbytes,status`）
+- 分析脚本：`/tmp/gap.py`（空洞统计）、`/tmp/tl2.py`（错误邻域时间线）、`/tmp/win.py`（干净窗口）
+
+## 第⑮轮：C 语言 libusb 探针复刻 SDK 序列 + 恢复延迟逐项拆解（2026-12-03）
+
+### 目标
+
+第⑭轮的 pyusb 原型用"单块阻塞收流"，无法与 SDK 的"多 URB 流水线"直接对比。本轮用 C + libusb 写一个**完全复刻 SDK URB 布局**的探针 `/tmp/u3v_sdkseq.c`，在同一布局下逐项拆解出错后的恢复耗时，判断能否把空洞压到 1 帧。
+
+### 探针能力（`/tmp/u3v_sdkseq.c`，板端编译）
+
+- 复刻 SDK 开场：厂商请求 `0x31/0x0028` → `SET_CONFIGURATION(1)` → 逐条 U3V WriteMem（0x30800/0x30610 pixel format/0x30360 W/0x303a0 H/0x30b04 exposure/0x308d8 0x30918 0x30840 触发/0x62018 leader/0x6202c trailer/0x6201c xfer/0x62020 count/0x62024 final1/0x62028 finalN/0x62004 arm/0x30804 start）。
+- 数据 EP0x83，多块流水线：每帧 = leader + N 个 payload 块 + final + trailer，`nper` 个 URB × `NS` 个 slot。
+- 环境变量：`AW/AH` 分辨率、`TRIG` 触发模式、`CH` 单块大小、`LS/TS` leader/trailer 请求长度、`NS` 流水线 slot 数、`RECOV`(0/2/3/4/5) 恢复变体、`RAWCLEAR`、`STOPVAL`、`NO30800`、`ARVMODE`。
+- 编译：`gcc -O2 -o /tmp/u3v_sdkseq /tmp/u3v_sdkseq.c -lusb-1.0`。
+
+### 基线（1280×1024 BayerGB8，10Hz 外触发，payload=1310720B）
+
+- 6s/60s 均稳定出流，每帧 payload 恒 1310720，`max_gap` 正常时 100.3ms（=1 帧）。
+- 60s 基线约 3~7 个空洞，每个 ~600ms。
+
+### 恢复耗时逐项拆解（每次空洞）
+
+单次 60s 内典型一条：
+
+```
+RECOVERY total=595ms  drain=2ms  stop=0  clear=495ms  wm=8ms  sub=2ms  dev_resync=85ms
+```
+
+| 阶段 | 耗时 | 说明 |
+|---|---|---|
+| drain | ~2ms | 取消/回收在途 URB |
+| **clear_halt（EP0x83）** | **~495ms（偶发 ~1s）** | 出错后第一笔控制传输成功返回（rc=0），但设备延迟 0.5~1s 才应答 |
+| wm（arm + AcquisitionStart） | ~8ms | 两条 WriteMem |
+| submit | ~2ms | 重新提交流水线 URB |
+| dev_resync | ~85ms | 等下一个 10Hz 触发边沿 + 首帧传输 |
+
+### 恢复旁路验证（均无法压缩总时长）
+
+| 变体 | 做法 | 结果 |
+|---|---|---|
+| RECOV=3 | 跳过 clear，只 arm+start | 失败：ep 保持 halted，30s 内 13743 次错误、仅 33 帧 |
+| RECOV=4 | 用厂商请求 `0x31/0x0028` 替代 clear | 失败：30s 17457 错误、0 帧 |
+| RECOV=5 | 先 AcquisitionStop 再 clear | stop 自身卡 ~500ms，随后 clear 仅 448µs → 总时长不变 |
+| RAWCLEAR | 原始 `control_transfer(0x02,0x01,0,EP)` 替代 `libusb_clear_halt` | 耗时相同 ~495ms，排除 libusb 内部开销 |
+| 先提交 URB 再 start | 调整恢复顺序 | dev_resync 仍 ~85ms（本质是等触发相位），总时长不变 |
+
+**结论**：clear 控制传输返回 rc=0（成功），但设备在 stall 后 0.5~1s 才应答；该延迟与 clear 的具体实现、请求类型、先后顺序无关，Host 侧无法压缩（见第⑯轮）。
+
+### 实验 B：改小单次 Payload 传输长度（TRIG=1，60s/组）
+
+| CH（单块） | 布局 nper | frames/60s | holes/60s | 恢复 |
+|---|---|---|---|---|
+| 65536 | 22 | 558 | 7 | ~595ms |
+| 131072 | 12 | 582 | 3 | ~595ms |
+| 262144 | 7 | 546 | 9 | ~595ms |
+| 1048576 | 4 | 571~594 | 3~4 | ~595ms |
+
+- payload 在所有 CH 下均恒为 1310720，布局正确。
+- **小分块不减少 stall**；128K 与 1MB 相当，64K/256K 更差。分块大小不是杠杆。
+
+### 流水线深度 / URB 精确长度（60s/组）
+
+| 变量 | 设置 | holes/60s |
+|---|---|---|
+| NS | 1 / 2 / 3 | 6 / 5 / 1~6（方差极大） |
+| NS | 4 / 6 / 8 | 7 / 5 / 5 |
+| leader/trailer 请求长度 | 52 / 32（精确等于设备声明值） | 3 |
+
+- 加深队列（NS 到 8）不降低 stall 频率；方差主导（同配置 1~9 次/60s）。
+
+### 决定性对照：原厂 MVS SDK 同样丢帧（`/tmp/sdkgap.py`）
+
+同一相机、同样 10Hz 外触发，用 SDK `MV_CC_GetOneFrameTimeout` 连续取流 60s：
+
+```
+SDK frames=564 errs=0 holes=7 max_gap_ms=704.2   （每个洞 ~701~704ms）
+```
+
+- **SDK 自己也是每 ~10s 一次 ~700ms 空洞**，且比自研探针（595ms）更慢约 105ms（≈1 帧）。
+- 说明 stall 是相机固件/USB 链路层面的固有行为，**不是自研实现的缺陷**。
+
+### 本轮结论
+
+1. **恢复下限 ~595ms 无法在 Host 侧压缩**：clear 实测 rc=0 成功、耗时 495ms（偶发 ~1000ms，见第⑯轮），是**设备应答延迟**而非主机超时；再加 85ms 等触发与 ~15ms 控制，三者都已被逐项验证到极限。
+2. **实验 A（同步/异步、Aravis 路径）已排除**：Aravis 0.8.20 在相同寄存器/URB 布局下 0 帧，差异在 Aravis 自身 stream 路径。
+3. **实验 B（改小 Payload 长度）无效**：不减少 stall。
+4. **原厂 SDK 也以 ~700ms/次的频率丢帧** → 空洞的根因不在取流软件；要真正压到 1 帧必须消除 stall 本身（相机固件/链路层）。
+5. 第⑭轮"EPIPE 可压到 ~1 帧 / clear_halt 仅 ~10ms"的结论**未能在多 URB 流水线复现**：本探针下 clear_halt 稳定 ~495ms。差异可能来自 pyusb 单块阻塞收流路径与 SDK 式流水线的错误类型不同，需以本轮数据为准。
+
+### 数据文件（第⑮轮）
+
+- 探针源码：`/tmp/u3v_sdkseq.c`；板端二进制：`/tmp/u3v_sdkseq`
+- SDK 对照脚本：`/tmp/sdkgap.py`
+- 典型抓包：`/tmp/live.txt`(SDK成功会话)、`/tmp/arvmon2-4.txt`(Aravis)、`/tmp/sdkseq1.txt`、`/tmp/sdkseq2.txt`
+- 辅助：`/tmp/capmon.sh`(usbmon 6t)、`/tmp/who.py`(SDK 单帧元数据)
+
+## 第⑯轮：勘误与关键歧义复核（2026-12-03）
+
+针对第⑩/⑬/⑭/⑮轮遗留的四处歧义做了复核，结论如下（前文已就地标注部分修正）。
+
+### 1. xHCI Completion Code 解码错误（已修正）
+
+原 `analyze_xhci_trace.py` **并未做数字解码**，只统计 `xhci_handle_event` 的 `status '...'` 字符串。文档第⑩轮表中的数字曾被手工映射为 Code 12/13，与 Linux 定义不符：
+
+| 字符串 | 正确数值（Linux `xhci.h`） | 第⑩轮原标注 |
+|---|---|---|
+| Short Packet | **13** | —（另列 3266，自相矛盾） |
+| Endpoint Not Enabled Error | 12 | 被标为 Stopped |
+| Short Packet | 13 | 被标为 Context State Error |
+| Context State Error | **19** | 未列出 |
+| Stopped | **26** | 写成 12 |
+
+已重写脚本为**按字符串→数值映射**（`/tmp/analyze_xhci_trace.py`），对现存原始 trace 重算：
+
+```
+/tmp/xhci_trace.txt（第⑨轮，10s，重负载）
+  Success 515 | Short Packet 483(13) | USB Transaction Error 14(4) | Stall Error 1(6)
+
+/tmp/xhci_trace_idle.txt（第⑩轮，空载）
+  Success 4481 | Short Packet 3474(13) | USB Transaction Error 412(4)
+  | Stall Error 41(6) | Stopped 12(26) | Context State Error 9(19)
+```
+
+- 第⑩轮原表（4828/3266/715/52/27/12）**无法由现存 trace 复现**（来自另一次未保存的抓取或手工汇总），已在第⑩轮就地改为上表。
+- 修正后定性结论不变：**Code 4（Transaction Error）是主体，Code 6（Stall）次之，Context State Error 仅 9 次（非 27）**；Code 2（Data Buffer）、Code 5（TRB）仍为 0。
+
+### 2. 第⑭轮 72,472B 的含义（条件不一致）
+
+- `/tmp/u3v_final.csv` 每次 read 长度仅 `52 / 72472 / 4 / 32` → 该轮**每帧 payload = 72,472 B**（10Hz ≈ 0.72 MB/s）。
+- 生产 1280×1024 BayerGB8 每帧 payload = **1,310,720 B**（≈13 MB/s），**相差约 18 倍**。
+- 现在重放同一 `u3v_startup.py` 后读一帧 52B leader 解码为 `0x20=1280 / 0x24=1024 / 0x1c=0x0108000a`，即当前已是 1280×1024 → 说明第⑭轮是在**另一次更小分辨率/不同相机状态**下跑的，其"几乎无错误"**不能**外推到生产。
+
+### 3. 495ms 的性质：是设备应答延迟，不是主机超时
+
+给探针 `recover()` 增加 clear 返回码打印后，60s 抓到 3 次失败：
+
+```
+CLEAR rc=0 raw=0 elapsed=494720us → RECOVERY total=594768us
+CLEAR rc=0 raw=0 elapsed=999756us → RECOVERY total=1098584us
+CLEAR rc=0 raw=0 elapsed=499456us → RECOVERY total=595375us
+```
+
+- `rc=0` 表示 `CLEAR_FEATURE` **控制传输成功完成**（不是返回 -7 超时），且 `libusb_clear_halt` 与 `RAWCLEAR` 行为一致。
+- 因此 ~495ms 是**设备实际应答延迟**，不是主机侧 500ms 超时（Linux `USB_CTRL_SET_TIMEOUT` 为 5000ms）。
+- 但**不是"固定 500ms"**：本次还观测到一次 **~1000ms**。所以更准确的说法是"设备在 stall 后 0.5~1s 才完成 CLEAR_FEATURE"。仍需一次 usbmon 抓 SETUP/STATUS 阶段 + EP0 完成码，确认这 0.5~1s 是设备固件延迟还是 EP0 调度延迟。
+
+### 4. 第⑬轮"SET_FEATURE 导致 500ms"已被推翻
+
+`RAWCLEAR` 直接发原始 `CLEAR_FEATURE` 仍为 ~495ms（见上），跳过 clear 又无法恢复 → **500ms 与 SDK 是否多发 SET_FEATURE 无关**。第⑬轮结论已在原处标注修正。
+
+### 5. 当前仍成立的结论 / 不成立的结论
+
+成立：
+- RK3566 主机侧可重复出现 USB3 事务失败（Code 4 为主），对线材与采集传输形态敏感；空载仍复现（第⑩轮）。
+- 多 URB 流水线（SDK 与自研探针）都会频繁出现 ~600–1100ms 空洞。
+
+不成立/待定：
+- ❌ "故障率是这台 RK3566+相机的固有硬件故障率"——第⑭轮虽有低错误率，但在不同（更小）分辨率下测得，**不能**据此证明"单块阻塞读取能消除错误"。
+- ⏳ "队列深度/URB 提交时序/传输布局 哪一项诱发 Code 4"——第⑮轮 NS=1..8 无单调关系、60s 样本方差大，**尚未拆分**。
+- ⏳ "PHY 眼图余量不足"——Code 4 是宽泛类别（超时/CRC/DPP/Bad PID 都可能），LTSSM 恒 U0 只能说明未掉链，**不能单独证明 PHY**。
+
+### 建议下一步（按本修正后优先级）
+
+1. **同配置（1280×1024、10Hz、同启动寄存器）做"单块阻塞 vs 多 URB 流水线"对照**，每组 ≥10 分钟、交替多轮；统计 **Transaction Error / 每万次 URB**，而非仅帧丢失率。这是唯一能验证"采集形态是否真的改变错误率"的实验。
+2. 抓一次失败时 usbmon 的 CLEAR_FEATURE SETUP/STATUS + EP0 完成码，确认 0.5~1s 是设备固件还是 EP0 调度。
+3. 上述两项完成前，不建议升级内核或购买协议分析仪。
+
+## 第⑰轮：采集形态对照的关键前提——1 个在途 URB 无法发满帧（2026-12-03）
+
+为做"单块阻塞 vs 多 URB 流水线"的同配置对照，给探针加了顺序模式（同一异步 API，但只保留 1 个在途 URB）。结果暴露一个决定性事实：
+
+- **只保留 1 个在途 URB 时，设备每帧只发 72,476 B**（与第⑭轮 pyusb 的 72,472 B 完全一致）；**切回 NS=2 立刻发满 1,310,720 B**。payload 大小竟取决于主机预排队深度。
+- 因此第⑭轮的"几乎无错误"**不是"单块阻塞更优"**，而是它实际只收到约 5.5% 的帧数据（≈0.72 MB/s），**低错误率来自低吞吐**。第⑯轮对第⑭轮的"条件不一致"判断由此闭环。
+- 推论：要接收完整 1280×1024 帧，**必须 ≥2 个在途 URB 流水线**；"1 URB 在途"不是可用的对照形态。
+
+10s 冒烟（1280×1024，均发满 1310720）：
+
+```
+NS=2: frames=100 errs=8  holes=0 payload=1310720/1310720 urbs=408 err_per_10k=196
+NS=3: frames=88  errs=36 holes=2 payload=1310720/1310720 urbs=390 err_per_10k=923
+```
+
+（方差大，需长时对照。）
+
+### 10 分钟交替对照结果（1280×1024，10Hz，payload 全部 1,310,720）
+
+| 轮次 | 配置 | 在途 URB | frames/600s | errs | holes | err/万 URB | recoveries | 恢复均值 | 恢复最大 |
+|---|---|---|---|---|---|---|---|---|---|
+| R1 | NS=2 | 8 | 5747 | 323 | 42 | 138.3 | 44 | 572.9ms | 598.9ms |
+| R1 | NS=3 | 12 | 5850 | 251 | 24 | 106.0 | 25 | 595.6ms | 1096.1ms |
+| R2 | NS=2 | 8 | 5885 | 164 | 19 | 69.1 | 21 | 547.4ms | 599.3ms |
+| R2 | NS=3 | 12 | 5851 | 223 | 24 | 94.3 | 24 | 617.0ms | 1094.6ms |
+| 均值 | NS=2 | 8 | 5816 | — | 30.5 | 103.7 | — | — | — |
+| 均值 | NS=3 | 12 | 5851 | — | 24.0 | 100.1 | — | — | — |
+
+### 结论
+
+1. **在途 URB 深度（8 vs 12）对 Transaction Error 率无显著影响**：err/万 URB 均值 103.7 vs 100.1，落在轮间方差内（NS=2 单轮 69~138）。**排队深度不是杠杆。**
+2. **两种配置都稳定接收约 97% 帧**（5816~5851 / 6000），每 **14~31s** 出现一次 **~600ms 空洞**（≈6 帧），对应 holes×6 的帧损失。
+3. **恢复耗时 ~550~620ms（rc=0 成功）**，NS=3 偶发 ~1.1s 长尾；与第⑮/⑯轮一致。
+4. 结合第⑰轮前提：**"单块阻塞低错误率"是低吞吐假象**（1 URB 在途只收 72KB/帧）。因此 1280×1024 满帧条件下，**不存在"更优的采集形态"**——错误由设备/链路/触发条件主导，host 侧提交方式改变不了错误率。
+5. 要把空洞从 ~6 帧压到 ~1 帧，**必须消除 stall 本身**（链路/固件/LPM/线材/供电层），或改由应用层容忍；host 软件路线已到边界。
