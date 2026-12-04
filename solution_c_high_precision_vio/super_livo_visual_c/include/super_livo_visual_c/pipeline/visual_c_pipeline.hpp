@@ -220,6 +220,12 @@ class VisualCPipeline {
   // Iteration25：视觉引导的世界系 IMU 残差偏置学习率（仅高内点 kDiff 帧）。
   // 0=关闭；Retail 实测 0.02 最佳（APE 7.90→5.12）。
   double vbias_alpha_{0.02};
+  double vbias_t0_{0.0};
+  bool vbias_t0_set_{false};
+  // VIO 对齐后学习预热（秒）：起步段视觉/IMU 尺度尚未稳定，过早学习会把
+  // 大残差写进偏置（i27 实测污染 10-30s，RPE_t1 0.886）。
+  double vbias_warm_{20.0};
+  int vbias_inlier_min_{40};
   int pyr_levels_{4};          // 金字塔层数（DSO 原版 6：覆盖大视差）
   long stat_rot_gate_{0};
   long stat_prop_no_imu_{0};   // propagateTo IMU 覆盖不足（旋转不推进）

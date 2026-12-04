@@ -131,6 +131,8 @@ void VisualCPipeline::loadParameters(ParamSource& p) {
   rot_gate_deg_ = p.getDouble("vio.rot_gate_deg", 1.0);
   imu_rot_weight_ = p.getDouble("vio.imu_rot_weight", 100.0);
   vbias_alpha_ = p.getDouble("vio.vbias_alpha", 0.02);
+  vbias_warm_ = p.getDouble("vio.vbias_warm", 20.0);
+  vbias_inlier_min_ = p.getInt("vio.vbias_inlier_min", 40);
 
   // ---- 输出 ----
   enable_tf_ = p.getBool("odom.enable_tf", false);
@@ -853,8 +855,18 @@ void VisualCPipeline::setPropRef(const Eigen::Isometry3d& T_w_i, double stamp,
       // dv_raw，后者把步态加速度当偏置吃掉）。α=0.02 慢更新，|b|≤1.5。
       const char* vb_env = std::getenv("VC_VBIAS");
       const double alpha_vb = vb_env ? std::atof(vb_env) : vbias_alpha_;
+      const char* vi_env = std::getenv("VC_VBIAS_INL");
+      const int inl_min = vi_env ? std::atoi(vi_env) : vbias_inlier_min_;
+      const char* warm_env = std::getenv("VC_VBIAS_WARM");
+      const double warm_rel = warm_env ? std::atof(warm_env) : vbias_warm_;
+      // 预热以首个 VIO 帧时间为原点（t_rel 由日志外部对照，无需硬编码 bag T0）
+      if (stage_ == Stage::kVio && !vbias_t0_set_) {
+        vbias_t0_ = stamp;
+        vbias_t0_set_ = true;
+      }
       if (stage_ == Stage::kVio && alpha_vb > 0.0 &&
-          visual_inliers >= 40 && dt > 0.03 && dt < 0.2) {
+          stamp - vbias_t0_ >= warm_rel && visual_inliers >= inl_min &&
+          dt > 0.03 && dt < 0.2) {
         std::vector<ImuSample> seg;
         if (imu_buf_.range(prop_ref_stamp_, stamp, seg) && seg.size() >= 3) {
           Eigen::Vector3d bg = Eigen::Vector3d::Zero();
