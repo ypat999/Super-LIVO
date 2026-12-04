@@ -506,6 +506,10 @@ void VisualCPipeline::reanchorVisualMap(const PyramidPtr& pyr, double stamp,
   // 旧规则"基线最大者、上限 3.0m"在饿死段被两处实测否决：基线漂到 4-12m
   // 全部超上限 → 无参考 → 重建永久推迟。现接受 [0.06, 6.0]m 并优先选深度
   // 可观测性最好的 ~1.5m（过大基线遮挡/出画风险高，纯最大基线并不优）。
+  // Iteration18 F2"时间最近优先"已否决（i18v3）：err min 25.9→0.5 证明相对
+  // 位姿质量改善，但近基线深度分辨率不足，重建产出仍个位数/550 点，全局
+  // track_ok 736→466、landmarks 52→9——死推段真正缺的不是"旧参考"，是位姿
+  // 发散本身（[100,120) kf 行 flow>60px 占 62%，初值错 → 匹配全灭）。
   KfPtr ref;
   double ref_baseline = 0.0;
   int n_blk = 0;
@@ -1003,11 +1007,16 @@ int VisualCPipeline::accumulateLandmarksToDump() {
   // 累积到 pcd_hist_，关机时合并导出，使点云覆盖指标可测。
   if (!estimator_) return 0;
   int added = 0;
+  int n_pool = 0, n_mature = 0, n_depth_ok = 0, n_host_ok = 0;
   for (const auto& kv : estimator_->landmarks) {
     const LmPtr& lm = kv.second;
-    if (!lm || !lm->in_backend || !lm->mature || lm->rho <= 0.0) continue;
+    if (!lm) continue;
+    ++n_pool;
+    if (!lm->in_backend || !lm->mature || lm->rho <= 0.0) continue;
+    ++n_mature;
     const double depth = 1.0 / lm->rho;
     if (depth < stereo_opt_.min_depth || depth > stereo_opt_.max_depth) continue;
+    ++n_depth_ok;
     KfPtr host;
     for (const auto& kf : estimator_->window) {
       if (kf->id == lm->host) {
@@ -1016,11 +1025,16 @@ int VisualCPipeline::accumulateLandmarksToDump() {
       }
     }
     if (!host) continue;
+    ++n_host_ok;
     const Eigen::Vector3d p_w = host->T_w_i * (T_i_c_ * (lm->bearing * depth));
     if (!pcd_hist_keys_.insert(voxelKey(p_w)).second) continue;
     pcd_hist_.emplace_back(p_w.cast<float>());
     ++added;
   }
+  // i17 诊断：PCD 只有 52 点的逐级过滤归因（池内 → 成熟 → 深度 → host 在窗）。
+  logf(LogLevel::kInfo,
+       "[pcd] 累积：池=%d 成熟=%d 深度有效=%d host在窗=%d 新增=%d 历史合计=%zu",
+       n_pool, n_mature, n_depth_ok, n_host_ok, added, pcd_hist_.size());
   return added;
 }
 
@@ -1048,34 +1062,44 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   for (const auto& kv : estimator_->landmarks) {
     const LmPtr& lm = kv.second;
     if (!lm->in_backend) continue;
+    // Iteration18 候选规则实验结论：放宽观测来源已否决。
+    // i18v1（窗口内任意 KF）：40s 级陈旧观测混入 → behind=11302、flow 中位
+    // 146px、ok 736→146、PCD 52→0；i18v2（年龄≤2 KF）：起步段 base≈0 退化
+    // 几何下 stale 点把 GN 拉进 affine 饱和（kf11 a=0.300/b=80、flow=152），
+    // 崩溃从 kf~40 提前到 kf~11、ok→86。latest_kf 新鲜观测是光度跟踪初值
+    // 质量的核心，真正的点池崩溃杠杆在 reanchor 重建失败（见 F2）。
+    const Landmark::Obs* obs_use = nullptr;
     for (const auto& o : lm->obs) {
-      if (o.kf != latest_kf_->id) continue;
-      // host KF 当前位姿
-      KfPtr host;
-      for (const auto& kf : estimator_->window) {
-        if (kf->id == lm->host) {
-          host = kf;
-          break;
-        }
+      if (o.kf == latest_kf_->id) {
+        obs_use = &o;
+        break;
       }
-      if (!host) continue;
-      // 深度未成熟（rho<=0 哨兵）或超界：无法光度 warp，参与跟踪必产生
-      // projection 失败（实测 top20 失败地标全为 rho=-1，占失败 56%）。
-      const double depth = lm->rho > 0.0 ? 1.0 / lm->rho : 0.0;
-      if (depth < stereo_opt_.min_depth || depth > stereo_opt_.max_depth) {
-        continue;
-      }
-      DirectTracker::TrackPoint tp;
-      tp.T_w_c = host->T_w_i * T_i_c_;
-      tp.bearing = lm->bearing;
-      tp.rho = lm->rho;
-      tp.host_pyr = host->pyr.get();  // host 按层采样图案色
-      for (int k = 0; k < kPatternSize; ++k) tp.color[k] = lm->host_color[k];
-      tp.uv_ref = o.uv;
-      points.push_back(std::move(tp));
-      point_lms.push_back(lm->id);
-      break;
     }
+    if (!obs_use) continue;
+    // host KF 当前位姿
+    KfPtr host;
+    for (const auto& kf : estimator_->window) {
+      if (kf->id == lm->host) {
+        host = kf;
+        break;
+      }
+    }
+    if (!host) continue;
+    // 深度未成熟（rho<=0 哨兵）或超界：无法光度 warp，参与跟踪必产生
+    // projection 失败（实测 top20 失败地标全为 rho=-1，占失败 56%）。
+    const double depth = lm->rho > 0.0 ? 1.0 / lm->rho : 0.0;
+    if (depth < stereo_opt_.min_depth || depth > stereo_opt_.max_depth) {
+      continue;
+    }
+    DirectTracker::TrackPoint tp;
+    tp.T_w_c = host->T_w_i * T_i_c_;
+    tp.bearing = lm->bearing;
+    tp.rho = lm->rho;
+    tp.host_pyr = host->pyr.get();  // host 按层采样图案色
+    for (int k = 0; k < kPatternSize; ++k) tp.color[k] = lm->host_color[k];
+    tp.uv_ref = obs_use->uv;
+    points.push_back(std::move(tp));
+    point_lms.push_back(lm->id);
   }
 
   // ---- 跟踪（初值：IMU 陀螺传播 + 匀速外推；旋转带 IMU 先验）----
