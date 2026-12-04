@@ -62,7 +62,9 @@ TrackResult DirectTracker::track(const std::vector<TrackPoint>& points,
   const Eigen::Matrix3d R_prior = T_w_c_init.linear();
 
   const int kCount = static_cast<int>(TrackFailReason::kCount);
-  result.uvs.resize(points.size());
+  // 注意：resize 会对 Eigen::Vector2d 走用户默认构造（系数不清零），非内点
+  // 的 uv 是未初始化垃圾 → 诊断指纹被污染。改 assign 零填充。
+  result.uvs.assign(points.size(), Eigen::Vector2d::Zero());
   result.inlier.assign(points.size(), false);
   result.fail_reason.assign(points.size(),
                             static_cast<std::uint8_t>(TrackFailReason::kNone));

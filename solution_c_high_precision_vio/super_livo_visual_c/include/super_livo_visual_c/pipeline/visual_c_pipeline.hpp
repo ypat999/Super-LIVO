@@ -22,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <Eigen/Core>
@@ -115,12 +116,23 @@ class VisualCPipeline {
   bool propagateTo(double stamp, Eigen::Isometry3d& T_w_i_out,
                    Eigen::Matrix3d* dR_gyro_out = nullptr,
                    double* sigma_rot_out = nullptr);
-  /// 更新传播基准（成功帧用跟踪位姿，失败帧用传播位姿也推进，避免初值冻结）。
-  void setPropRef(const Eigen::Isometry3d& T_w_i, double stamp, bool observed);
+  /// 更新传播基准。速度更新分三种（Iteration8c）：
+  ///   kDiff  —— 健康跟踪帧，位姿差分定速；
+  ///   kKeep  —— imu_dominant / 重建帧：平移不可信但速度不应衰减（8b 实测
+  ///             衰减把死推速度 20 帧打到 ~0 → 位置冻结 → 基线<0.06m →
+  ///             重建永久"无参考"→ 后 100s 零 KF 零地标）；
+  ///   kDecay —— 完全失败帧：速度缓慢衰减，防匀速外推发散。
+  ///   kImu   —— 点池全灭失败帧：速度锚定 IMU 预积分增量（Iteration11）：
+  ///             v(t1) = v(t0) + ∫(R·f + g_w)dt，加计直接量测速度变化，
+  ///             不依赖视觉差分/BA，杜绝 kKeep 无限冻结。
+  enum class VelMode { kDiff, kKeep, kDecay, kImu };
+  void setPropRef(const Eigen::Isometry3d& T_w_i, double stamp, VelMode mode);
   void onKeyframeCreated(const KfPtr& kf, const std::vector<LmId>& tracked_lms,
                          const TrackResult& tr);
   void tryAlign();
   void applyAlignment(const AlignResult& r);
+  // 静止段重力方向经陀螺积分传播到对齐窗口首 KF（VO 世界系）。失败返回 false。
+  bool stillGravityRef(Eigen::Vector3d& g_vo_ref) const;
   void publishPose(const Eigen::Isometry3d& T_w_i, double stamp, bool initialized);
   void logf(LogLevel lv, const char* fmt, ...) const;
 
@@ -162,12 +174,32 @@ class VisualCPipeline {
   double last_pose_stamp_{0.0};
   Eigen::Isometry3d last_T_w_i_{Eigen::Isometry3d::Identity()};
   bool last_pose_valid_{false};
+  // 8f 诊断：上一帧发布位姿（跳变检测用）
+  Eigen::Isometry3d last_pub_T_w_i_{Eigen::Isometry3d::Identity()};
+  double last_pub_stamp_{0.0};
   // ---- 帧间传播基准（成功帧与失败帧都推进）----
   Eigen::Isometry3d prop_ref_T_w_i_{Eigen::Isometry3d::Identity()};
   double prop_ref_stamp_{0.0};
   Eigen::Vector3d prop_ref_vel_w_{Eigen::Vector3d::Zero()};
+  // 死推加速度残差偏置·世界系（Iteration13，单位 m/s²）：stance 帧观测
+  // dv_raw/dt（真实 Δv≈0 ⇒ 该值 = g_est−g_true + ba 投影，重力对齐残差
+  // 1.36° 实测世界系常量 [-2.33,0.03,-0.03] m/s²），低通跟踪，每帧在预积分
+  // 内扣除（dv − b·dt）——补偿作用不依赖 stance 检出率（Iteration11 速度
+  // 级偏置在 stance 仅 3% 的 [110,125]s 无法收敛）。世界系观测无需 Rᵀ、
+  // 不被姿态变化稀释（Iteration12 体系系模型的残余问题）；applyAlignment
+  // 时随世界系旋转同步变换。
+  Eigen::Vector3d anchor_ba_w_{Eigen::Vector3d::Zero()};
   double last_a_{1.0}, last_b_{0.0};
   int consec_fail_{0};  // 连续跟踪失败数（超阈重做 bootstrap）
+  // 重建"无可用参考 KF"连续推迟计数（Iteration8c）：窗口 KF 基线全部超
+  // [0.06,6.0]m 时参考门永远选不到 → 推迟无终止条件（8b 实测基线漂到 17m
+  // 后重建推迟至轨迹结束）。连续 3 次即认定旧窗口整体失效，锚重建兜底。
+  int reanchor_noref_streak_{0};
+  // 重建"新地标不足 30"连续推迟计数（Iteration8d）：位姿失配时光度搜索凑不
+  // 齐新点是常态（8d 实测推迟 80+ 次，每 10 帧 retry 一次直到轨迹结束）——
+  // "下帧重试"没有终止条件。连续 4 次低产推迟即强制提交重建：锚重置到当前
+  // 位姿后光度搜索从最新位姿重新开始，零新点也可提交（空窗期死推衔接）。
+  int reanchor_lownew_streak_{0};
   // TUM 落盘开关：bootstrap 占位帧（Identity）不进轨迹，否则 bootstrap→锚定
   // 切换处会出现 120° 级轨迹撕裂污染 RPE（Iteration7 run1 实测）。
   bool tum_active_{false};
@@ -187,6 +219,16 @@ class VisualCPipeline {
   // 污染到 0.056 rad/s（真实 0.003），propagateTo 用错 bg → 旋转 HF 主因。
   Eigen::Vector3d bg_init_{Eigen::Vector3d::Zero()};
   bool bg_init_valid_{false};
+  // 静止段加计均值（Iteration14）：f_body = -Rᵀ·g_true（m/s²），实测倾角
+  // 仅 1.1°。用途：VO 阶段 kImu 的重力方向先验 g_w = -g·f_body_norm（世界
+  // 系=初始体系，T_w_i0=Identity）；bootstrap T_w_i0 旋转已回滚（1.1° 初值
+  // 扰动会把运行推入混沌分支，i14v5 实测大回退）。
+  Eigen::Vector3d acc_init_{Eigen::Vector3d::Zero()};
+  bool acc_init_valid_{false};
+  // acc_init_ 测量窗末端时间戳（Iteration15）：陀螺积分传播静止段重力方向到
+  // 对齐窗口首 KF 的起点（拿起设备旋转使 acc_init_ 原始方向过时 ~90°，
+  // i15v5 实测）。
+  double acc_init_stamp_{0.0};
   int vio_dbg_frames_{0};  // 对齐后逐帧诊断打印剩余次数（Iteration4 调试）
   KfPtr latest_kf_;
   bool align_logged_{false};
@@ -201,6 +243,29 @@ class VisualCPipeline {
   // 逐地标失败计数（识别少数长期失效地标占满失败数）
   std::unordered_map<LmId, long> lm_fail_count_;
   std::unordered_map<LmId, std::uint8_t> lm_fail_reason_;
+  // ---- Iteration8：点池死点清理 ----
+  // 连续 N 帧跟踪失败的地标已失效（host 图像陈旧/深度错），却仍占候选池：
+  // 实测 top-20 老点每点连续失败 ~1150 次（rho 0.4-0.8m 永久 projection 失败），
+  // 把失败原因直方图污染成 68% projection，且在 imu_dominant 主导期把有效
+  // 新点挤出 max_track_points 抽样窗口。清理 = 恢复"池里都是可跟点"。
+  static constexpr int kPoolCleanConsecFail = 8;  // 连续失败帧数阈值
+  std::unordered_map<LmId, int> lm_consec_fail_;
+  long stat_pool_retired_{0};
+  long stat_pool_clean_events_{0};
+
+  /// VIO 期把死推速度同步为 BA 估计的窗口末速度（8b）：曝光跳变段的视觉
+  /// 差分速度方向错误，沿错误方向积分会让重建 searchDepth 结构性全灭
+  /// （err=1e18、n_new=0 → 永久推迟重建）。BA 速度是最后可信的平移源。
+  void syncPropVelFromBA();
+
+  /// Iteration8f：清池前把当前成熟地标累积进历史点云（0.05m 体素去重）。
+  int accumulateLandmarksToDump();
+  /// Iteration8f：导出 pcd_hist_（历史累积 + 现池）为世界系 XYZ PCD。
+  int writeLandmarksPcd(const std::string& path) const;
+
+  // ---- 历史地标点云（Iteration8f）----
+  std::vector<Eigen::Vector3f> pcd_hist_;
+  std::unordered_set<std::uint64_t> pcd_hist_keys_;
 
   /// 落盘 track_fail_stats.csv（shutdownAndSave 时调用，worker 已排空）。
   void dumpTrackDiagnostics();

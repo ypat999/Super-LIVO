@@ -46,9 +46,14 @@ class PhotometricFactor
   bool Evaluate(double const* const* params, double* residuals,
                 double** jacobians) const override {
     const bool want_jac = (jacobians != nullptr);
-    auto fillInvalid = [&](double value) {
+    // 非法路径（rho≤1e-6 / 深度退化 / 参数非法）：残差与雅可比全零——该观测
+    // 无信息。历史上这里写 1e4/1e3 级伪残差（零雅可比）：不提供几何信息，却
+    // 抬高 trust region λ、压制有效步长，导致 BA 速度约束失效（Iteration15
+    // 根因）。非法观测应在 buildProblem/marginalizeOne 预过滤（outlier_count++），
+    // 此处仅兜底保证零贡献。
+    auto fillInvalid = [&](double /*value*/) {
       for (int k = 0; k < kPatternSize; ++k) {
-        residuals[k] = value * inv_sigma_;
+        residuals[k] = 0.0;
         if (!want_jac) continue;
         if (jacobians[0]) {
           Eigen::Map<Eigen::Matrix<double, kPatternSize, 7, Eigen::RowMajor>>(

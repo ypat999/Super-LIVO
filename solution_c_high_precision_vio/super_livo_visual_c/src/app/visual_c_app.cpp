@@ -358,7 +358,10 @@ int main(int argc, char** argv) {
           const auto cv_ptr =
               cv_bridge::toCvCopy(img, sensor_msgs::image_encodings::BGR8);
           if (cv_ptr && !cv_ptr->image.empty()) {
-            pipeline->submitImage(cv_ptr->image, stamp);
+            // 必须把图像 buffer 作为 keepalive 传入：ev.image 是浅拷贝，cv_ptr
+            // 在本作用域结束即析构 → worker 线程会读到已释放内存（use-after-
+            // free）→ 随机坏帧 → run-to-run 结果分叉（实测同码 kf 60~347）。
+            pipeline->submitImage(cv_ptr->image, stamp, cv_ptr);
           }
         }
         ++n_img;

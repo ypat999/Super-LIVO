@@ -38,12 +38,31 @@ ros2 bag play <bag_path>
 | 方向 | 话题 | 类型 |
 |------|------|------|
 | 订阅 | `image_topic`（默认 `/left_camera/image`） | `sensor_msgs/Image` |
-| 订阅 | `imu_topic`（默认 `/livox/imu`） | `sensor_msgs/Imu` |
+| 订阅 | `imu_topic`（默认 `/livox/imu`，Mid-360 内置 IMU） | `sensor_msgs/Imu` |
 | 发布 | `super_livo_visual_c/odom` | `nav_msgs/Odometry`（frame: world→imu） |
 | 发布 | `super_livo_visual_c/path` | `nav_msgs/Path`（frame: world） |
 | TF   | `world` → `imu` | `geometry_msgs/TransformStamped`（`odom.enable_tf`） |
 
 图像时间戳口径与 A/B 方案一致：`stamp = header.stamp + img_time_offset`。
+
+### 输出能力一览
+
+当前对外输出：
+
+- **位姿**：odom 话题（pose 部分）+ path + TF + TUM 落盘（`odom.tum_save_dir`，
+  格式 `timestamp tx ty tz qx qy qz qw`，IMU 体位姿 T_w_i，秒）。
+- **诊断日志**：log 回调（跟踪质量、BA cost、对齐诊断、速度差分决策等）。
+
+内部已估计、尚未导出（导出均为小改动）：
+
+- **速度**：滑窗 KF 速度 `v`（VIO 模式下有效）与传播参考速度——可填入
+  Odometry.twist 或追加 TUM 8 列。
+- **IMU bias**：每 KF 的 `bg/ba`（陀螺/加计零偏）。
+- **曝光仿射参数**：每 KF 的 `affine_a/b`。
+- **稀疏点云**：地标池为 host-KF + 单位射线 + 逆深度（1/z）参数化，
+  `p_w = T_w_host · (bearing / rho)` 即得 world 系 3D 点；可发布
+  `PointCloud2`（带 host 图案灰度作 intensity）或退出时落 PLY。
+  注意是**稀疏**视觉地标（活跃点 ~1200 上限量级），非激光稠密点云。
 
 ## 输出
 
@@ -164,6 +183,32 @@ bootstrap 单窗口 IMU 定尺度经实测证明物理不可行（匀速段 Δp�
 尺度由对齐器多窗口闭式解负责。详见 super_livo_visual_c/ITERATION_LOG.md 迭代 3。
 
 单元测试现为 8 套件 / 30 用例，全部通过。
+
+### 迭代 15 后（2026-12-04，同口径全量回放，2 连跑确定性通过）
+
+| 指标 | 迭代 15 | 迭代 3 |
+|------|---------|--------|
+| APE RMSE（align+scale） | **6.363 m** | 9.15 m |
+| track_ok / track_fail | 646 / 600 | 152 / 1200 |
+| KF 数 | 58 | 30 |
+| RPE trans d0.5 / rot d0.5 | 0.323 m / 1.021° | — |
+| 对齐 scale | 0.3615 | 0.173 |
+| 对齐保持 | 全程 kVio | 全程 kVio |
+
+本迭代三项修复（详见 ITERATION_LOG.md Iteration 15）：
+
+1. **非法投影观测预过滤**：BA 中 z≤0/出界观测产生零雅可比伪残差（O(1e4)）
+   污染 trust region、压制速度/尺度更新 → 预过滤后 APE 8.73→6.32。
+2. **IMU 缓冲 keep_sec 裁剪致因子 miss**：VIO 滑窗 KF 跨度在死推/重建期可达
+   40s+，keep<滑窗跨度时老 KF 的 IMU 段被裁 → IMU 因子样本缺失、传播漂移。
+   现全保留（~0.8MB），`[imu-cost] miss=0`。
+3. **重力方向约束证伪回退**：陀螺传播参照本身偏 8.78°（pair 级 IMU 残差是
+   自由解的 2.5 倍），约束钉死错误方向导致速度崩坏 → 已回退，保留 δ 诊断
+   日志；参照精度 <2° 验证前不启用。
+
+遗留（下一迭代入口）：①对齐平移激励门控——真值静止段启动 VIO 注入假速度
+1.29 m/s → [0,10) 假位移 7.55m、全局尺度膨胀 2.8×（scale 0.36）；
+②陀螺传播参照 8.78° 误差溯源；③[50,70)/[100,125) 累积漂移 8-9m。
 
 ## 已知风险与限制
 

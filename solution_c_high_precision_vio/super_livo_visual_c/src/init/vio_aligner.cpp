@@ -1,6 +1,7 @@
 #include "super_livo_visual_c/init/vio_aligner.hpp"
 
 #include <cmath>
+#include <limits>
 
 #include <Eigen/SVD>
 
@@ -115,6 +116,8 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
   // 相邻 KF 位移≈0）。改为在 VO 单位下先解重力向量，再用重力幅度反解尺度
   //   s = g_norm / |g_vo|，
   // Δv 方程中的 g·Δt 项会解除速度-重力简并，使该解唯一。
+  // 注意：弱激励窗口下 g_vo 方向近秩亏（i15 实测 cond=inf），min-norm 解的
+  // 方向由数值噪声决定——诊断字段 g_vo/cond 用于事后核查方向残差。
   const int nx = 3 + 3 * m;  // [g_vo(3), v_0..v_{m-1}]
   Eigen::MatrixXd A(6 * static_cast<int>(pairs.size()), nx);
   Eigen::VectorXd b(6 * static_cast<int>(pairs.size()));
@@ -150,6 +153,15 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
     out.fail_reason = "bad gravity";
     return out;
   }
+  // Iteration15 诊断导出：g_vo 与条件数（σmax/σmin）。
+  out.g_vo = g_vo;
+  {
+    const auto& sv = svd.singularValues();
+    if (sv.size() > 0) {
+      const double smin = sv(sv.size() - 1);
+      out.cond = smin > 1e-12 ? sv(0) / smin : std::numeric_limits<double>::infinity();
+    }
+  }
   // 尺度由重力幅度反解：VO 单位下重力为 g_vo，真实重力为 gravity_norm ⇒
   // 1 VO 长度单位 = gravity_norm/|g_vo| 米。
   const double s = opt_.gravity_norm / gnorm_vo;
@@ -176,6 +188,64 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
   out.v.resize(static_cast<size_t>(m));
   for (int k = 0; k < m; ++k) {
     out.v[static_cast<size_t>(k)] = s * x.segment<3>(3 + 3 * k);
+  }
+
+  // ---- 方向约束重解（Iteration15 根因修复）----
+  // 自由解的方向被起步行走的重力-加速度简并污染（实测倾斜 8.78°，参照精度
+  // ~1°）。固定 g 方向为陀螺传播参照，未知量改为 [α, v_0..v_{m-1}]：
+  //   Δp 方程系数：α 列 = −½Δt²·R_iᵀ·ĝ_ref；Δv 方程：α 列 = −Δt·R_iᵀ·ĝ_ref
+  // 验证 α 与自由解幅值一致性（>25% 偏差=参照或数据异常，回退自由解）。
+  if (opt_.has_g_dir_ref) {
+    const Eigen::Vector3d g_hat = opt_.g_dir_ref.normalized();
+    const int nxc = 1 + 3 * m;  // [α, v_0..v_{m-1}]
+    Eigen::MatrixXd Ac(row, nxc);
+    Eigen::VectorXd bc(row);
+    Ac.setZero();
+    bc.setZero();
+    int rr = 0;
+    for (const auto& p : pairs) {
+      const Eigen::Vector3d giT = p.RiT * g_hat;
+      const int cvi = p.vi - 2;  // v_k 在 [α, v...] 布局中的起始列
+      const int cvj = p.vj - 2;
+      Ac.block<3, 1>(rr, 0) = -0.5 * p.dt * p.dt * giT;
+      Ac.block<3, 3>(rr, cvi) = -p.dt * p.RiT;
+      bc.segment<3>(rr) = p.pre->dp - p.RiT * (p.pj - p.pi);
+      rr += 3;
+      Ac.block<3, 1>(rr, 0) = -p.dt * giT;
+      Ac.block<3, 3>(rr, cvi) = -p.RiT;
+      Ac.block<3, 3>(rr, cvj) = p.RiT;
+      bc.segment<3>(rr) = p.pre->dv;
+      rr += 3;
+    }
+    Eigen::JacobiSVD<Eigen::MatrixXd> svdc(Ac,
+                                           Eigen::ComputeThinU | Eigen::ComputeThinV);
+    const Eigen::VectorXd xc = svdc.solve(bc);
+    const double alpha = xc(0);
+    const bool alpha_ok = xc.allFinite() && std::isfinite(alpha) &&
+                          alpha > 5.0 && alpha < 20.0 &&
+                          std::abs(alpha - gnorm_vo) / gnorm_vo < 0.25;
+    if (alpha_ok) {
+      const double s_c = opt_.gravity_norm / alpha;
+      if (std::isfinite(s_c) && s_c > 0.02 && s_c < 100.0) {
+        bool v_ok = true;
+        for (int k = 0; k < m; ++k) {
+          const Eigen::Vector3d v_vo = xc.segment<3>(1 + 3 * k);
+          if (!v_vo.allFinite() || (s_c * v_vo).norm() > 50.0) {
+            v_ok = false;
+            break;
+          }
+        }
+        if (v_ok) {
+          out.g_vo_free = g_vo;
+          out.s = s_c;
+          out.g_vo = alpha * g_hat;
+          out.R_g = rotationBetween(out.g_vo, Eigen::Vector3d(0.0, 0.0, -1.0));
+          for (int k = 0; k < m; ++k) {
+            out.v[static_cast<size_t>(k)] = s_c * xc.segment<3>(1 + 3 * k);
+          }
+        }
+      }
+    }
   }
   return out;
 }

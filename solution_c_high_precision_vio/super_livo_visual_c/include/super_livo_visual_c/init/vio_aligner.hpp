@@ -29,6 +29,13 @@ struct AlignOptions {
   int min_pairs{3};            // 最少相邻对数（≥3 → ≥4 KF）
   double max_gravity_err{0.05};
   int bg_gn_iterations{8};
+  // Iteration15 根因修复：起步行走的重力-加速度简并使自由闭式解 g 方向倾斜
+  // 8.78°（参照=静止段重力经陀螺积分传播到窗口首 KF，只含旋转、对简并免疫，
+  // 精度 ~1°），幽灵水平加速度 1.5 m/s² → ba 饱和 → 传播漂移 → 跟踪崩解。
+  // 提供该参照后按它固定方向、只解幅值 α 与速度的联合线性系统；参照缺失
+  // 时回退自由解。
+  Eigen::Vector3d g_dir_ref{Eigen::Vector3d::Zero()};
+  bool has_g_dir_ref{false};
 };
 
 struct AlignResult {
@@ -40,6 +47,13 @@ struct AlignResult {
   // 闭式解本来就算出了 v_0..v_m，必须导出：进入 kVio 时若把 v 留成 0，
   // IMU 因子残差会瞬间放大十几倍，BA 会把位姿拉坏。
   std::vector<Eigen::Vector3d> v;
+  // Iteration15 诊断：闭式解 VO 系重力向量与线性方程组条件数。
+  // δ(g_vo, acc 静止段参照) 反向（~171°）且 |rv| 自洽 → 自洽性检查对 g 绝对
+  // 方向不敏感（Rg 由 g_vo 构造，恒有 Rgᵀ·g_new = s·g_vo），必须用独立参照。
+  Eigen::Vector3d g_vo{Eigen::Vector3d::Zero()};
+  double cond{0.0};  // σmax/σmin（inf=退化）
+  // 方向约束生效时的自由解 g_vo（验证 α 一致性与事后倾斜证据用；未约束时为 0）。
+  Eigen::Vector3d g_vo_free{Eigen::Vector3d::Zero()};
   std::string fail_reason;
 };
 

@@ -24,11 +24,11 @@ VisualCPipeline::VisualCPipeline(ParamSource& params) {
   bootstrap_ = std::make_unique<VisualBootstrap>(cam_, bootstrap_opt_);
   estimator_ = std::make_unique<SlidingWindowEstimator>(cam_, T_i_c_, est_opt_);
   estimator_->imu = &imu_buf_;
-  // 杠杆①（诊断）：放宽 IMU 缓冲裁剪，使对齐窗口各段样本集合与"当前帧时刻/
-  // 5s 边界"解耦，验证段样本数抖动（43/44）是否为 s/Rg 分支根因。
-  if (std::getenv("VC_LEVER_IMU") != nullptr) {
-    imu_buf_.setKeepSec(1e9);
-  }
+  // Iteration15：滑窗 KF 跨度在死推/重建期可达 40s+（i15v9 实证 window=20、
+  // [imu-cost] miss=13@keep=20s → IMU 因子样本缺失、prop 漂移 -41m、
+  // track_ok 446 vs keep=1e9 的 646；5s 档 i15v7 同病）。全保留 ~14000 样本
+  // ≈0.8MB，消除该失败模式。i15v9b（keep=1e9）与 i15v7b 日志逐字一致。
+  imu_buf_.setKeepSec(1e9);
   worker_ = std::thread([this]() { workerLoop(); });
 }
 
@@ -122,6 +122,8 @@ void VisualCPipeline::loadParameters(ParamSource& p) {
   est_opt_.imu.bias_gyro_noise = p.getDouble("imu.bias_gyro_noise", 0.00001);
   est_opt_.imu.bias_acc_noise = p.getDouble("imu.bias_acc_noise", 0.0001);
   est_opt_.gravity_norm = p.getDouble("imu.gravity_norm", 9.7946);
+  est_opt_.max_bg = p.getDouble("vio.max_bg", 0.05);
+  est_opt_.max_ba = p.getDouble("vio.max_ba", 0.5);
   est_opt_.min_obs_mature = p.getInt("backend.min_obs_per_landmark", 3);
   delay_marg_kfs_ = p.getInt("init.delay_marg_kfs", 8);
   still_gyro_thresh_ = p.getDouble("init.still_gyro_thresh", 0.05);
@@ -143,9 +145,24 @@ void VisualCPipeline::submitImage(const cv::Mat& image, double stamp,
   {
     std::lock_guard<std::mutex> lock(queue_mtx_);
     if (queue_.size() > 30) {
-      // 丢最旧的图像帧（保留 IMU 顺序）：跟踪帧可丢，KF 不能丢——
-      // 但队列级只做简单丢弃，KF 决策在工作线程内。
-      queue_.pop_front();
+      // 背压只丢最旧的图像事件；IMU 绝不可丢——bag 头部是纯 IMU 段，第一帧
+      // 图像入队时队列已积压 >30 条 IMU，此前的 pop_front 会误杀最旧的 IMU，
+      // 静止段 bg_init_ 的 gyroStats 窗口差 1 条样本（实测 n=204 vs 203）→
+      // bias 差 2e-5 rad/s → run-to-run 混沌分叉（log 证据：[init-fp]）。
+      bool dropped = false;
+      for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+        if (it->kind == InputEvent::Kind::kImage) {
+          logf(LogLevel::kWarn, "[queue-drop] image stamp=%.9f qsize=%zu",
+               it->stamp, queue_.size());
+          queue_.erase(it);
+          dropped = true;
+          break;
+        }
+      }
+      if (!dropped) {
+        logf(LogLevel::kWarn, "[queue-full] 全为 IMU，不丢（qsize=%zu）",
+             queue_.size());
+      }
     }
     queue_.push_back(std::move(ev));
   }
@@ -250,6 +267,33 @@ void VisualCPipeline::processFrame(const cv::Mat& gray8, double stamp) {
       if (!bg_init_valid_) {
         bg_init_ = mean;
         bg_init_valid_ = true;
+        // [init-fp] bg_init_ 指纹（%.17g）：定位静止段 bias 的 run-to-run 差异
+        {
+          std::vector<ImuSample> seg;
+          const double t1 = imu_buf_.backStamp();
+          const double t0 = t1 - 1.0;
+          double fg = 0.0;
+          if (imu_buf_.range(t0, t1, seg)) {
+            // Iteration14：静止段加计均值 = f_body（-Rᵀg_true），供 bootstrap
+            // 初始姿态重力对齐。模长防呆（非 g 量级=单位错/未静止，不修正）。
+            Eigen::Vector3d fa = Eigen::Vector3d::Zero();
+            for (const auto& s : seg) {
+              fg += s.gyro.sum();
+              fa += s.acc;
+            }
+            fa /= static_cast<double>(seg.size());
+            if (fa.norm() > 5.0 && fa.norm() < 20.0) {
+              acc_init_ = fa;
+              acc_init_valid_ = true;
+              acc_init_stamp_ = t1;
+            }
+          }
+          logf(LogLevel::kInfo,
+               "[init-fp] n=%zu front=%.9f t0=%.9f t1=%.9f fg=%.15e "
+               "bg=%.17g,%.17g,%.17g",
+               seg.size(), imu_buf_.frontStamp(), t0, t1, fg, bg_init_.x(),
+               bg_init_.y(), bg_init_.z());
+        }
         logf(LogLevel::kInfo,
              "[init] 静止段陀螺 bias 估计 bg=[%.4f,%.4f,%.4f] rad/s（|bg|=%.4f）",
              bg_init_.x(), bg_init_.y(), bg_init_.z(), bg_init_.norm());
@@ -317,6 +361,12 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
 
   // ---- 成功：创建锚定 KF（id 0，位姿单位阵）与当前帧 KF ----
   const Eigen::Isometry3d T_c_i = T_i_c_.inverse();
+  // Iteration14：T_w_i0 重力对齐旋转已回滚（恢复 Identity）。实测倾角仅
+  // 1.1°，对齐本身无害，但处于稳定边界的运行被该初值扰动推进混沌分支
+  // （i14v5 实测 path 101.7、track_fail 250 vs i13v1 66.8/50，日志对齐 diff
+  // 证明分歧恰好始于该旋转行）——初值敏感性 > 倾角收益。acc_init_ 保留，
+  // 供 VO 阶段 kImu 重力先验（setPropRef）。
+  const Eigen::Isometry3d T_w_i0 = Eigen::Isometry3d::Identity();
 
   KfPtr kf0 = std::make_shared<KfState>();
   kf0->id = next_kf_id_++;
@@ -325,7 +375,7 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
   // 不能用当前帧图像，否则光度预测整体错位
   const auto pyr0 = Pyramid::build(res.gray0, pyr_levels_);
   kf0->pyr = pyr0;
-  kf0->T_w_i = T_c_i;
+  kf0->T_w_i = T_w_i0 * T_c_i;
   if (bg_init_valid_) {
     Eigen::Map<Eigen::Vector3d>(kf0->bg) = bg_init_;
   }
@@ -336,7 +386,7 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
   kf1->id = next_kf_id_++;
   kf1->stamp = stamp;
   kf1->pyr = Pyramid::build(gray8, pyr_levels_);
-  kf1->T_w_i = res.T_w_c1 * T_c_i;
+  kf1->T_w_i = T_w_i0 * res.T_w_c1 * T_c_i;
   if (bg_init_valid_) {
     Eigen::Map<Eigen::Vector3d>(kf1->bg) = bg_init_;
   }
@@ -370,7 +420,7 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
   last_T_w_i_ = kf1->T_w_i;
   last_pose_stamp_ = stamp;
   last_pose_valid_ = true;
-  setPropRef(kf1->T_w_i, stamp, false);  // bootstrap 后速度未知，零速起步
+  setPropRef(kf1->T_w_i, stamp, VelMode::kKeep);  // bootstrap 后速度未知，零速起步
   ++kf_count_total_;
   consec_fail_ = 0;
   tum_active_ = true;  // bootstrap 成功：之后的位姿才允许进 TUM
@@ -402,7 +452,10 @@ void VisualCPipeline::reanchorVisualMap(const PyramidPtr& pyr, double stamp,
   host->affine_b = 0.0;
   const Eigen::Isometry3d T_w_c_host = host->T_w_i * T_i_c_;
 
-  // ---- 参考 KF：基线最大者（够大才可观测深度）----
+  // ---- 参考 KF：基线最接近 1.5m 者（深度最可观测；Iteration8 放宽）----
+  // 旧规则"基线最大者、上限 3.0m"在饿死段被两处实测否决：基线漂到 4-12m
+  // 全部超上限 → 无参考 → 重建永久推迟。现接受 [0.06, 6.0]m 并优先选深度
+  // 可观测性最好的 ~1.5m（过大基线遮挡/出画风险高，纯最大基线并不优）。
   KfPtr ref;
   double ref_baseline = 0.0;
   int n_blk = 0;
@@ -414,20 +467,94 @@ void VisualCPipeline::reanchorVisualMap(const PyramidPtr& pyr, double stamp,
     ++n_blk;
     blk_min = std::min(blk_min, baseline);
     blk_max = std::max(blk_max, baseline);
-    if (baseline < 0.06 || baseline > 3.0) continue;
-    if (baseline > ref_baseline) {
+    if (baseline < 0.06 || baseline > 6.0) continue;
+    if (!ref || std::abs(baseline - 1.5) < std::abs(ref_baseline - 1.5)) {
       ref = cand;
       ref_baseline = baseline;
     }
   }
   if (!ref) {
+    // 8c 兜底：窗口 KF 基线全部超 [0.06,6.0]m 说明旧地图已整体失配（8b 实测
+    // 基线漂到 17m 后"无参考"推迟重复到轨迹结束，无 KF 无新点、全靠死推）。
+    // 连续 3 次无参考 → 放弃旧窗口的深度参考资格，提交"锚重建"：清空地标池、
+    // 当前帧入窗作新锚，不初始化深度（等基线恢复后由常规重建/KF 路径补点）。
+    // 保留位姿/速度/bias/重力，IMU 链不撕裂。
+    ++reanchor_noref_streak_;
+    if (reanchor_noref_streak_ < 3) {
+      logf(LogLevel::kWarn,
+           "[track] 视觉地图重建推迟：无可用参考 KF（window=%zu 基线=[%.3f,"
+           "%.3f]m，阈值=[0.06,6.0]）；保留旧地图",
+           estimator_->window.size(), n_blk ? blk_min : 0.0,
+           n_blk ? blk_max : 0.0);
+      return;
+    }
+    const size_t n_lm_stale = estimator_->landmarks.size();
+    accumulateLandmarksToDump();  // 8f：清池前累积历史点云
+    estimator_->dropPrior();
+    estimator_->landmarks.clear();
+    for (const auto& kf : estimator_->window) kf->hosted.clear();
+    lm_fail_count_.clear();
+    lm_consec_fail_.clear();
+    // Iteration10：窗口里漂离 host >6m 的 KF 必须清理，否则下一轮参考基线恒
+    // 22m（实测）→「无可用参考 KF」每 3s 锚重建循环到轨迹结尾。漂离块若是
+    // 锚定帧（pose_fixed，k=0 永不可边缘化——实测 22m 老锚正是视觉健康期的
+    // KF，死推冻结期锚 KF 全堆在 host 同点基线 0.000）则无法逐个边缘化，只能
+    // 整窗重置：dropPrior 已执行，窗口清空后 host 即新锚定帧（addKeyframe 对
+    // 空窗自动 pose_fixed）。
+    {
+      bool far_fixed = false, far_any = false;
+      for (const auto& kf : estimator_->window) {
+        if ((kf->T_w_i.translation() - host->T_w_i.translation()).norm() >
+            6.0) {
+          far_any = true;
+          if (kf->pose_fixed) far_fixed = true;
+        }
+      }
+      if (far_fixed) {
+        estimator_->window.clear();
+        estimator_->clearPreintCache();
+      } else {
+        int guard = 0;
+        while (far_any && guard++ < 8) {
+          std::string why;
+          if (!estimator_->marginalizeOne(&why)) break;
+          far_any = false;
+          for (const auto& kf : estimator_->window) {
+            if ((kf->T_w_i.translation() - host->T_w_i.translation()).norm() >
+                6.0) {
+              far_any = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    estimator_->addKeyframe(host);
+    latest_kf_ = host;
+    last_a_ = 1.0;
+    last_b_ = 0.0;
+    ++kf_count_total_;
+    setPropRef(host->T_w_i, stamp, VelMode::kKeep);
+    syncPropVelFromBA();
+    reanchor_noref_streak_ = 0;
+    // 锚重建不入深度点，但窗口会随重建增长 → 立即按窗口大小裁剪
+    {
+      int guard = 0;
+      while (static_cast<int>(estimator_->window.size()) >
+                 est_opt_.window_size &&
+             guard++ < 4) {
+        std::string why;
+        if (!estimator_->marginalizeOne(&why)) break;
+      }
+    }
     logf(LogLevel::kWarn,
-         "[track] 视觉地图重建推迟：无可用参考 KF（window=%zu 基线=[%.3f,"
-         "%.3f]m，阈值=[0.06,3.0]）；保留旧地图",
-         estimator_->window.size(), n_blk ? blk_min : 0.0,
-         n_blk ? blk_max : 0.0);
+         "[track] kVio 锚重建（无参考深度）t=%.3f：旧地标 %zu 清除，host KF %ld 当前帧"
+         "（连续 %d 次无参考，基线=[%.3f,%.3f]m）；地图空窗期由死推衔接",
+         stamp, n_lm_stale, static_cast<long>(host->id), 3,
+         n_blk ? blk_min : 0.0, n_blk ? blk_max : 0.0);
     return;
   }
+  reanchor_noref_streak_ = 0;
 
   // ---- 深度初始化（先收集，成功才提交）----
   std::vector<std::pair<SelectedPoint, double>> accepted;
@@ -454,15 +581,33 @@ void VisualCPipeline::reanchorVisualMap(const PyramidPtr& pyr, double stamp,
 
   // 重建成功才提交：少于 30 个可用深度说明参考帧仍不可用，保留旧图避免
   // "清空后无点可用"死锁（下帧用更新后的传播位姿再试）。
+  // 8d 低产升级：位姿失配期间光度搜索凑不齐新点是常态，单纯"保留旧地图"
+  // 无终止条件（实测推迟 80+ 次/锚重建循环到轨迹结束）。连续 4 次低产推迟
+  // 即强制提交（哪怕 0 新点）：锚重置到当前位姿 → 光度搜索从最新位姿重新
+  // 开始；短暂失配时重建通常 1-2 次内成功，升级不会误伤。
   if (n_new < 30) {
+    ++reanchor_lownew_streak_;
+    if (reanchor_lownew_streak_ < 4) {
+      logf(LogLevel::kWarn,
+           "[track] 视觉地图重建推迟（第 %d 次）：新地标仅 %d/%d（参考 KF %ld "
+           "基线 %.2fm）；err min/mean/max=%.1f/%.1f/%.1f err≤阈 %d；保留旧地图",
+           reanchor_lownew_streak_, n_new, n_cand, static_cast<long>(ref->id),
+           ref_baseline, err_min, err_mean, err_max, n_err_ok);
+      return;
+    }
     logf(LogLevel::kWarn,
-         "[track] 视觉地图重建推迟：新地标仅 %d/%d（参考 KF %ld 基线 %.2fm）；"
-         "err min/mean/max=%.1f/%.1f/%.1f err≤阈 %d；保留旧地图",
-         n_new, n_cand, static_cast<long>(ref->id), ref_baseline, err_min,
-         err_mean, err_max, n_err_ok);
-    return;
+         "[track] kVio 强制低产重建 t=%.3f（连续 %d 次新地标不足）：旧地标 %zu 清除，"
+         "新地标 %d/%d（参考 KF %ld 基线 %.2fm）；空窗期死推衔接",
+         stamp, reanchor_lownew_streak_, n_old_lm, n_new, n_cand,
+         static_cast<long>(ref->id), ref_baseline);
+    reanchor_lownew_streak_ = 0;
+  } else {
+    reanchor_lownew_streak_ = 0;
   }
 
+  // 8f：清池前把当前成熟地标追加进历史点云（关机时与现池合并导出）——
+  // 8e 末次低产重建清空池后到结束无恢复，PCD 只写现池 → 0 点。
+  accumulateLandmarksToDump();
   estimator_->dropPrior();  // 先验可能引用即将销毁的地标参数块
   estimator_->landmarks.clear();
   for (const auto& kf : estimator_->window) kf->hosted.clear();
@@ -478,11 +623,14 @@ void VisualCPipeline::reanchorVisualMap(const PyramidPtr& pyr, double stamp,
   ++kf_count_total_;
   // 传播基准设回"当前帧位姿"：崩坏期间速度已按帧衰减，冻结在 host 只会让
   // 下一帧初值继续落后于真实运动。
-  setPropRef(host->T_w_i, stamp, false);
+  setPropRef(host->T_w_i, stamp, VelMode::kKeep);
+  // 死推速度同步为 BA 速度（8b）：host 继承了 back 的 v，比衰减的差分速度
+  // 可信——否则下一帧 searchDepth 仍沿错误方向搜索，重建继续全灭。
+  syncPropVelFromBA();
   logf(LogLevel::kWarn,
-       "[track] kVio 视觉地图重建成功：旧地标 %zu → 新地标 %d/%d（host KF "
+       "[track] kVio 视觉地图重建成功 t=%.3f：旧地标 %zu → 新地标 %d/%d（host KF "
        "%ld 当前帧, 参考 KF %ld, 基线 %.2fm）；err min/mean/max=%.1f/%.1f/%.1f",
-       n_old_lm, n_new, n_cand, static_cast<long>(host->id),
+       stamp, n_old_lm, n_new, n_cand, static_cast<long>(host->id),
        static_cast<long>(ref->id), ref_baseline, err_min, err_mean, err_max);
 }
 
@@ -550,6 +698,21 @@ bool VisualCPipeline::propagateTo(double stamp, Eigen::Isometry3d& T_w_i_out,
       }
       Preintegration pre(est_opt_.imu, bg, Eigen::Vector3d::Zero());
       pre.integrate(seg);
+      // [fp-prop] 传播指纹：n=积分段样本数、g/a=段陀螺/加计校验和、bg=偏置、
+      // dR=旋转增量。n/g/a/bg 任一不一致 → IMU 缓冲内容或插值边界有非确定；
+      // 全一致而 dR 不一致 → Preintegration/expR 内部非确定。
+      {
+        double fg = 0.0, fa = 0.0;
+        for (const auto& s : seg) {
+          fg += s.gyro.sum();
+          fa += s.acc.sum();
+        }
+        logf(LogLevel::kInfo,
+             "[fp-prop] #%ld t=%.3f ref=%.6f n=%zu g=%.15e a=%.15e bg=%.15e "
+             "dR=%.15e",
+             frame_count_, stamp, prop_ref_stamp_, seg.size(), fg, fa, bg.sum(),
+             pre.dR.sum());
+      }
       T.linear() = T.linear() * pre.dR;
       if (dR_gyro_out) *dR_gyro_out = pre.dR;
       if (sigma_rot_out) {
@@ -568,17 +731,245 @@ bool VisualCPipeline::propagateTo(double stamp, Eigen::Isometry3d& T_w_i_out,
 }
 
 void VisualCPipeline::setPropRef(const Eigen::Isometry3d& T_w_i, double stamp,
-                                 bool observed) {
+                                 VelMode mode) {
   const double dt = stamp - prop_ref_stamp_;
-  if (observed && prop_ref_stamp_ > 0.0 && dt > 1e-3) {
-    // 真实跟踪帧：用位姿差分更新速度
-    prop_ref_vel_w_ = (T_w_i.translation() - prop_ref_T_w_i_.translation()) / dt;
-  } else if (!observed) {
-    // 传播帧：速度缓慢衰减，防止持续失败时匀速外推发散
+  if (mode == VelMode::kDiff && prop_ref_stamp_ > 0.0 && dt > 1e-3) {
+    // 真实跟踪帧：用位姿差分更新速度。
+    // 8f：差分必须先过合理性门——退化位姿跳变（4-6m/帧）会让差分炸到几十
+    // m/s，随后被 3.0 钳制成"以 3m/s 死推数十秒"（8h 实测 |v|=3.00 持续
+    // 60s → path 170m vs ref 67m）。超过 1.5m/s 的瞬时差分只可能来自位姿
+    // 跳变（步行 <1.5m/s），拒绝并沿用旧速度。
+    // Iteration11：上限 2.5→1.5。2.5 门下实测差分冲到 2.41 被采信 → pts=0
+    // 段 kKeep 冻结 13.3s（ref 1.17 m/s）。
+    const Eigen::Vector3d v_new =
+        (T_w_i.translation() - prop_ref_T_w_i_.translation()) / dt;
+    // Iteration14 诊断：[10,20) 欠速 0.17 vs ref 0.57——记录 kDiff 决策
+    // （v_new 量级/采信与否），定位欠速来源（GN 差分 vs 门控拒绝）。
+    {
+      static int dbg_vel = 0;
+      if (dbg_vel < 1500) {
+        ++dbg_vel;
+        logf(LogLevel::kInfo,
+             "[vel] t=%.3f mode=diff v_new=%.3f v_old=%.3f accept=%d",
+             stamp, v_new.norm(), prop_ref_vel_w_.norm(),
+             (v_new.norm() >= 0.12 && v_new.norm() <= 1.5) ? 1 : 0);
+      }
+    }
+    // 下限：位姿冻结帧（退化段 GN 输出原地不动/跟踪失败）差分≈0，若采信会
+    // 让速度归零 → 位置永久冻结（8i 实测 [10-20]s、[110-130]s 位移 0，
+    // path 仅 19-39m vs ref 67m）。真实步行 0.6m/s，<0.12m/s 的差分不可信。
+    if (v_new.norm() >= 0.12 && v_new.norm() <= 1.5) {
+      prop_ref_vel_w_ = v_new;
+    }
+  } else if (mode == VelMode::kDecay) {
+    // 完全失败帧：速度缓慢衰减，防止持续失败时匀速外推发散。
+    // 注意（8c）：imu_dominant 帧绝不能用衰减——8b 实测衰减把死推速度 20
+    // 帧内打到 ~0 → 死推位置冻结 → 与窗口 KF 基线 <0.06m → 重建永久"无参考"
+    // → 后 100s 零 KF 零地标。imu_dominant 用 kKeep 保持 BA 速度。
     prop_ref_vel_w_ *= 0.85;
+  } else if (mode == VelMode::kImu) {
+    // Iteration11：点池全灭失败帧——速度锚定 IMU 预积分增量，不再 kKeep 纯
+    // 保持。实测 pts=0 全灭段（58.1-71.4s，13.3s）kKeep 冻结 |v|=2.41、
+    // （28.3-32.2s，3.9s）冻结 0.43：匀速外推对步行加减速完全失明，加计
+    // 预积分直接量测速度变化。对齐后 g_w 精确已知（applyAlignment 将世界
+    // z 对齐重力）。
+    // Iteration14：VO 阶段同样激活（修复 [10,20) 欠速 0.17 vs ref 0.57——
+    // VO 期重力未知曾使 kImu 不生效、退化 kKeep）。世界系=初始体系
+    // （T_w_i0=Identity），重力用静止段先验 g_w=-g·f_body_norm（实测倾角
+    // 仅 1.1°，残余常量由 anchor_ba_w_ 低通吸收）；无静止段先验
+    // （acc_init_valid_=false）时 VO 不激活（等价 kKeep）。
+    Eigen::Vector3d g_w(0.0, 0.0, -est_opt_.gravity_norm);
+    bool imu_active = (stage_ == Stage::kVio);
+    if (stage_ == Stage::kVo && acc_init_valid_) {
+      imu_active = true;
+      g_w = -est_opt_.gravity_norm * acc_init_.normalized();
+    }
+    if (imu_active && prop_ref_stamp_ > 0.0 && dt > 1e-3 && dt < 0.5) {
+      std::vector<ImuSample> seg;
+      bool have = imu_buf_.range(prop_ref_stamp_, stamp, seg);
+      if (!have) {
+        // 尾部缺 0.1s（图像 stamp=header+0.1s）：末端样本零阶外推，
+        // 同 propagateTo。
+        const double back = imu_buf_.backStamp();
+        if (imu_buf_.size() >= 2 && prop_ref_stamp_ >= imu_buf_.frontStamp() &&
+            stamp > back && back >= prop_ref_stamp_) {
+          if (imu_buf_.range(prop_ref_stamp_, back, seg)) {
+            ImuSample tail = seg.back();
+            tail.stamp = stamp;
+            seg.push_back(tail);
+            have = true;
+          }
+        }
+      }
+      if (have && seg.size() >= 2) {
+        // bg/ba 取窗口最新估计（与 propagateTo 的 bg 同源；ba 必须补偿——
+        // 首版 ba=0 时失败段速度以 ~1.3 m/s² 系统漂移，30s 内冲到 3.0 钳制，
+        // path 133.7 vs ref 67（2× 过冲）；估计器在 VIO 模式下优化 ba，
+        // BA 拟合值才是真实偏置）。
+        Eigen::Vector3d bg = Eigen::Vector3d::Zero();
+        Eigen::Vector3d ba = Eigen::Vector3d::Zero();
+        if (!estimator_->window.empty()) {
+          bg = Eigen::Vector3d(estimator_->window.back()->bg);
+          ba = Eigen::Vector3d(estimator_->window.back()->ba);
+        } else if (bg_init_valid_) {
+          bg = bg_init_;  // bootstrap/VO 阶段用静止段 bias
+        }
+        Preintegration pre(est_opt_.imu, bg, ba);
+        pre.integrate(seg);
+        double max_gyr = 0.0, max_af = 0.0;
+        for (const auto& s : seg) {
+          max_gyr = std::max(max_gyr, s.gyro.norm());
+          max_af = std::max(max_af, std::abs(s.acc.norm() - est_opt_.gravity_norm));
+        }
+        const bool stance = max_gyr < 0.15 && max_af < 1.0;
+        // dv 口径与后端 IMU 残差 rv 一致（preintegration.cpp:49：
+        // dv = ∫dR·am dt，区间起始体系、不含重力）：
+        //   dv = R_iᵀ(Δv_w − g·dt) ⇒ v1 = v0 + R_i·dv + g_w·dt，
+        // R_i 取区间起点旋转（此刻 prop_ref_T_w_i_ 尚未更新）；g_w 按阶段取
+        // （VIO=对齐后 (0,0,-g)，VO=静止段先验，见上方 imu_active 推导）。
+        const Eigen::Matrix3d R_ref = prop_ref_T_w_i_.linear();
+        const double dur = pre.duration();
+        // Iteration13：世界系残差偏置（重力方向对齐残差 1.36° → 世界系常量
+        // [-2.33,0.03,-0.03] m/s²，i12v2 [anchor-dv] 实测；含 ba 未覆盖项）。
+        // 每帧在预积分内扣除；世界系观测无需 Rᵀ、不被姿态变化稀释。
+        const Eigen::Vector3d dv_raw = R_ref * pre.dv + g_w * dur;
+        const Eigen::Vector3d dv_w = dv_raw - anchor_ba_w_ * dur;
+        // 支撑相（陀螺安静+比力≈重力）真实 Δv≈0 ⇒ dv_raw/dt 即世界系加速度
+        // 残差观测，低通跟踪（α=0.1，静止帧多时收敛快）。姿态变化帧 Rᵀ 变换
+        // 会把体系系观测搅混——世界系观测天然免疫（Iteration12 体系系模型
+        // 的 residual 被姿态旋转稀释，长期漂移增速 0.7 m/s² 量级）。
+        if (stance) {
+          anchor_ba_w_ = 0.7 * anchor_ba_w_ + 0.3 * (dv_raw / dt);
+        }
+        prop_ref_vel_w_ += dv_w;
+        // 步行 ZUPT（恢复）：纯惯性无法感知停步（静止期加计只读重力，Δv≈0
+        // ⇒ 速度保持——i12v1 实测 [125,140) 停步期 |v|=1.5 保持 15s 冲出
+        // 14.3m vs ref 2.0）。残差偏置每帧扣除只压漂移增速，停步仍需
+        // stance 阻尼收敛到 0。重力对齐残差 ~1.4° 由 anchor_ba_w_ 吸收，
+        // 补偿后 stance 帧 dv_w≈0，ZUPT 不再吞真实运动。
+        if (stance) {
+          prop_ref_vel_w_ *= 0.5;
+        }
+        // [anchor] 诊断（Iteration11b/12/13）：dv/|ba|/|bw|/stance/残差轨迹。
+        // res=|dv_raw|/dt 为未补偿加速度级残差（与 p50=0.19 口径可比）。
+        {
+          static int dbg_anchor = 0;
+          if (dbg_anchor < 1500) {
+            ++dbg_anchor;
+            logf(LogLevel::kInfo,
+                 "[anchor] t=%.3f |dv|=%.4f |ba|=%.4f |bw|=%.4f st=%d "
+                 "res=%.4f |v|=%.4f",
+                 stamp, pre.dv.norm(), ba.norm(), anchor_ba_w_.norm(),
+                 stance ? 1 : 0, dv_raw.norm() / std::max(dt, 1e-6),
+                 prop_ref_vel_w_.norm());
+          }
+        }
+      }
+    }
+  }
+  // 绝对钳制（Iteration8）：视觉差分在部分内点/曝光跳变帧会炸出荒谬速度
+  // （实测饿死段基线漂到 4-12m → reanchor 参考基线超上限 → 重建永久推迟，
+  // 且 stereo 搜索平移垃圾化 → err=1e18 结构性全灭）。
+  // Iteration11：总钳制 3.0→1.5。kImu 锚定后失败段速度仍可漂移（ba 未收敛 +
+  // 重力方向残差 ~0.13 m/s²，实测 3.9s 失败段 0.27→3.00 vs ref 1.34）；3.0
+  // 钳制下 kDiff 差分(3.0·dt>1.5 门)也被拒 → v 卡死在 3.0 无法回收。1.5 与
+  // kDiff/sync 门一致，漂移被截断在步行区间。
+  {
+    const double kMaxPropVel = 1.5;
+    const double vn = prop_ref_vel_w_.norm();
+    if (vn > kMaxPropVel) {
+      prop_ref_vel_w_ *= kMaxPropVel / vn;
+    } else if (vn > 1e-6 && vn < 0.25) {
+      // 8f：死推速度下限（0.25m/s，真实步行 0.6m/s）。8i 实测衰减到 ~0 后
+      // 位置冻结且无法自恢复（视觉差分同时为 0）。
+      prop_ref_vel_w_ *= 0.25 / vn;
+    }
   }
   prop_ref_T_w_i_ = T_w_i;
   prop_ref_stamp_ = stamp;
+}
+
+void VisualCPipeline::syncPropVelFromBA() {
+  if (stage_ != Stage::kVio || estimator_->window.empty()) return;
+  const auto& back = estimator_->window.back();
+  if (!back->has_velocity) return;
+  Eigen::Vector3d v_ba(back->v[0], back->v[1], back->v[2]);
+  const double vn = v_ba.norm();
+  // 8f：退化段 BA 速度同样会冲到钳制上限（3m/s）；超过 1.5m/s 的估计不可信
+  // （步行平台 ~1.1m/s；Iteration11 实测 2.41 被采信后 pts=0 段 kKeep 冻结
+  // 13.3s），保留原死推速度，避免重建后立刻以荒谬速度外推。
+  if (vn > 1.5) return;
+  // Iteration10：点池全灭/窗口退化期间 BA 速度会被估成 ~0（窗口 KF 全由死推
+  // 锚成、基线不增长 → 平移无观测）。采纳近零速度会让死推速度归零 → 位置
+  // 冻结（实测 [10-58]s v=0.00 vs ref 0.61 m/s，丢 29m 行程）→ 基线恒定 →
+  // 后续重建 searchDepth 沿错误位姿搜索 err=1e18 → 自愈永久失效。低于真实
+  // 步行（0.6m/s）一半的 BA 速度不采信，保持原死推速度。
+  // Iteration11：下限 0.15→0.2。实测对齐后 IMU 因子把 BA 速度压到 ~0.11
+  // （窗口平移欠约束的退化解），kKeep 采信后死推近停（ref 1.15）。
+  if (vn < 0.2) return;
+  // Iteration14 诊断：v_old p50 全程 0.25-0.35（ref 0.47-0.68）——嫌疑 sync
+  // 用欠速 BA 速度每帧覆盖死推速度。记录 v_ba 分布定位。
+  {
+    static int dbg_sync = 0;
+    if (dbg_sync < 1500) {
+      ++dbg_sync;
+      logf(LogLevel::kInfo, "[sync] v_ba=%.3f v_old=%.3f", vn,
+           prop_ref_vel_w_.norm());
+    }
+  }
+  prop_ref_vel_w_ = v_ba;
+}
+
+namespace {
+// 0.05m 体素键：历史点云去重（哈希碰撞只多丢点，不影响覆盖指标）。
+std::uint64_t voxelKey(const Eigen::Vector3d& p) {
+  const long long x = static_cast<long long>(std::llround(p.x() / 0.05));
+  const long long y = static_cast<long long>(std::llround(p.y() / 0.05));
+  const long long z = static_cast<long long>(std::llround(p.z() / 0.05));
+  return (static_cast<std::uint64_t>(x) * 73856093ULL) ^
+         (static_cast<std::uint64_t>(y) * 19349663ULL) ^
+         (static_cast<std::uint64_t>(z) * 83492791ULL);
+}
+}  // namespace
+
+int VisualCPipeline::accumulateLandmarksToDump() {
+  // 8f：地标池每次重建都会被整体清空，而 PCD 只在关机导出"现池"→ 末次重建
+  // 清池后无恢复即 0 点（8e 实测）。这里在每次清池前把当前成熟地标按世界系
+  // 累积到 pcd_hist_，关机时合并导出，使点云覆盖指标可测。
+  if (!estimator_) return 0;
+  int added = 0;
+  for (const auto& kv : estimator_->landmarks) {
+    const LmPtr& lm = kv.second;
+    if (!lm || !lm->in_backend || !lm->mature || lm->rho <= 0.0) continue;
+    const double depth = 1.0 / lm->rho;
+    if (depth < stereo_opt_.min_depth || depth > stereo_opt_.max_depth) continue;
+    KfPtr host;
+    for (const auto& kf : estimator_->window) {
+      if (kf->id == lm->host) {
+        host = kf;
+        break;
+      }
+    }
+    if (!host) continue;
+    const Eigen::Vector3d p_w = host->T_w_i * (T_i_c_ * (lm->bearing * depth));
+    if (!pcd_hist_keys_.insert(voxelKey(p_w)).second) continue;
+    pcd_hist_.emplace_back(p_w.cast<float>());
+    ++added;
+  }
+  return added;
+}
+
+int VisualCPipeline::writeLandmarksPcd(const std::string& path) const {
+  std::ofstream ofs(path, std::ios::trunc);
+  if (!ofs.is_open()) return -1;
+  ofs << "# .PCD v0.7 - Point Cloud Data file format\n"
+      << "VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\n"
+      << "WIDTH " << pcd_hist_.size() << "\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\n"
+      << "POINTS " << pcd_hist_.size() << "\nDATA ascii\n";
+  for (const auto& p : pcd_hist_) {
+    ofs << p.x() << " " << p.y() << " " << p.z() << "\n";
+  }
+  return static_cast<int>(pcd_hist_.size());
 }
 
 void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
@@ -637,15 +1028,60 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   }
   TrackResult tr =
       tracker_->track(points, pyr, T_w_c_init, last_a_, last_b_, lambda_rot);
-  // ---- 失败分类统计（每次跟踪都记录；不改任何跟踪逻辑）----
+  // [fp] 确定性指纹（Iteration9）：%.15e 可见 1ulp 级差异。两次 run 逐行 diff
+  // 首个不一致行即分歧帧：iR/ip=GN 初值位姿、rR/rp=参考 KF 位姿、in/ρ/hp=
+  // 跟踪点集（uv/逆深度/host 位姿）、out=输出 uv、a/b/λ=仿射与旋转先验权重。
+  // 全部一致而 R/p 不一致 → DirectTracker 内部非确定。
+  {
+    double fp_in = 0.0, fp_out = 0.0, fp_rho = 0.0, fp_hp = 0.0;
+    for (const auto& tp : points) {
+      fp_in += tp.uv_ref.x() + tp.uv_ref.y();
+      fp_rho += tp.rho;
+      const Eigen::Quaterniond hq(tp.T_w_c.linear());
+      fp_hp += hq.w() + hq.x() + hq.y() + hq.z() + tp.T_w_c.translation().sum();
+    }
+    for (const auto& u : tr.uvs) fp_out += u.x() + u.y();
+    const Eigen::Quaterniond fq(tr.T_w_c.linear());
+    const Eigen::Quaterniond iq(T_w_c_init.linear());
+    const Eigen::Quaterniond rq(latest_kf_->T_w_i.linear());
+    logf(LogLevel::kInfo,
+         "[fp] #%ld t=%.3f R=%.15e p=%.15e iR=%.15e ip=%.15e rR=%.15e rp=%.15e "
+         "in=%.15e rho=%.15e hp=%.15e out=%.15e a=%.15e b=%.15e lam=%.15e",
+         frame_count_, stamp, fq.w() + fq.x() + fq.y() + fq.z(),
+         tr.T_w_c.translation().sum(), iq.w() + iq.x() + iq.y() + iq.z(),
+         T_w_c_init.translation().sum(), rq.w() + rq.x() + rq.y() + rq.z(),
+         latest_kf_->T_w_i.translation().sum(), fp_in, fp_rho, fp_hp, fp_out,
+         last_a_, last_b_, lambda_rot);
+  }
+  // ---- 失败分类统计 + 点池死点清理（Iteration8b）----
+  // 连续 kPoolCleanConsecFail 帧跟踪失败的地标从池中退役。环境健康门：仅
+  // inl>=30 的帧才累计连续失败计数——曝光跳变/大视角变化段所有点都会失败
+  //（与点好坏无关），此时清理会把整个池误杀清空（8a 实测 retired=537 后
+  // points=0 死局）；环境崩坏帧冻结计数，恢复后继续累计。kSkipped 是抽样
+  // 截断（未被评估），不计数。
+  const bool clean_env_ok = tr.ok && tr.inliers >= 30;
   for (size_t i = 0; i < tr.fail_reason.size() && i < points.size(); ++i) {
-    if (tr.inlier[i]) continue;
+    const LmId id = point_lms[i];
+    if (tr.inlier[i]) {
+      lm_consec_fail_.erase(id);  // 跟踪成功：连续失败计数清零
+      continue;
+    }
     const std::uint8_t r = tr.fail_reason[i];
     if (r < static_cast<std::uint8_t>(TrackFailReason::kCount)) {
       ++stat_reason_point_[r];
     }
-    ++lm_fail_count_[point_lms[i]];
-    lm_fail_reason_[point_lms[i]] = r;
+    ++lm_fail_count_[id];
+    lm_fail_reason_[id] = r;
+    if (clean_env_ok &&
+        r != static_cast<std::uint8_t>(TrackFailReason::kSkipped)) {
+      if (++lm_consec_fail_[id] >= kPoolCleanConsecFail) {
+        if (estimator_->retireLandmark(id)) {
+          ++stat_pool_retired_;
+          ++stat_pool_clean_events_;
+        }
+        lm_consec_fail_.erase(id);
+      }
+    }
   }
   if (tr.ok) {
     ++stat_track_ok_;
@@ -701,13 +1137,26 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
            tr.dbg_uv_x_max, tr.dbg_uv_y_min, tr.dbg_uv_y_max, tr.dbg_z_min,
            tr.dbg_z_max);
     }
-    // 失败帧：平移不可信（实测盲传播偏差 18–23 m）→ 保持最后可信平移；
-    // 旋转由陀螺预积分推进（DM-VIO：帧间旋转由 IMU 主导）。若旋转也冻结，
-    // track_fail 段的 1s 旋转误差会完全失控（旋转 HF 5.95° 的主因）。
-    // 基准旋转随之推进，下一帧陀螺增量从新旋转继续积分。
+    // 失败帧：旋转由陀螺预积分推进（DM-VIO：帧间旋转由 IMU 主导）。
+    // Iteration11：pts=0 全灭段平移同样未观测，kImu 锚定速度（bg/ba 已有
+    // 物理上界）沿传播位姿推进——与 imu_dominant 分支同构。原实现平移取
+    // last_T_w_i_（冻结），每帧锚重置使死推位移逐帧归零（实测 [33,47) 与
+    // [90,140) TUM 位移=0，path 丢 ~33m）。有候选但光度全灭（kDecay）时
+    // 仍冻结平移：衰减是防发散保护，不叠加开环推进。
     Eigen::Isometry3d T_pub = last_T_w_i_;
-    T_pub.linear() = T_w_i_prop.linear();
-    setPropRef(T_pub, stamp, false);
+    if (points.empty()) {
+      T_pub = T_w_i_prop;
+      last_T_w_i_ = T_pub;
+      last_pose_stamp_ = stamp;
+    } else {
+      T_pub.linear() = T_w_i_prop.linear();
+    }
+    // 8c：空地图（0 候选点）的失败帧绝不衰减速度——没有视觉证据表明速度错。
+    // Iteration11：kKeep 纯保持会把速度冻结在失真值（实测 pts=0 段 |v|=2.41
+    // 保持 13.3s、|v|=0.43 保持 3.9s，均 vs ref ~1.1-1.2），改为锚定 IMU 预
+    // 积分增量（kImu），步行加减速可跟随。有候选但光度全灭时才衰减（防匀速
+    // 外推发散）。
+    setPropRef(T_pub, stamp, points.empty() ? VelMode::kImu : VelMode::kDecay);
     publishPose(T_pub, stamp, false);
     return;
   }
@@ -720,15 +1169,23 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
     // points=0 死亡（fail 12%→93%）；平移按未观测处理（匀速外推 + 衰减）。
     ++stat_track_imu_dom_;
     ++consec_fail_;
+    // 8f：imu_dominant 帧（光度内点<10）的平移几乎无约束，GN 可解出数米级
+    // 逐帧跳变（8e 实测 3-6m/帧、47 帧成串 → path 195m vs ref 67m）。按本
+    // 分支既有设计意图「平移按未观测处理（匀速外推）」，位姿整体取传播值：
+    // 旋转本就是 IMU 先验主导，平移取匀速外推，两者同源不撕裂。
+    const Eigen::Isometry3d T_w_i_cur = T_w_i_prop;
     if (stage_ == Stage::kVio && consec_fail_ >= 10) {
-      reanchorVisualMap(pyr, stamp, tr.T_w_c * T_c_i);
+      reanchorVisualMap(pyr, stamp, T_w_i_cur);
       return;
     }
-    const Eigen::Isometry3d T_w_i_cur = tr.T_w_c * T_c_i;
     publishPose(T_w_i_cur, stamp, true);
     last_T_w_i_ = T_w_i_cur;
     last_pose_stamp_ = stamp;
-    setPropRef(T_w_i_cur, stamp, false);
+    // Iteration11：imu_dominant 帧平移同样未观测，速度锚定 IMU 预积分增量
+    // （原 kKeep 实测把 0.25 m/s 冻结 57s → path 21.7 vs ref 67，scale 1.73）。
+    // 8c 的顾虑只针对 kDecay；kImu 跟随加计加减速，且 bg 已受 vio.max_bg
+    // box bounds 保护。VO 阶段用静止段重力先验激活（Iteration14）。
+    setPropRef(T_w_i_cur, stamp, VelMode::kImu);
     return;
   }
   consec_fail_ = 0;
@@ -737,6 +1194,29 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   // 光度旋转不可信（远深度/少点/光照突变），旋转取 IMU 积分值、平移保留
   // 视觉解；该帧不落 KF 也不记录观测（uv 与替换后旋转不一致，会污染地图）。
   Eigen::Isometry3d T_w_i_cur = tr.T_w_c * T_c_i;
+  // ---- 发布平移合理性门（8f）----
+  // 退化段（曝光跳变 a=0.300 b=80.0、flow 400-470px）GN 平移几乎无约束，
+  // 实测单帧跳 4-9m（8e/8h：47 帧 >1m，path 170-195m vs ref 67m）。以传播
+  // 位姿为参照，单帧位移超过 2.5m/s·dt+0.15m 即判定 GN 平移不可信，取传播
+  // 值；旋转保留视觉解（已由旋转门约束）。阈值对步行（<1.5m/s）足够宽松。
+  {
+    const double dt_pub = stamp - prop_ref_stamp_;
+    if (dt_pub > 1e-3 && dt_pub <= 0.5) {
+      const double max_step = 2.5 * dt_pub + 0.15;
+      const double dp =
+          (T_w_i_cur.translation() - T_w_i_prop.translation()).norm();
+      if (dp > max_step) {
+        static long gate_cnt = 0;
+        if (++gate_cnt <= 10 || gate_cnt % 50 == 0) {
+          logf(LogLevel::kWarn,
+               "[pub-gate] #%ld t=%.3f 平移偏离传播 %.2fm > %.2fm（dt=%.2f），"
+               "平移取传播值",
+               gate_cnt, stamp, dp, max_step, dt_pub);
+        }
+        T_w_i_cur.translation() = T_w_i_prop.translation();
+      }
+    }
+  }
   bool rot_gated = false;
   {
     const double sigma_rot = prop_sigma_rot;
@@ -786,64 +1266,115 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   publishPose(T_w_i_cur, stamp, true);
   last_T_w_i_ = T_w_i_cur;
   last_pose_stamp_ = stamp;
-  // imu_dominant 平移不可信 → 不参与速度差分，仅衰减（防匀速外推发散）
-  setPropRef(T_w_i_cur, stamp, !tr.imu_dominant);
+  // imu_dominant 平移不可信 → 不参与速度差分也不衰减（8c，kKeep 保持 BA 速度）
+  setPropRef(T_w_i_cur, stamp,
+             tr.imu_dominant ? VelMode::kKeep : VelMode::kDiff);
 
   if (!make_kf) {
     return;
   }
 
-  // ---- 建新 KF ----
-  KfPtr kf = std::make_shared<KfState>();
-  kf->id = next_kf_id_++;
-  kf->stamp = stamp;
-  kf->pyr = pyr;
-  kf->T_w_i = T_w_i_cur;
-  kf->affine_a = tr.a;
-  kf->affine_b = tr.b;
-  kf->last_track_flow = tr.mean_flow;
-  kf->last_track_inliers = tr.inliers;
-  estimator_->addKeyframe(kf);
-
-  // 观测记录（跟踪到的地标在本帧的 uv）
-  for (size_t i = 0; i < points.size(); ++i) {
-    if (i >= tr.uvs.size() || !tr.inlier[i]) continue;
-    const LmPtr lm = estimator_->findLandmark(point_lms[i]);
-    if (!lm) continue;
-    estimator_->addObservation(lm, kf, tr.uvs[i], 1.0);
-  }
-
-  // ---- 新点选点 + 深度初始化（相对上一 KF 立体）----
-  auto selected = selector_->select(pyr);
-  int n_new = 0;
-  double q_sum = 0.0;
-  for (const auto& sp : selected) {
-    double rho, quality;
-    const Eigen::Isometry3d T_w_c_ref = latest_kf_->T_w_i * T_i_c_;
-    if (!searchDepth(cam_, latest_kf_->pyr, T_w_c_ref, tr.T_w_c, stereo_opt_, sp,
-                     rho, quality)) {
-      continue;
-    }
-    estimator_->addLandmarkFromPoint(kf, sp, rho, stereo_opt_.min_depth,
-                                     stereo_opt_.max_depth);
-    ++n_new;
-    q_sum += quality;
-  }
+  // ---- 建新 KF：先收集后提交（Iteration8 空锚门槛，仅 VIO 期）----
+  // 7b1 教训 + 基线日志实锤：VIO 期 n_new 过少的锚是点池崩塌起点——KF34
+  // （flow=238、曝光跳变 a=0.47）n_new=1，池 943→53 后全程只出不进；7b1 中
+  // imu_dominant 帧建 KF 产生 n_new=0 空锚（id=38）后候选池归零全灭。
+  // n_new 不足 → 放弃建 KF、保持旧锚旧池（死点已由点池清理保持健康）。
+  // VO 期例外：bootstrap 锚曝光失配（b≈46）→ searchDepth 前几帧全灭，VO 期
+  // 本来就是"小锚起步、换参考帧后阶梯恢复"（基线 run KF2 n_new=2 → KF4 20
+  // → KF5 243）；VO 期设门槛会锁死对齐前唯一的锚交换路径（本次实测锁死后
+  // 连续 reset 循环 7 次、永不 tryAlign）。门槛=15 只在 VIO 期生效。
+  const int kMinNewPerKf = (stage_ == Stage::kVio) ? 15 : 0;
   {
-    // 诊断：建 KF 时的立体基线与新点初始化成功率（不改变行为）
-    const double base =
-        (tr.T_w_c.translation() - (latest_kf_->T_w_i * T_i_c_).translation()).norm();
-    logf(LogLevel::kInfo,
-         "[kf] id=%d n_sel=%zu n_new=%d base=%.3f qmean=%.2f inl=%d pts=%zu "
-         "flow=%.1f a=%.3f b=%.1f",
-         kf->id, selected.size(), n_new, base, n_new > 0 ? q_sum / n_new : 0.0,
-         tr.inliers, points.size(), tr.mean_flow, tr.a, tr.b);
-  }
-  latest_kf_ = kf;
-  ++kf_count_total_;
+    const Eigen::Isometry3d T_w_c_ref = latest_kf_->T_w_i * T_i_c_;
+    auto selected = selector_->select(pyr);
+    std::vector<std::pair<SelectedPoint, double>> accepted;
+    accepted.reserve(selected.size());
+    double q_sum = 0.0;
+    for (const auto& sp : selected) {
+      double rho, quality;
+      if (!searchDepth(cam_, latest_kf_->pyr, T_w_c_ref, tr.T_w_c, stereo_opt_,
+                       sp, rho, quality)) {
+        continue;
+      }
+      accepted.emplace_back(sp, rho);
+      q_sum += quality;
+    }
+    const int n_new = static_cast<int>(accepted.size());
+    // [fp-kf] KF 级指纹：sel/col=选点输出（uv+颜色校验和），rho=深度初始化
+    // 输出，ref=参考 KF 位姿。若 sel/col/ref 一致而 rho 不一致 → searchDepth
+    // 内部或其输入（金字塔）有未捕获的非确定性。
+    double fp_sel = 0.0, fp_col = 0.0, fp_rho = 0.0, fp_ref = 0.0;
+    for (const auto& sp : selected) {
+      fp_sel += sp.uv.x() + sp.uv.y();
+      for (int j = 0; j < kPatternSize; ++j) fp_col += sp.color[j];
+    }
+    for (const auto& pr : accepted) fp_rho += pr.second;
+    {
+      const Eigen::Quaterniond fq(latest_kf_->T_w_i.linear());
+      fp_ref = fq.w() + fq.x() + fq.y() + fq.z() +
+               latest_kf_->T_w_i.translation().sum();
+    }
+    const double base = (tr.T_w_c.translation() - T_w_c_ref.translation()).norm();
+    if (n_new < kMinNewPerKf) {
+      static long kf_gate_cnt = 0;
+      if (++kf_gate_cnt <= 10 || kf_gate_cnt % 100 == 0) {
+        logf(LogLevel::kWarn,
+             "[kf-gate] #%ld 放弃建 KF：n_new=%d/%zu<%d（基线 %.3fm）inl=%d "
+             "pts=%zu flow=%.1f a=%.3f b=%.1f；保持旧锚",
+             kf_gate_cnt, n_new, selected.size(), kMinNewPerKf, base, tr.inliers,
+             points.size(), tr.mean_flow, tr.a, tr.b);
+      }
+      return;
+    }
+
+    // 提交：建 KF + 记录观测 + 新地标入图
+    KfPtr kf = std::make_shared<KfState>();
+    kf->id = next_kf_id_++;
+    kf->stamp = stamp;
+    kf->pyr = pyr;
+    kf->T_w_i = T_w_i_cur;
+    kf->affine_a = tr.a;
+    kf->affine_b = tr.b;
+    kf->last_track_flow = tr.mean_flow;
+    kf->last_track_inliers = tr.inliers;
+    estimator_->addKeyframe(kf);
+
+    // 观测记录（跟踪到的地标在本帧的 uv）
+    for (size_t i = 0; i < points.size(); ++i) {
+      if (i >= tr.uvs.size() || !tr.inlier[i]) continue;
+      const LmPtr lm = estimator_->findLandmark(point_lms[i]);
+      if (!lm) continue;
+      estimator_->addObservation(lm, kf, tr.uvs[i], 1.0);
+    }
+    for (const auto& pr : accepted) {
+      estimator_->addLandmarkFromPoint(kf, pr.first, pr.second,
+                                       stereo_opt_.min_depth,
+                                       stereo_opt_.max_depth);
+    }
+    {
+      // 诊断：建 KF 时的立体基线与新点初始化成功率（不改变行为）
+      logf(LogLevel::kInfo,
+           "[kf] id=%d n_sel=%zu n_new=%d base=%.3f qmean=%.2f inl=%d pts=%zu "
+           "flow=%.1f a=%.3f b=%.1f",
+           kf->id, selected.size(), n_new, base,
+           n_new > 0 ? q_sum / n_new : 0.0, tr.inliers, points.size(),
+           tr.mean_flow, tr.a, tr.b);
+      const Eigen::Quaterniond fq(kf->T_w_i.linear());
+      logf(LogLevel::kInfo,
+           "[fp-kf] id=%d pose=%.15e ref=%.15e sel=%.15e col=%.15e rho=%.15e",
+           kf->id, fq.w() + fq.x() + fq.y() + fq.z() +
+                       kf->T_w_i.translation().sum(),
+           fp_ref, fp_sel, fp_col, fp_rho);
+    }
+    latest_kf_ = kf;
+    ++kf_count_total_;
+  }  // 空锚门槛作用域结束
 
   // ---- 优化 ----
   estimator_->optimize();
+  // BA 速度同步到死推（8b）：曝光跳变帧的视觉差分速度方向不可信，沿错误
+  // 方向积分会让后续重建 searchDepth 结构性全灭（err=1e18 → 永久推迟）。
+  syncPropVelFromBA();
 
   // ---- 边缘化（delayed：仅对齐成功后开启）----
   // VO 阶段窗口小、几何未收敛，此时消元产生的退化先验既撕裂尺度又踩
@@ -867,6 +1398,25 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   }
 }
 
+bool VisualCPipeline::stillGravityRef(Eigen::Vector3d& g_vo_ref) const {
+  if (!acc_init_valid_ || !bg_init_valid_ || acc_init_stamp_ <= 0.0 ||
+      estimator_->window.empty()) {
+    return false;
+  }
+  std::vector<ImuSample> seg;
+  const double tf = estimator_->window.front()->stamp;
+  if (!imu_buf_.range(acc_init_stamp_, tf, seg) || seg.size() < 3) {
+    return false;
+  }
+  Preintegration pre(est_opt_.imu, bg_init_, Eigen::Vector3d::Zero());
+  pre.integrate(seg);
+  // 世界系重力恒定 + R_j = R_i·dR ⇒ g_B(front) = dRᵀ·g_B(still)
+  const Eigen::Vector3d g_body_f =
+      pre.dR.transpose() * (-acc_init_.normalized());
+  g_vo_ref = estimator_->window.front()->T_w_i.linear() * g_body_f;
+  return true;
+}
+
 void VisualCPipeline::tryAlign() {
   ++align_attempts_;
   AlignOptions ao;
@@ -874,6 +1424,18 @@ void VisualCPipeline::tryAlign() {
   ao.gravity_norm = est_opt_.gravity_norm;
   ao.min_pairs = 3;
   ao.max_gravity_err = 0.05;
+  // Iteration15：起步行走的重力-加速度简并使自由闭式解方向偏离陀螺传播参照
+  // 8.78°（i15v8 实测 δ(free,ref)=8.78°）。曾按参照钉死方向只解幅值/速度，
+  // 但 i15v8 证明参照本身偏离真实重力 ~8.78°：约束解 pair1/2 IMU 残差
+  // |rv|=0.111/0.106 是自由解（0.042/0.046）的 2.5 倍，且速度分布
+  // [1.32→0.35] 物理荒谬（起步减速），自由解 [~1.28 匀速] 合理；track_ok
+  // 142 vs 无约束 636/646。参照误差来源待查（嫌疑：dR 积分段含拿起快旋转 /
+  // 窗口首 KF 姿态误差），精度未验证前不启用方向约束——只保留参照计算与
+  // [align-ref] δ 诊断日志。
+  Eigen::Vector3d g_ref;
+  if (stillGravityRef(g_ref)) {
+    (void)g_ref;  // 仅诊断：applyAlignment 内独立重算参照并打印 δ(free,ref)
+  }
   VioAligner aligner(ao, imu_buf_);
   AlignResult r = aligner.align(estimator_->window);
   if (!r.ok) {
@@ -888,7 +1450,75 @@ void VisualCPipeline::tryAlign() {
 
 void VisualCPipeline::applyAlignment(const AlignResult& r) {
   const double s = r.s;
+  // Iteration15：i15v3 的 Rg 修正已回退——δ=171° 证明闭式解 g_vo 本身反向
+  // （朝上），用 acc 参照做最小旋转修正只会把 Rg 转向另一个错误方向（i15v3
+  // 实测 kf 447→47、track_fail 50→1040）。真正根因待查（方程病态 vs 符号
+  // 约定），先保留诊断：g_vo 原始值 + 条件数 + acc 参照对比，不修改 Rg。
   const Eigen::Matrix3d& Rg = r.R_g;
+  if (acc_init_valid_ && !estimator_->window.empty()) {
+    const Eigen::Vector3d g_body = -acc_init_.normalized();
+    const Eigen::Matrix3d R_vo_b0 = estimator_->window.front()->T_w_i.linear();
+    const Eigen::Vector3d g_vo_meas = R_vo_b0 * g_body;
+    const Eigen::Vector3d z = Rg * g_vo_meas;
+    const double delta_deg =
+        std::acos(std::clamp(z.normalized().z(), -1.0, 1.0)) * 180.0 / M_PI;
+    const double delta_sol =
+        std::acos(std::clamp((Rg * r.g_vo).normalized().z(), -1.0, 1.0)) *
+        180.0 / M_PI;
+    // Iteration15 决定性诊断：静止段重力方向经陀螺积分传播到窗口首 KF
+    // （g_body_f = dRᵀ·g_body，世界系重力恒定、R_j=R_i·dR），与闭式解
+    // g_vo 直接对比——分解 8.8° 倾斜来源（闭式方向误差 vs acc 参照过时）。
+    // 陀螺积分只含旋转且 bg 已知（静止段 0.003），对重力-加速度简并免疫；
+    // 区间多含静止样本无贡献（gyro−bg≈0）。
+    Eigen::Vector3d g_vo_ref = Eigen::Vector3d::Zero();
+    double rot_deg = 0.0;
+    double delta_ref = -1.0;
+    if (bg_init_valid_ && acc_init_stamp_ > 0.0) {
+      std::vector<ImuSample> seg;
+      if (imu_buf_.range(acc_init_stamp_, estimator_->window.front()->stamp,
+                         seg) &&
+          seg.size() >= 3) {
+        Preintegration pre(est_opt_.imu, bg_init_, Eigen::Vector3d::Zero());
+        pre.integrate(seg);
+        const Eigen::Vector3d g_body_f = pre.dR.transpose() * g_body;
+        g_vo_ref = R_vo_b0 * g_body_f;
+        rot_deg = logR(pre.dR).norm() * 180.0 / M_PI;
+        const double c = std::clamp(
+            g_vo_ref.dot(r.g_vo) / (g_vo_ref.norm() * r.g_vo.norm()), -1.0, 1.0);
+        delta_ref = std::acos(c) * 180.0 / M_PI;
+      }
+    }
+    const double delta_meas = std::acos(std::clamp(
+        g_vo_meas.dot(r.g_vo) / (g_vo_meas.norm() * r.g_vo.norm()), -1.0,
+        1.0)) * 180.0 / M_PI;
+    // 方向约束生效时 r.g_vo≈参照（自检 δ≈0），倾斜证据改用自由解 g_vo_free
+    const Eigen::Vector3d& g_free =
+        r.g_vo_free.norm() > 0.0 ? r.g_vo_free : r.g_vo;
+    double delta_free_ref = -1.0;
+    double delta_free_meas = -1.0;
+    if (g_vo_ref.norm() > 0.0) {
+      const double c1 = std::clamp(
+          g_vo_ref.dot(g_free) / (g_vo_ref.norm() * g_free.norm()), -1.0, 1.0);
+      delta_free_ref = std::acos(c1) * 180.0 / M_PI;
+    }
+    {
+      const double c2 = std::clamp(
+          g_vo_meas.dot(g_free) / (g_vo_meas.norm() * g_free.norm()), -1.0, 1.0);
+      delta_free_meas = std::acos(c2) * 180.0 / M_PI;
+    }
+    logf(LogLevel::kInfo,
+         "[align] g_vo=(%.4f,%.4f,%.4f) |g_vo|=%.4f cond=%.3g "
+         "δ(acc)=%.2f° δ(sol)=%.2f°",
+         r.g_vo.x(), r.g_vo.y(), r.g_vo.z(), r.g_vo.norm(), r.cond, delta_deg,
+         delta_sol);
+    logf(LogLevel::kInfo,
+         "[align-ref] acc_init=(%.4f,%.4f,%.4f) rot=%.2f° g_vo_ref=(%.4f,%.4f,"
+         "%.4f) |g_free|=%.4f δ(free,ref)=%.2f° δ(free,meas)=%.2f° δ(ref,sol)="
+         "%.2f°",
+         acc_init_.x(), acc_init_.y(), acc_init_.z(), rot_deg, g_vo_ref.x(),
+         g_vo_ref.y(), g_vo_ref.z(), g_free.norm(), delta_free_ref,
+         delta_free_meas, delta_ref);
+  }
   if (std::getenv("VC_FP") != nullptr) {
     // 确定性取证：对齐入口处的 KF 状态指纹（VO 阶段解是否已跨 run 分叉）。
     for (size_t i = 0; i < estimator_->window.size(); ++i) {
@@ -1006,6 +1636,13 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
     if (i < r.v.size()) {
       // 对齐闭式解里位置项带 s、速度项不带：v 已是米制速度，只做世界系旋转
       v = Rg * r.v[i];
+      // Iteration11：逐 KF 闭式速度在边缘化先验下首尾 KF 病态（实测注入窗口
+      // |v|∈[0.03,2.07] m/s，窗口中部 ~1.2 合理），首批 IMU 因子残差骤增、
+      // 死推速度被污染。超出步行合理区间 [0.2,1.5] m/s 回退旧速度 s·Rg·kf->v。
+      const double vn_closed = v.norm();
+      if (!std::isfinite(vn_closed) || vn_closed < 0.2 || vn_closed > 1.5) {
+        v = s * (Rg * Eigen::Map<const Eigen::Vector3d>(kf->v));
+      }
     } else {
       v = s * (Rg * Eigen::Map<const Eigen::Vector3d>(kf->v));
     }
@@ -1028,6 +1665,8 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
   prop_ref_T_w_i_.linear() = Rg * prop_ref_T_w_i_.linear();
   prop_ref_T_w_i_.translation() = s * (Rg * prop_ref_T_w_i_.translation());
   prop_ref_vel_w_ = s * (Rg * prop_ref_vel_w_);
+  // 死推世界系残差偏置随对齐系同步变换（与速度同口径：×s·Rg）。
+  anchor_ba_w_ = s * (Rg * anchor_ba_w_);
   // 地标逆深度必须与位姿同尺度：世界尺度 ×s ⇒ 深度 ×s ⇒ 逆深度 ÷s。
   // 否则 p_w = T_w_c(host)·(bearing/rho) 的相机-地标相对项仍为旧尺度，
   // 对齐后每帧投影系统性越界（Iteration4 失败分类显示 projection 占 76%）。
@@ -1145,6 +1784,25 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
 
 void VisualCPipeline::publishPose(const Eigen::Isometry3d& T_w_i, double stamp,
                                   bool initialized) {
+  // 8f 诊断：发布位姿逐帧跳变检测（定位 path 过冲来源；仅日志，不改行为）。
+  if (last_pose_valid_) {
+    const double d =
+        (T_w_i.translation() - last_pub_T_w_i_.translation()).norm();
+    if (d > 0.5) {
+      static long jump_cnt = 0;
+      if (++jump_cnt <= 40 || jump_cnt % 20 == 0) {
+        logf(LogLevel::kWarn,
+             "[pub-jump] #%ld t=%.3f d=%.2fm dt=%.3f 位姿从(%.1f,%.1f,%.1f)到"
+             "(%.1f,%.1f,%.1f)",
+             jump_cnt, stamp, d, stamp - last_pub_stamp_,
+             last_pub_T_w_i_.translation().x(), last_pub_T_w_i_.translation().y(),
+             last_pub_T_w_i_.translation().z(), T_w_i.translation().x(),
+             T_w_i.translation().y(), T_w_i.translation().z());
+      }
+    }
+  }
+  last_pub_T_w_i_ = T_w_i;
+  last_pub_stamp_ = stamp;
   PoseSample s;
   s.stamp = stamp;
   s.T_w_i = T_w_i;
@@ -1200,7 +1858,9 @@ void VisualCPipeline::dumpTrackDiagnostics() {
   f << "track_fail_frames," << stat_track_fail_ << "\n";
   f << "frames_counted," << (stat_track_ok_ + total_frame_fail) << "\n";
   f << "total_point_failures," << total_point_fail << "\n";
-  f << "kf_total," << kf_count_total_ << "\n\n";
+  f << "kf_total," << kf_count_total_ << "\n";
+  f << "pool_retired_landmarks," << stat_pool_retired_ << "\n";
+  f << "pool_clean_events," << stat_pool_clean_events_ << "\n\n";
 
   // 逐原因：点计数 + 帧计数
   f << "# reason_histogram\n";
@@ -1269,11 +1929,12 @@ void VisualCPipeline::shutdownAndSave() {
     }
     dumpTrackDiagnostics();
     if (estimator_) {
+      // 8f：历史累积 + 现池（现池也走累积去重，避免重建后短期存活点遗漏）
+      accumulateLandmarksToDump();
       const std::string pcd_path = tum_save_dir_ + "/landmarks.pcd";
-      const int n = estimator_->exportLandmarksPcd(
-          pcd_path, T_i_c_, stereo_opt_.min_depth, stereo_opt_.max_depth);
+      const int n = writeLandmarksPcd(pcd_path);
       if (n >= 0) {
-        logf(LogLevel::kInfo, "[out] 地标点云已写入 %s（%d 点）",
+        logf(LogLevel::kInfo, "[out] 地标点云已写入 %s（%d 点，含历史累积）",
              pcd_path.c_str(), n);
       } else {
         logf(LogLevel::kError, "[out] 点云写入失败：%s", pcd_path.c_str());

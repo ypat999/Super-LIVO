@@ -67,9 +67,24 @@ bool searchDepth(const Pinhole& cam, const PyramidPtr& ref_pyr,
       Scc += dc * dc;
     }
     double e;
-    if (Svv > 4.0) {  // 参考图案有足够纹理：偏置归一残差（a 固定=1）
-      // 残差 = (ref_j-ref_mean) - (cur_j-cur_mean)，SSE = Svv + Scc - 2*Svc
-      double sse = Svv + Scc - 2.0 * Svc;
+    if (Svv > 4.0) {  // 参考图案有足够纹理
+      // Iteration10：曝光跳变段（Retail 实测 a=0.300 b=80.0）当前图案对比度是
+      // 参考的 0.3 倍，偏置归一残差 = (1−a)²·对比度² 抬升 err 到 21-216
+      // （阈值 14）→ n_new 全灭 → 强制低产重建清空 3241 健康地标加 0 点 →
+      // 点池空 → points=0 全帧失败 → 死推速度冻结（日志实锤）。补增益归一：
+      // 最小二乘拟合 a=Svc/Scc，SSE = Svv − Svc²/Scc（ZNSSD），a 合理
+      // （[0.25,4]，覆盖正常曝光范围）才采用；增益异常退回偏置归一。
+      double sse;
+      if (Scc > 1e-9) {
+        const double g = Svc / Scc;
+        if (g > 0.25 && g < 4.0) {
+          sse = Svv - Svc * Svc / Scc;
+        } else {
+          sse = Svv + Scc - 2.0 * Svc;
+        }
+      } else {
+        sse = Svv + Scc - 2.0 * Svc;
+      }
       if (sse < 0.0) sse = 0.0;
       e = sse / kPatternSize;
     } else {  // 平坦图案无法定深度：退回 raw SSD

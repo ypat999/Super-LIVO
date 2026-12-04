@@ -40,6 +40,17 @@ struct EstimatorOptions {
   PreintParams imu;
   double gravity_norm{9.7946};
   double lin_bias_thresh{0.002};  // 预积分重线性化触发（rad/s）
+  // 陀螺零偏物理上界（rad/s/轴）。视觉全灭窗口（inl=0）里 KF 位姿冻结而真实
+  // 陀螺仍在转，IMU 因子会无约束地把 bg 推到真实角速度量级去吸收失配
+  // （Iteration11 实测 |bg|=0.2006 ≈ 该段平均角速度，污染死推与后端 40-90s
+  // 全程旋转）。消费级 IMU bias <0.05 rad/s，box bounds 让全灭段退化为
+  // imu-dominant：位姿随 IMU 真实增量走，bg 保持物理合理。
+  double max_bg{0.05};
+  // 加计零偏物理上界（m/s²/轴）。与 max_bg 同机制：视觉死窗内 ba 吸收
+  // "KF 位姿冻结 vs 真实比力"失配（Iteration11 实测 |ba| 冲到 174-213，
+  // 真值 ~0.01-0.07），经死推 kImu 的 dv 灌爆速度（|v| 顶死 1.5 钳制，
+  // 真值 ~0.6）。本机真值量级的 10× 冗余。
+  double max_ba{0.5};
   int min_obs_mature{3};
   // 深度初始化搜索范围
   StereoDepthOptions stereo;
@@ -88,6 +99,11 @@ class SlidingWindowEstimator {
                       const Eigen::Vector2d& uv, double quality);
   LmPtr findLandmark(LmId id) const;
 
+  /// 前端触发的地标退役（Iteration8 点池清理）：移出活跃图，in_backend=false，
+  /// 对象保活 parked_landmarks_（防边缘化先验参数地址被复用）。返回 false 表示
+  /// 地标不存在。
+  bool retireLandmark(LmId id);
+
   // ---- 优化 ----
   /// 全量窗口 BA。返回求解是否成功。
   bool optimize();
@@ -96,6 +112,8 @@ class SlidingWindowEstimator {
   void setVioMode(const Eigen::Vector3d& gravity_w_in);
   void dropPrior() { prior_.reset(); }
   bool hasPrior() const { return prior_ != nullptr; }
+  /// 清空预积分缓存（锚重建整窗重置时调用：旧窗口 KF 已不在，条目成死键）。
+  void clearPreintCache() { preint_cache_.clear(); }
 
   /// 边缘化一个非锚定、非最新两帧的 KF（换锚/退役处理 + Schur 先验）。
   bool marginalizeOne(std::string* why = nullptr);

@@ -25,6 +25,21 @@ struct KfInWindow {
   KfPtr kf;
   int index;
 };
+
+// 光度观测几何有效性预检查（与 PhotometricFactor::Evaluate 非法路径同口径：
+// rho≤1e-6 或 target 系深度 z<0.05）。非法观测在 Ceres 里只会产生"残差巨大
+// （1e4×inv_sigma≈1250/行）但雅可比全零"的伪残差——不提供任何几何信息，
+// 却抬高 trust region λ、压制有效优化步长（Iteration15 实证：对齐后首解
+// photo=1.06e8、BA 速度被压到 0.14、IMU 速度约束失效 → [10,20) 欠速）。
+// 预过滤跳过并计数，由 pruneLandmarks 的既有 outlier_count>3 逻辑退役。
+bool photoObsValid(const Eigen::Isometry3d& T_w_c_target,
+                   const Eigen::Isometry3d& T_w_c_host,
+                   const Eigen::Vector3d& bearing, double rho) {
+  if (!(rho > 1e-6) || !std::isfinite(rho)) return false;
+  const Eigen::Vector3d p_w = T_w_c_host * (bearing / rho);
+  const Eigen::Vector3d p_cam = T_w_c_target.inverse() * p_w;
+  return p_cam.allFinite() && p_cam.z() >= 0.05;
+}
 }  // namespace
 
 SlidingWindowEstimator::SlidingWindowEstimator(const Pinhole& cam,
@@ -37,6 +52,18 @@ SlidingWindowEstimator::SlidingWindowEstimator(const Pinhole& cam,
 LmPtr SlidingWindowEstimator::findLandmark(LmId id) const {
   auto it = landmarks.find(id);
   return it == landmarks.end() ? nullptr : it->second;
+}
+
+bool SlidingWindowEstimator::retireLandmark(LmId id) {
+  auto it = landmarks.find(id);
+  if (it == landmarks.end()) return false;
+  it->second->in_backend = false;
+  // 保活对象：边缘化先验按参数地址身份过滤，若地址被新地标复用会误保留陈旧
+  // rho（与 pruneStaleLandmarks 同一约定）。
+  parked_landmarks_.push_back(it->second);
+  landmarks.erase(it);
+  ++stat_retired_;
+  return true;
 }
 
 void SlidingWindowEstimator::addKeyframe(const KfPtr& kf) {
@@ -179,7 +206,16 @@ void SlidingWindowEstimator::buildProblem(
     if (vio) {
       problem.AddParameterBlock(kf->v, 3);
       problem.AddParameterBlock(kf->bg, 3);
+      // Iteration11：bg 物理上界（视觉全灭段 bg 无约束爆炸 → 见 EstimatorOptions::max_bg）
+      for (int k = 0; k < 3; ++k) {
+        problem.SetParameterLowerBound(kf->bg, k, -opt_.max_bg);
+        problem.SetParameterUpperBound(kf->bg, k, opt_.max_bg);
+      }
       problem.AddParameterBlock(kf->ba, 3);
+      for (int k = 0; k < 3; ++k) {
+        problem.SetParameterLowerBound(kf->ba, k, -opt_.max_ba);
+        problem.SetParameterUpperBound(kf->ba, k, opt_.max_ba);
+      }
       if (involved_params) {
         involved_params->push_back(kf->v);
         involved_params->push_back(kf->bg);
@@ -206,6 +242,7 @@ void SlidingWindowEstimator::buildProblem(
       return nullptr;
     }();
     if (!host) continue;
+    const Eigen::Isometry3d T_w_c_h = paramToIso(host->pose_param) * T_i_c_;
     for (const auto& o : lm->obs) {
       if (o.kf == lm->host) continue;
       const KfPtr target = [&]() -> KfPtr {
@@ -215,6 +252,14 @@ void SlidingWindowEstimator::buildProblem(
         return nullptr;
       }();
       if (!target) continue;
+      // 预过滤：跳过当前参数下投影非法的观测（瞬态几何不一致，位姿修正后
+      // 自动恢复）。不计数退役——i15v1 实证：起步段 KF 间距 3mm、深度病态
+      // （p90=12m），大量观测瞬态非法，计数退役 1275 个地标 → 点池枯竭 →
+      // 中段 720 帧前端失败 → 死推 50s → 路径 2 倍。
+      if (!photoObsValid(paramToIso(target->pose_param) * T_i_c_, T_w_c_h,
+                         lm->bearing, lm->rho)) {
+        continue;
+      }
       auto cost = std::make_unique<PhotometricFactor>(
           target->pyr, lm->host_color, lm->bearing, o.quality, T_i_c_,
           opt_.sigma_photo, fx, fy, cx, cy);
@@ -722,6 +767,8 @@ bool SlidingWindowEstimator::marginalizeOne(std::string* why) {
         std::find(retired.begin(), retired.end(), lm->id) != retired.end();
     if (!was_hosted_by_leaving) continue;
     // 旧 host = leaving：用 leaving 的当前 pose 参数
+    const Eigen::Isometry3d T_w_c_leaving =
+        paramToIso(leaving->pose_param) * T_i_c_;
     for (const auto& o : lm->obs) {
       if (o.kf == leaving->id) continue;
       const KfPtr target = [&]() -> KfPtr {
@@ -731,6 +778,11 @@ bool SlidingWindowEstimator::marginalizeOne(std::string* why) {
         return nullptr;
       }();
       if (!target || !target->pyr) continue;
+      // 非法投影观测不进边缘化（零雅可比伪残差会污染消元矩阵，与 buildProblem 同口径）
+      if (!photoObsValid(paramToIso(target->pose_param) * T_i_c_,
+                         T_w_c_leaving, lm->bearing, lm->rho)) {
+        continue;
+      }
       addPoseParam(target);
       addPoseParam(leaving);
       if (!tmp.HasParameterBlock(&lm->rho)) tmp.AddParameterBlock(&lm->rho, 1);
@@ -824,34 +876,32 @@ bool SlidingWindowEstimator::marginalizeOne(std::string* why) {
     }
   }
 
-  // keep 块：临时 problem 里所有已注册参数 − marg
+  // keep 块：临时 problem 里所有已注册参数 − marg。
+  // 注意：不能用 tmp.GetParameterBlocks() 的返回顺序——Ceres 的 ProblemImpl
+  // 用 unordered_map<double*,…> 存参数块，遍历序随指针地址变化（run 间不同），
+  // 块排列不同 → 先验 H 行列序/累加序不同 → ULP 级混沌分叉（[marg-fp] 实证：
+  // 数值集合一致而排列不同）。改为按 window 的确定顺序重建。
   std::vector<MargBlock> keep_blocks;
-  std::vector<double*> tmp_params;
-  tmp.GetParameterBlocks(&tmp_params);
-  for (double* p : tmp_params) {
-    bool is_marg = false;
+  auto addKeep = [&](double* p, int g, bool pose) {
+    if (!tmp.HasParameterBlock(p)) return;
     for (const auto& mb : marg_blocks) {
-      if (mb.ptr == p) {
-        is_marg = true;
-        break;
-      }
+      if (mb.ptr == p) return;
     }
-    if (is_marg) continue;
-    // 判定类型
-    bool is_pose = false;
-    int gsize = 1;
-    for (const auto& kf : window) {
-      if (p == kf->pose_param) {
-        is_pose = true;
-        gsize = 7;
-      } else if (p == kf->v || p == kf->bg || p == kf->ba) {
-        gsize = 3;
-      }
+    for (const auto& kb : keep_blocks) {
+      if (kb.ptr == p) return;
     }
-    for (const auto& kv : landmarks) {
-      if (p == &kv.second->rho) gsize = 1;
+    keep_blocks.push_back({p, g, pose ? 6 : g, pose});
+  };
+  for (const auto& kf : window) {
+    if (kf == leaving) continue;
+    addKeep(kf->pose_param, 7, true);
+    addKeep(&kf->affine_a, 1, false);
+    addKeep(&kf->affine_b, 1, false);
+    if (vio) {
+      addKeep(kf->v, 3, false);
+      addKeep(kf->bg, 3, false);
+      addKeep(kf->ba, 3, false);
     }
-    keep_blocks.push_back({p, gsize, is_pose ? 6 : gsize, is_pose});
   }
   // 旧先验里的地标 rho 块一律移除（先验只保留 KF 状态）；退役/地址失效的
   // 陈旧块也一并移除。否则 keep 维度会随地图增长无限膨胀（根因之一）。

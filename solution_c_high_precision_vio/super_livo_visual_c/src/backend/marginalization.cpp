@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #include <glog/logging.h>
 
@@ -298,10 +300,66 @@ std::shared_ptr<PriorData> Marginalizer::marginalize(const Input& in) {
   double cost = 0.0;
   std::vector<double> residuals_vec;
   ceres::CRSMatrix jacobian_crs;
+  // [marg-fp] 输入状态指纹：定位首个 ULP 分歧在 marg 输入（solve 后状态）还是
+  // marg 内部（J/H 拼装）。pose/v/bg/ba/affine/rho 全量累加（%.17g）。
+  {
+    double sm = 0.0, sk = 0.0;
+    // 逐块指纹：定位首个 ULP 分歧落在哪一类参数块。
+    // Iteration11：off 累加 snprintf 返回值（欲写入长度）而非实际写入长度，
+    // marg 块多时（leaving KF 托管 ~116 地标 → 120 块）off 溢出 2048 缓冲 →
+    // line+off 越界 + sizeof(line)-off 下溢成巨大 size_t → snprintf 砸栈 →
+    // segfault（实测 nmblk=120 崩溃，后续 nkblk 读出 6.17e18 垃圾值）。
+    // 改为检查剩余空间，不足则截断。
+    std::string mk, kk;
+    char tmp[48];
+    for (const auto& b : marg_blocks) {
+      double s = 0.0;
+      for (int k = 0; k < b.global_size; ++k) {
+        sm += b.ptr[k];
+        s += b.ptr[k];
+      }
+      std::snprintf(tmp, sizeof(tmp), "%.17g,", s);
+      mk += tmp;
+      if (mk.size() > 1600) {
+        mk += "...";
+        break;
+      }
+    }
+    for (const auto& b : in.keep_blocks) {
+      double s = 0.0;
+      for (int k = 0; k < b.global_size; ++k) {
+        sk += b.ptr[k];
+        s += b.ptr[k];
+      }
+      std::snprintf(tmp, sizeof(tmp), "%.17g,", s);
+      kk += tmp;
+      if (kk.size() > 1600) {
+        kk += "...";
+        break;
+      }
+    }
+    LOG(INFO) << "[marg-fp] mk=" << mk << " | kk=" << kk;
+    LOG(INFO) << "[marg-fp] in marg_sum=" << sm << " keep_sum=" << sk
+              << " nmblk=" << marg_blocks.size()
+              << " nkblk=" << in.keep_blocks.size()
+              << " nres_req=" << in.residual_ids.size();
+  }
   // Ceres 2.0：带 options 的 Evaluate 只提供 CRS 稀疏雅可比（列序 =
   // opts.parameter_blocks 顺序，行序 = opts.residual_blocks 顺序）。
   if (!in.problem->Evaluate(opts, &cost, &residuals_vec, nullptr, &jacobian_crs)) {
     return out;
+  }
+  // [marg-fp] J/残差指纹：行序或数值差异在此可见
+  {
+    double sr = 0.0;
+    for (double v : residuals_vec) sr += v;
+    double sj = 0.0;
+    for (double v : jacobian_crs.values) sj += v;
+    char buf2[160];
+    std::snprintf(buf2, sizeof(buf2),
+                  "[marg-fp] J sum=%.17g r_sum=%.17g nvals=%zu nres=%zu", sj,
+                  sr, jacobian_crs.values.size(), residuals_vec.size());
+    LOG(INFO) << buf2;
   }
   const int n_res = static_cast<int>(residuals_vec.size());
   if (n_res == 0) {
