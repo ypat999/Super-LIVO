@@ -940,3 +940,72 @@ i12v3 6.49 差距。工作流：日志证据 → 最小修复 → 重建重跑 �
    BA 位置一致性三线对比定位（VO 三角化深度偏差 vs IMU 速度高估）。
 2. 陀螺传播参照 8.78° 误差溯源（方向约束重启的前提）。
 3. [50,70)/[100,125) 累积漂移 8-9m（非死推，跟踪健康段）。
+
+---
+
+## Iteration 17 · 速度膨胀根因诊断（i17-1）+ stance 期下限豁免（i17-2）
+
+日期：2026-12-04。目标：定位 i16 遗留 #1 的慢性膨胀根因，落地最小修复。
+
+### i17-1 诊断（i17_frame_seq / i17_wallcheck / i17_tum_decomp，决定性结论）
+
+方法修正：早期 i17_vel3line.py 的 wall→bag 映射不可靠（wall 时间有 1 对反序 +
+离线处理速度非均匀：71 bag-s 仅用 3.3 wall-s），结论作废。改用 **TUM stamp 与
+[vel]/[anchor] 的 bag 时间直接匹配**（bag 时间单调已验证），逐 10s 窗分解。
+
+1. **88% 估计位移来自死推帧**：est 135.3m = ok-visual 16.4m + 死推 118.9m
+   （frozen≈0），excess=est−ref=68.1m；t_rel 20 后 ok-visual 帧仅 ~5%。
+   死推帧平均速度 ~1.04 m/s vs ref 0.5 m/s（2×）。
+2. **[vel]（kDiff）71.1s 空窗**：t_rel 20.6→91.7 零 ok-visual 帧；t_rel 30-40
+   窗 100% pts=0 全灭；t_rel 40-50 仅 40 帧 imu_dom。点池崩溃（Iteration2/4/8
+   遗留）是死推主导的直接原因——上游不恢复，下游速度修复无法触及 bulk。
+3. **速度钳制 [0.25,1.5] 游走机制**：kImu 每帧注入 res=2-4.5 m/s² 的步频残差
+   （公式本身正确：dv_raw=R_ref·pre.dv+g_w·dt=Δv_true+误差；误差零均值向量但
+   |v+e|≥|v| 系统性抬高模长）→ 随机游走顶到 1.5 上限并贴着走；窗口 120-130
+   est 14.90m ≈ 1.5×10s 精确吻合；[anchor] |v|（钳前）后期达 1.8-2.06。
+4. **0.25 下限顶回 ZUPT**：tail（130-135s）5 次 stance ZUPT ×0.5 后 v_old 恒
+   0.25（8 连 [vel] 拒绝 v_new=0.00，accept=0）；ref 停步 0.01 m/s，est 仍
+   1.18m。stance 门（陀螺<0.15 且 |f|−g<1.0）本身检出正常（tail 11 帧 st=1）。
+5. **BA 速度同步不可用**：[sync] 全 run 仅 1 条（v_ba 几乎从不过 [0.2,1.5]
+   门）；t_rel 20 后窗口 back KF 全是 reanchor host（v_kf=0、无 has_velocity，
+   145 次 reanchor），BA 速度结构性缺失。
+6. 计数口径确认：[vio] 行 cap=600（仅前 600 帧）；[vel] 171 条 = 全部
+   ok-visual 帧（646 ok − 475 imu_dom 精确吻合）；[anchor] 971 条覆盖全部
+   kImu 帧；TUM 1143 vs 1246 计数差 = reanchorVisualMap 重置 consec_fail_
+   后每 10 失败帧丢 1 发布帧（设计行为）。
+
+### i17-2 修复：stance 期速度下限豁免（最小单因素）
+
+- hpp：新增 `prop_stance_`（最近一次 kImu 帧的 stance 判定）。
+- cpp setPropRef：
+  1. kDiff 门 stance 豁免：`(v_new.norm()≥0.12 && ≤1.5) || (prop_stance_ &&
+     v_new.norm()<0.12)`——真停步时差分本应≈0，8i 防冻结语义由 IMU stance
+     证据区分（GN 冻结但 IMU 行走的帧 stance=false，0.12 门照常生效）；
+  2. kImu 分支 stance 计算后 `prop_stance_ = stance`；
+  3. 钳制下限 `kMinPropVel = prop_stance_ ? 0.05 : 0.25`（非 stance 防冻结
+     语义不变）。
+
+### 结果（i17v1 / i17v1b，确定性 ✓）
+
+- **机制验证通过**：tail [vel] v_old=0.050（脱离 0.25 顶回）、v_new≈0 全部
+  accept=1；[anchor] stance 检出后 |v| 1.97→0.65→0.44→…→0.038 指数收敛，
+  ZUPT 不再被下限吞掉。TUM md5 f3b2ff0a 两连跑一致。
+- **但全局指标分叉**：APE 8.62（i16v1=i15v10：6.36）、path 138.5 vs 135.2、
+  scale 0.279 vs 0.361；ok 帧 646→845、kf/重建时序全变（速度行为变化 →
+  死推位姿变化 → reanchor 时序混沌分叉，历史已证单 run 对比无因果意义）。
+- **tail excess 未兑现**：1.22 vs i16 1.18。分解：大头是 stance 检出延迟期
+  （t_rel 130-130.6s）惯性滑行 ~1m（|v| 尚在 1.5-2），stance 后 0.05 地板仅
+  贡献 ~0.2m；且本 run res 从 100s 的 3 发散到 13.5（anchor_ba_w_ 低通被
+  污染，i16 同段 2-4.5），加速 110-120 段速度贴 1.5 上限。
+- bulk excess（20-120 窗 5.5/5.0/9.0/7.9/6.7/8.2/8.9/11.0m）不变——预期内，
+  死推速度游走需上游跟踪恢复才可触及。
+
+### 遗留（下一迭代入口）
+1. **点池崩溃/跟踪恢复（i18 首选）**：t_rel 20 后 ok-visual 仅 5%、71s 零
+   kDiff——bulk 膨胀的上游根因；ok 帧 646→845（本 run 分叉）说明可恢复
+   空间存在。
+2. res 发散溯源：anchor_ba_w_ 低通在 100-130s 被污染到 13 m/s²（i16 同段
+   2-4.5），需区分 IMU 数据质量 vs R_ref 旋转误差。
+3. stance 检出延迟：tail 130-130.6s 惯性滑行 ~1m（门限 0.15/1.0 的检出
+   时滞），可考虑 ZUPT 提前/门限放宽，但收益上限 ~1m。
+4. 归档遗留：陀螺传播参照 8.78° 溯源；[50,70)/[100,125) 累积漂移。

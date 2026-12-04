@@ -184,6 +184,10 @@ class VisualCPipeline {
   Eigen::Isometry3d prop_ref_T_w_i_{Eigen::Isometry3d::Identity()};
   double prop_ref_stamp_{0.0};
   Eigen::Vector3d prop_ref_vel_w_{Eigen::Vector3d::Zero()};
+  // 最近一次 kImu 死推帧是否 stance（Iteration17）：stance 期 ZUPT 允许速度
+  // 下探到 0.05（i17 实测 0.25 下限把 tail 5 次 stance ZUPT 全部顶回 0.25，
+  // 停步期 est 仍以 0.25 m/s 匀速外推）；8i 防冻结下限只对非 stance 生效。
+  bool prop_stance_{false};
   // 死推加速度残差偏置·世界系（Iteration13，单位 m/s²）：stance 帧观测
   // dv_raw/dt（真实 Δv≈0 ⇒ 该值 = g_est−g_true + ba 投影，重力对齐残差
   // 1.36° 实测世界系常量 [-2.33,0.03,-0.03] m/s²），低通跟踪，每帧在预积分

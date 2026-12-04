@@ -793,6 +793,15 @@ void VisualCPipeline::setPropRef(const Eigen::Isometry3d& T_w_i, double stamp,
     // 段 kKeep 冻结 13.3s（ref 1.17 m/s）。
     const Eigen::Vector3d v_new =
         (T_w_i.translation() - prop_ref_T_w_i_.translation()) / dt;
+    // Iteration17：stance 期豁免近零门。8i 的 0.12 下限防"GN 退化冻结帧差分
+    // ≈0 把速度归零"，但真停步（IMU stance 证据：陀螺安静+比力≈重力）时差分
+    // 本应≈0——i17 实测 tail（130-135s）5 次 stance ZUPT 后 v_old 恒 0.25，
+    // 8 连 [vel] 拒绝 v_new=0.00（accept=0），停步期 est 仍以 0.25 m/s 匀速
+    // 外推（1.18m vs ref 0.05m）。防冻结语义由 IMU stance 证据区分：GN 冻结
+    // 但 IMU 仍行走（stance=false）的帧，0.12 门照常生效。
+    const bool kdiff_accept =
+        (v_new.norm() >= 0.12 && v_new.norm() <= 1.5) ||
+        (prop_stance_ && v_new.norm() < 0.12);
     // Iteration14 诊断：[10,20) 欠速 0.17 vs ref 0.57——记录 kDiff 决策
     // （v_new 量级/采信与否），定位欠速来源（GN 差分 vs 门控拒绝）。
     {
@@ -802,13 +811,10 @@ void VisualCPipeline::setPropRef(const Eigen::Isometry3d& T_w_i, double stamp,
         logf(LogLevel::kInfo,
              "[vel] t=%.3f mode=diff v_new=%.3f v_old=%.3f accept=%d",
              stamp, v_new.norm(), prop_ref_vel_w_.norm(),
-             (v_new.norm() >= 0.12 && v_new.norm() <= 1.5) ? 1 : 0);
+             kdiff_accept ? 1 : 0);
       }
     }
-    // 下限：位姿冻结帧（退化段 GN 输出原地不动/跟踪失败）差分≈0，若采信会
-    // 让速度归零 → 位置永久冻结（8i 实测 [10-20]s、[110-130]s 位移 0，
-    // path 仅 19-39m vs ref 67m）。真实步行 0.6m/s，<0.12m/s 的差分不可信。
-    if (v_new.norm() >= 0.12 && v_new.norm() <= 1.5) {
+    if (kdiff_accept) {
       prop_ref_vel_w_ = v_new;
     }
   } else if (mode == VelMode::kDecay) {
@@ -872,6 +878,9 @@ void VisualCPipeline::setPropRef(const Eigen::Isometry3d& T_w_i, double stamp,
           max_af = std::max(max_af, std::abs(s.acc.norm() - est_opt_.gravity_norm));
         }
         const bool stance = max_gyr < 0.15 && max_af < 1.0;
+        // Iteration17：记录 stance 供 kDiff 门与钳制下限使用（非 kImu 帧
+        // 沿用最近一次判定，帧间 0.1s stance 状态延续性高）。
+        prop_stance_ = stance;
         // dv 口径与后端 IMU 残差 rv 一致（preintegration.cpp:49：
         // dv = ∫dR·am dt，区间起始体系、不含重力）：
         //   dv = R_iᵀ(Δv_w − g·dt) ⇒ v1 = v0 + R_i·dv + g_w·dt，
@@ -926,13 +935,19 @@ void VisualCPipeline::setPropRef(const Eigen::Isometry3d& T_w_i, double stamp,
   // kDiff/sync 门一致，漂移被截断在步行区间。
   {
     const double kMaxPropVel = 1.5;
+    // Iteration17：stance 期下限 0.25→0.05。0.25 下限把 stance ZUPT（×0.5）
+    // 的收敛成果每帧顶回 0.25（i17 实测 tail 5 次 stance ZUPT 后 v_old 恒
+    // 0.25，停步期 est 仍以 0.25 m/s 匀速外推 1.18m vs ref 0.05m）；8i 防冻
+    // 结下限只对非 stance 生效（stance 由 IMU 证据判定，非 stance 期防冻结
+    // 语义不变）。
+    const double kMinPropVel = prop_stance_ ? 0.05 : 0.25;
     const double vn = prop_ref_vel_w_.norm();
     if (vn > kMaxPropVel) {
       prop_ref_vel_w_ *= kMaxPropVel / vn;
-    } else if (vn > 1e-6 && vn < 0.25) {
+    } else if (vn > 1e-6 && vn < kMinPropVel) {
       // 8f：死推速度下限（0.25m/s，真实步行 0.6m/s）。8i 实测衰减到 ~0 后
       // 位置冻结且无法自恢复（视觉差分同时为 0）。
-      prop_ref_vel_w_ *= 0.25 / vn;
+      prop_ref_vel_w_ *= kMinPropVel / vn;
     }
   }
   prop_ref_T_w_i_ = T_w_i;
