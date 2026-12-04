@@ -130,6 +130,7 @@ void VisualCPipeline::loadParameters(ParamSource& p) {
   still_gyro_thresh_ = p.getDouble("init.still_gyro_thresh", 0.05);
   rot_gate_deg_ = p.getDouble("vio.rot_gate_deg", 1.0);
   imu_rot_weight_ = p.getDouble("vio.imu_rot_weight", 100.0);
+  vbias_alpha_ = p.getDouble("vio.vbias_alpha", 0.02);
 
   // ---- 输出 ----
   enable_tf_ = p.getBool("odom.enable_tf", false);
@@ -812,7 +813,7 @@ bool VisualCPipeline::propagateTo(double stamp, Eigen::Isometry3d& T_w_i_out,
 }
 
 void VisualCPipeline::setPropRef(const Eigen::Isometry3d& T_w_i, double stamp,
-                                 VelMode mode) {
+                                 VelMode mode, int visual_inliers) {
   const double dt = stamp - prop_ref_stamp_;
   if (mode == VelMode::kDiff && prop_ref_stamp_ > 0.0 && dt > 1e-3) {
     // 真实跟踪帧：用位姿差分更新速度。
@@ -846,6 +847,45 @@ void VisualCPipeline::setPropRef(const Eigen::Isometry3d& T_w_i, double stamp,
       }
     }
     if (kdiff_accept) {
+      // Iteration25 实验（VC_VBIAS）：高内点视觉帧上估计世界系 IMU 残差
+      // 偏置。IMU 预测 Δv（=dv_raw-anchor_ba_w_·dt）与视觉 Δv 的差只含
+      // 残差与视觉噪声；真实步态加速度在两侧相消（区别于 i23 直接低通
+      // dv_raw，后者把步态加速度当偏置吃掉）。α=0.02 慢更新，|b|≤1.5。
+      const char* vb_env = std::getenv("VC_VBIAS");
+      const double alpha_vb = vb_env ? std::atof(vb_env) : vbias_alpha_;
+      if (stage_ == Stage::kVio && alpha_vb > 0.0 &&
+          visual_inliers >= 40 && dt > 0.03 && dt < 0.2) {
+        std::vector<ImuSample> seg;
+        if (imu_buf_.range(prop_ref_stamp_, stamp, seg) && seg.size() >= 3) {
+          Eigen::Vector3d bg = Eigen::Vector3d::Zero();
+          Eigen::Vector3d ba = Eigen::Vector3d::Zero();
+          if (!estimator_->window.empty()) {
+            bg = Eigen::Vector3d(estimator_->window.back()->bg);
+            ba = Eigen::Vector3d(estimator_->window.back()->ba);
+          }
+          Preintegration pre(est_opt_.imu, bg, ba);
+          pre.integrate(seg);
+          const Eigen::Vector3d g_w(0.0, 0.0, -est_opt_.gravity_norm);
+          const Eigen::Vector3d dv_raw =
+              prop_ref_T_w_i_.linear() * pre.dv + g_w * pre.duration();
+          const Eigen::Vector3d dv_imu_pred =
+              dv_raw - anchor_ba_w_ * pre.duration();
+          const Eigen::Vector3d dv_vis = v_new * dt;
+          const Eigen::Vector3d resid =
+              (dv_imu_pred - dv_vis) / std::max(pre.duration(), 1e-3);
+          if (resid.norm() < 3.0) {
+            anchor_ba_w_ = (1.0 - alpha_vb) * anchor_ba_w_ + alpha_vb * resid;
+            const double bn = anchor_ba_w_.norm();
+            if (bn > 1.5) anchor_ba_w_ *= 1.5 / bn;
+            static int vbias_cnt = 0;
+            if (++vbias_cnt <= 12 || vbias_cnt % 100 == 0) {
+              logf(LogLevel::kInfo,
+                   "[vbias] #%d resid=%.3f |b_w|=%.3f inl=%d", vbias_cnt,
+                   resid.norm(), anchor_ba_w_.norm(), visual_inliers);
+            }
+          }
+        }
+      }
       prop_ref_vel_w_ = v_new;
     }
   } else if (mode == VelMode::kDecay) {
@@ -1391,7 +1431,7 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   last_pose_stamp_ = stamp;
   // imu_dominant 平移不可信 → 不参与速度差分也不衰减（8c，kKeep 保持 BA 速度）
   setPropRef(T_w_i_cur, stamp,
-             tr.imu_dominant ? VelMode::kKeep : VelMode::kDiff);
+             tr.imu_dominant ? VelMode::kKeep : VelMode::kDiff, tr.inliers);
 
   if (!make_kf) {
     return;

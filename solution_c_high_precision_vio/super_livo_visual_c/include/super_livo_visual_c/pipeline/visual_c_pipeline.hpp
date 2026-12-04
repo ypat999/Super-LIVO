@@ -126,7 +126,8 @@ class VisualCPipeline {
   ///             v(t1) = v(t0) + ∫(R·f + g_w)dt，加计直接量测速度变化，
   ///             不依赖视觉差分/BA，杜绝 kKeep 无限冻结。
   enum class VelMode { kDiff, kKeep, kDecay, kImu };
-  void setPropRef(const Eigen::Isometry3d& T_w_i, double stamp, VelMode mode);
+  void setPropRef(const Eigen::Isometry3d& T_w_i, double stamp, VelMode mode,
+                  int visual_inliers = -1);
   void onKeyframeCreated(const KfPtr& kf, const std::vector<LmId>& tracked_lms,
                          const TrackResult& tr);
   void tryAlign();
@@ -216,6 +217,9 @@ class VisualCPipeline {
   // 旋转 IMU 先验权重（DM-VIO coarse tracking）：λ = imu_rot_weight /
   // max(陀螺 1σ, 0.01rad)²，加进帧间光度 GN 的旋转块。0=关闭。
   double imu_rot_weight_{100.0};
+  // Iteration25：视觉引导的世界系 IMU 残差偏置学习率（仅高内点 kDiff 帧）。
+  // 0=关闭；Retail 实测 0.02 最佳（APE 7.90→5.12）。
+  double vbias_alpha_{0.02};
   int pyr_levels_{4};          // 金字塔层数（DSO 原版 6：覆盖大视差）
   long stat_rot_gate_{0};
   long stat_prop_no_imu_{0};   // propagateTo IMU 覆盖不足（旋转不推进）
