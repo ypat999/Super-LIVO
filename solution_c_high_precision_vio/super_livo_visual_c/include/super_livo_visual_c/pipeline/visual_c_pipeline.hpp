@@ -236,6 +236,11 @@ class VisualCPipeline {
   // 对齐窗口首 KF 的起点（拿起设备旋转使 acc_init_ 原始方向过时 ~90°，
   // i15v5 实测）。
   double acc_init_stamp_{0.0};
+  // Iteration19：VO 世界系（=bootstrap 锚定相机/IMU 系，T_w_i0=T_c_i）中的
+  // 重力向量。旧代码直接用 (0,0,-g)，但 T_i_c 是 ~90° 外参（相机光轴≈IMU
+  // +x），VO 期 kImu 把重力画错方向 → res 虚高到 14 m/s²、速度/偏置被污染。
+  Eigen::Vector3d g_vo_w_{0.0, 0.0, -9.7946};
+  bool g_vo_w_valid_{false};
   int vio_dbg_frames_{0};  // 对齐后逐帧诊断打印剩余次数（Iteration4 调试）
   KfPtr latest_kf_;
   bool align_logged_{false};

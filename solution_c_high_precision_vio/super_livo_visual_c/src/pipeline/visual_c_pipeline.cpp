@@ -123,7 +123,7 @@ void VisualCPipeline::loadParameters(ParamSource& p) {
   est_opt_.imu.bias_gyro_noise = p.getDouble("imu.bias_gyro_noise", 0.00001);
   est_opt_.imu.bias_acc_noise = p.getDouble("imu.bias_acc_noise", 0.0001);
   est_opt_.gravity_norm = p.getDouble("imu.gravity_norm", 9.7946);
-  est_opt_.max_bg = p.getDouble("vio.max_bg", 0.05);
+  est_opt_.max_bg = p.getDouble("vio.max_bg", 0.006);
   est_opt_.max_ba = p.getDouble("vio.max_ba", 0.5);
   est_opt_.min_obs_mature = p.getInt("backend.min_obs_per_landmark", 3);
   delay_marg_kfs_ = p.getInt("init.delay_marg_kfs", 8);
@@ -430,6 +430,33 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
     Eigen::Map<Eigen::Vector3d>(kf0->bg) = bg_init_;
   }
   estimator_->addKeyframe(kf0);
+
+  // Iteration19：计算 VO 世界系重力。世界系定义在 kf0（T_w_i0=T_c_i，因
+  // T_w_c0=I），而 acc_init_ 是静止初始 IMU 系下的 f_body（≈-Rᵀg），必须
+  // 先用陀螺把重力方向从 acc_init_stamp_ 传播到 kf0->stamp（同 applyAlignment
+  // 的 g_vo_ref 口径），再经 kf0->T_w_i.linear() 转到世界系。旧代码在
+  // setPropRef 里直接用 (0,0,-g)，与该 ~90° 外参/锚定姿态不符。
+  if (acc_init_valid_ && bg_init_valid_ && acc_init_stamp_ > 0.0) {
+    std::vector<ImuSample> seg_g;
+    if (imu_buf_.range(acc_init_stamp_, kf0->stamp, seg_g) &&
+        seg_g.size() >= 3) {
+      Preintegration pre_g(est_opt_.imu, bg_init_, Eigen::Vector3d::Zero());
+      pre_g.integrate(seg_g);
+      const Eigen::Vector3d g_body = -acc_init_.normalized();
+      const Eigen::Vector3d g_body_f = pre_g.dR.transpose() * g_body;
+      g_vo_w_ = kf0->T_w_i.linear() * g_body_f * est_opt_.gravity_norm;
+      g_vo_w_valid_ = true;
+      const double tilt =
+          std::acos(std::clamp(g_body_f.z(), -1.0, 1.0)) * 180.0 / M_PI;
+      logf(LogLevel::kInfo,
+           "[init] VO 重力先验：|g|=%.3f g_w=[%.3f,%.3f,%.3f]（传播旋转 "
+           "%.1f°，静止 f_body=[%.3f,%.3f,%.3f]）",
+           g_vo_w_.norm(), g_vo_w_.x(), g_vo_w_.y(), g_vo_w_.z(),
+           logR(pre_g.dR).norm() * 180.0 / M_PI, acc_init_.x(), acc_init_.y(),
+           acc_init_.z());
+      (void)tilt;
+    }
+  }
 
   // 当前帧作为第二个 KF
   KfPtr kf1 = std::make_shared<KfState>();
@@ -842,7 +869,14 @@ void VisualCPipeline::setPropRef(const Eigen::Isometry3d& T_w_i, double stamp,
     bool imu_active = (stage_ == Stage::kVio);
     if (stage_ == Stage::kVo && acc_init_valid_) {
       imu_active = true;
-      g_w = -est_opt_.gravity_norm * acc_init_.normalized();
+      // Iteration19：必须用 bootstrap 锚定世界系下的重力（含外参旋转与
+      // acc_init_stamp_→kf0 的陀螺传播），不能直接把 IMU 体系的 acc_init_
+      // 当世界向量，更不能用 (0,0,-g)（T_i_c ~90°）。
+      if (g_vo_w_valid_) {
+        g_w = g_vo_w_;
+      } else {
+        g_w = -est_opt_.gravity_norm * acc_init_.normalized();
+      }
     }
     if (imu_active && prop_ref_stamp_ > 0.0 && dt > 1e-3 && dt < 0.5) {
       std::vector<ImuSample> seg;
@@ -1867,8 +1901,9 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
   estimator_->trimWindowForVio(est_opt_.window_size);
   stage_ = Stage::kVio;
   logf(LogLevel::kInfo,
-       "[align] 对齐成功：scale=%.3f |bg|=%.4f |g|=%.3f（进入全状态 VIO）", s,
-       r.bg.norm(), est_opt_.gravity_norm);
+       "[align] 对齐成功：scale=%.3f |bg_apply|=%.4f（闭式 |bg|=%.4f） |g|=%.3f"
+       "（进入全状态 VIO）", s, bg_apply.norm(), r.bg.norm(),
+       est_opt_.gravity_norm);
 }
 
 void VisualCPipeline::publishPose(const Eigen::Isometry3d& T_w_i, double stamp,

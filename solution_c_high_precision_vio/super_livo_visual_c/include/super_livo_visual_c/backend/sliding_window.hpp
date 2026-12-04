@@ -42,10 +42,10 @@ struct EstimatorOptions {
   double lin_bias_thresh{0.002};  // 预积分重线性化触发（rad/s）
   // 陀螺零偏物理上界（rad/s/轴）。视觉全灭窗口（inl=0）里 KF 位姿冻结而真实
   // 陀螺仍在转，IMU 因子会无约束地把 bg 推到真实角速度量级去吸收失配
-  // （Iteration11 实测 |bg|=0.2006 ≈ 该段平均角速度，污染死推与后端 40-90s
-  // 全程旋转）。消费级 IMU bias <0.05 rad/s，box bounds 让全灭段退化为
-  // imu-dominant：位姿随 IMU 真实增量走，bg 保持物理合理。
-  double max_bg{0.05};
+  // （Iteration11 实测 |bg|=0.2006 ≈ 该段平均角速度）。Iteration19 进一步
+  // 把 0.05 收紧到 0.006：即使非全灭段，BA 也会把 bg 拉到 0.0187 并形成
+  // 持续 40s 的 0.072rad/s 假角速度（LIO 参考对照真实零偏 <0.004）。
+  double max_bg{0.006};
   // 加计零偏物理上界（m/s²/轴）。与 max_bg 同机制：视觉死窗内 ba 吸收
   // "KF 位姿冻结 vs 真实比力"失配（Iteration11 实测 |ba| 冲到 174-213，
   // 真值 ~0.01-0.07），经死推 kImu 的 dv 灌爆速度（|v| 顶死 1.5 钳制，

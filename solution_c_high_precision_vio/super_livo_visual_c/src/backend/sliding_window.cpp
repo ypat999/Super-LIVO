@@ -211,6 +211,13 @@ void SlidingWindowEstimator::buildProblem(
         problem.SetParameterLowerBound(kf->bg, k, -opt_.max_bg);
         problem.SetParameterUpperBound(kf->bg, k, opt_.max_bg);
       }
+      // Iteration19 实验开关 VC_FIX_BG：冻结陀螺零偏。LIO 参考与原始陀螺
+      // 对照证明本 bag 真实零偏全程稳定（等效漂移 <0.004 rad/s），而 VIO
+      // 后端把 bg 从静止段 0.003 拉到 0.0187，90s 后产生 0.072 rad/s 的
+      // 恒定假角速度误差（重力倾斜至 89°）。冻结后切断该污染通道。
+      if (std::getenv("VC_FIX_BG") != nullptr) {
+        problem.SetParameterBlockConstant(kf->bg);
+      }
       problem.AddParameterBlock(kf->ba, 3);
       for (int k = 0; k < 3; ++k) {
         problem.SetParameterLowerBound(kf->ba, k, -opt_.max_ba);
