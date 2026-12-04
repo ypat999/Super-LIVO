@@ -124,7 +124,7 @@ void VisualCPipeline::loadParameters(ParamSource& p) {
   est_opt_.imu.bias_acc_noise = p.getDouble("imu.bias_acc_noise", 0.0001);
   est_opt_.gravity_norm = p.getDouble("imu.gravity_norm", 9.7946);
   est_opt_.max_bg = p.getDouble("vio.max_bg", 0.006);
-  est_opt_.max_ba = p.getDouble("vio.max_ba", 0.5);
+  est_opt_.max_ba = p.getDouble("vio.max_ba", 0.1);
   est_opt_.min_obs_mature = p.getInt("backend.min_obs_per_landmark", 3);
   delay_marg_kfs_ = p.getInt("init.delay_marg_kfs", 8);
   still_gyro_thresh_ = p.getDouble("init.still_gyro_thresh", 0.05);
