@@ -1346,3 +1346,62 @@ vio.vbias_inlier_min）。
   stereo 深度范围（2× 余量）过滤。
 - 若需进一步加密，方向是多视联合深度/稠密光度深度，而非继续放宽
   searchDepth 阈值。
+## Iteration 29（LIVO 合并评估：C 暂不注入，保留独立 VIO；LIO+A 彩色入口固化）
+
+日期：2026-12-04。用户要求“不加回环；如果已经可以，就配合 Super-LIO 合并成
+LIVO 并测试，同时保留单独 VIO 能力”。本轮先量化融合前提，不做强制拼接。
+
+### 1. 独立 VIO 入口固化与复验
+
+- 新增 `tools/run_vio_c_retail.sh`：直接运行 `visual_c_app` 离线读 bag，
+  用临时 `--params-file` 覆盖 `calib.camera_intrinsic_yaml: ""`。
+  （ROS2 Humble 的 `-p ...:=""` 会触发 RCLInvalidROSArgsError，不能用空字符串
+  命令行覆盖。）
+- i29check：`APP_RC=0`，frames=1355、kf=98、track_fail=300，PCD **35322** 点；
+  TUM md5 `9a86824843039acb82da5f1117b29eb5`，与 i28final 完全一致。
+  独立 VIO 可脱离 Super-LIO/LiDAR 单独运行。
+
+### 2. Super-LIO / 方案 A 同 bag 复测
+
+- 新增并修正 `tools/run_livo_retail.sh`：单进程 `visual_a_app`（LIO 主干 + A
+  着色），默认 `inject=false`，固化 `image.max_age_sec:=0.0` 与
+  `clock_calib_en:=false`（bag 图像为 2020 时钟，否则全部判过期）。
+- 启动方式由 `ros2 run` 改为直接执行节点二进制：`ros2 run` 的 Python 包装使
+  `$!` 不是节点 PID，SIGINT 无法送达，bag 结束后脚本永久等待。退出等待改为
+  最多 90s 轮询 + SIGTERM 兜底（三张全量地图保存约需 30–60s）。
+- livo_i29（2x、inject=false）：1315 帧 TUM，APE RMSE **0.02276 m**、
+  scale **1.00459**、align-only 0.04897 m、RPE_t1 0.01532 m、path 66.94 m
+  （ref 67.18 m）；彩色 PCD **17,332,429 点**（265MB），实际着色 1303 帧。
+- livo_i29b（同脚本复跑，验证退出流程）：1307 帧，APE **0.02012 m**、
+  scale 1.00409、align-only 0.04352 m、path 66.89 m；彩色 PCD **17,101,903 点**。
+  两次 TUM 非逐位一致（Super-LIO 本身有运行间非确定性，见既有结论），但 APE
+  均稳定在 0.02m 量级；脚本本次自行 graceful 退出，无需人工信号。
+- 方案 B 注入对照（此前 livoB02）：APE 0.2861 m、scale 1.0263，明显差于
+  纯 LIO；Retail 无退化（sev=0），视觉注入无收益。因此 LIVO 默认不注入。
+
+### 3. C 与 LIO 的可融合性量化（本轮关键否决依据）
+
+用全程时间关联后的位置做 Umeyama 对齐（脚本 `~/p2_tmp/i29_map_align.py`）：
+
+| C 轨迹 → LIO | n | scale | APE RMSE | median | p90 | max |
+|---|---:|---:|---:|---:|---:|---:|
+| Sim3 | 1131 | 0.5250 | **4.851 m** | 4.499 | 5.714 | 8.835 |
+| SE3（尺度固定 1） | 1131 | 1.0 | 8.697 m | 7.742 | 12.621 | 13.893 |
+
+将 C 的 35,322 个地图点用同一 Sim3 变换到 LIO 世界系，对 LIO 地图
+（map_lio02，312,792 点 / 0.2m 降采样）做最近邻：
+
+- NN 距离 median **3.68 m**、p90 6.34 m；
+- ≤0.5m 7.2%、≤1m 18.4%、≤2m 28.0%、≤3m 42.4%、≤5m 73.5%。
+
+说明即使给 C 全局最优的尺度/重力/偏航对齐，其局部轨迹与地图仍与 LIO 不一致；
+而 LIO 自身 APE≈0.02m。C/LIO 又共用同一 IMU，误差不独立，不能按独立协方差
+直接融合。**结论：本轮不把 C 注入 LIO，也不做“为了合并而合并”的轨迹拼接。**
+待 C 的局部相对运动与尺度稳定性达到可验证增益后，再按 gpt_solution_c.md 的
+轨迹级融合层（保守 CI 或统一 LIO-VIO 因子）实施。
+
+### 4. 文档与入口
+
+- 根 README 增加 C 目录与两个 Retail 一键入口，明确“C 暂不注入、不加回环”。
+- solution_c README 增加“与 LIVO 的边界”，保留独立 VIO 运行/产物说明。
+- 本轮未改任何 C 算法代码，轨迹与点云零变化。
