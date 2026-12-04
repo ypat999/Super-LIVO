@@ -315,6 +315,8 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   opt.photo_ema_tau = getOrDeclare<double>(node, vp("color.photo_ema_tau"), 1.0);
   opt.photo_map_anchor = getOrDeclare<bool>(node, vp("color.photo_map_anchor"), false);
   opt.photo_anchor_pcd = getOrDeclare<std::string>(node, vp("color.photo_anchor_pcd"), "");
+  opt.texture_dump_dir = getOrDeclare<std::string>(node, vp("texture_dump.dir"), "");
+  opt.texture_dump_stride = getOrDeclare<int>(node, vp("texture_dump.stride"), 0);
   opt.use_exposure_pose = getOrDeclare<bool>(node, vp("visual.use_exposure_pose"), true);
   opt.colorizer.sync.max_offset = getOrDeclare<double>(node, vp("color.sync_max_offset"), 0.02);
   opt.colorizer.sync.use_exposure_mid =
