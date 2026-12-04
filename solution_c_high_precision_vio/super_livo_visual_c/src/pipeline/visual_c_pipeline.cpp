@@ -1557,7 +1557,13 @@ void VisualCPipeline::tryAlign() {
   // [align-ref] δ 诊断日志。
   Eigen::Vector3d g_ref;
   if (stillGravityRef(g_ref)) {
-    (void)g_ref;  // 仅诊断：applyAlignment 内独立重算参照并打印 δ(free,ref)
+    (void)g_ref;  // 默认仅诊断：applyAlignment 内独立重算参照并打印 δ
+    // Iteration24 实验开关 VC_GREF：在 i19/i20 修复 bg/ba 污染后重测重力
+    // 方向约束（i15 曾因参照误差 + 后端污染否决）。
+    if (std::getenv("VC_GREF") != nullptr) {
+      ao.g_dir_ref = g_ref;
+      ao.has_g_dir_ref = true;
+    }
   }
   VioAligner aligner(ao, imu_buf_);
   AlignResult r = aligner.align(estimator_->window);
@@ -1577,7 +1583,9 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
   // （朝上），用 acc 参照做最小旋转修正只会把 Rg 转向另一个错误方向（i15v3
   // 实测 kf 447→47、track_fail 50→1040）。真正根因待查（方程病态 vs 符号
   // 约定），先保留诊断：g_vo 原始值 + 条件数 + acc 参照对比，不修改 Rg。
-  const Eigen::Matrix3d& Rg = r.R_g;
+  Eigen::Matrix3d Rg = r.R_g;
+  Eigen::Vector3d g_vo_ref = Eigen::Vector3d::Zero();
+  bool g_vo_ref_ok = false;
   if (acc_init_valid_ && !estimator_->window.empty()) {
     const Eigen::Vector3d g_body = -acc_init_.normalized();
     const Eigen::Matrix3d R_vo_b0 = estimator_->window.front()->T_w_i.linear();
@@ -1593,7 +1601,6 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
     // g_vo 直接对比——分解 8.8° 倾斜来源（闭式方向误差 vs acc 参照过时）。
     // 陀螺积分只含旋转且 bg 已知（静止段 0.003），对重力-加速度简并免疫；
     // 区间多含静止样本无贡献（gyro−bg≈0）。
-    Eigen::Vector3d g_vo_ref = Eigen::Vector3d::Zero();
     double rot_deg = 0.0;
     double delta_ref = -1.0;
     if (bg_init_valid_ && acc_init_stamp_ > 0.0) {
@@ -1605,6 +1612,7 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
         pre.integrate(seg);
         const Eigen::Vector3d g_body_f = pre.dR.transpose() * g_body;
         g_vo_ref = R_vo_b0 * g_body_f;
+        g_vo_ref_ok = g_vo_ref.norm() > 0.0;
         rot_deg = logR(pre.dR).norm() * 180.0 / M_PI;
         const double c = std::clamp(
             g_vo_ref.dot(r.g_vo) / (g_vo_ref.norm() * r.g_vo.norm()), -1.0, 1.0);
@@ -1641,6 +1649,25 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
          acc_init_.x(), acc_init_.y(), acc_init_.z(), rot_deg, g_vo_ref.x(),
          g_vo_ref.y(), g_vo_ref.z(), g_free.norm(), delta_free_ref,
          delta_free_meas, delta_ref);
+  }
+  // Iteration24 实验（VC_GFIX）：有界重力方向精修。i20v1 轨迹 z 漂移 +10m
+  // ≈水平行程×sin(8.78°)，而 [align-ref] 显示闭式重力与陀螺传播参照差
+  // 8.78°。只叠加最小旋转把参照重力方向转到世界 -z，不改尺度/速度闭式解；
+  // 偏差 >20° 拒绝（防止 i15v3 的 171° 反向修正重演）。
+  if (g_vo_ref_ok && std::getenv("VC_GFIX") != nullptr) {
+    const Eigen::Vector3d g_new = Rg * g_vo_ref.normalized();
+    const double err_deg =
+        std::acos(std::clamp(-g_new.z(), -1.0, 1.0)) * 180.0 / M_PI;
+    if (err_deg <= 20.0 && err_deg > 0.05) {
+      const Eigen::Quaterniond q = Eigen::Quaterniond::FromTwoVectors(
+          g_new, Eigen::Vector3d(0.0, 0.0, -1.0));
+      Rg = q.toRotationMatrix() * Rg;
+      logf(LogLevel::kWarn,
+           "[align] VC_GFIX 重力精修 %.2f°（<=20° 接受）", err_deg);
+    } else {
+      logf(LogLevel::kWarn,
+           "[align] VC_GFIX 拒绝：重力偏差 %.2f°（>20° 或过小）", err_deg);
+    }
   }
   if (std::getenv("VC_FP") != nullptr) {
     // 确定性取证：对齐入口处的 KF 状态指纹（VO 阶段解是否已跨 run 分叉）。
