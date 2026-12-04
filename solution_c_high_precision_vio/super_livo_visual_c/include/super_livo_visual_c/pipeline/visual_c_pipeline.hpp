@@ -153,6 +153,9 @@ class VisualCPipeline {
   EstimatorOptions est_opt_;
   int delay_marg_kfs_{8};
   double still_gyro_thresh_{0.05};
+  // i16：bootstrap 锚定的 IMU 平移激励门限（去重力线加速度窗口均值，
+  // m/s²）。晃动段 ~0.10，行走段 ≥0.38（Retail 全程实测），0.25 取 2× 余量。
+  double min_acc_excitation_{0.25};
   // 输出
   std::string tum_save_dir_;
   bool enable_tf_{false};

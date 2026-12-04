@@ -110,6 +110,7 @@ void VisualCPipeline::loadParameters(ParamSource& p) {
   bootstrap_opt_.min_flow_px = p.getDouble("kf.min_flow_px", 25.0);
   bootstrap_opt_.min_inliers = p.getInt("init.bootstrap_min_kfs", 30);
   bootstrap_opt_.still_gyro_thresh = p.getDouble("init.still_gyro_thresh", 0.05);
+  min_acc_excitation_ = p.getDouble("init.min_acc_excitation", 0.25);
 
   // ---- 后端 ----
   est_opt_.window_size = p.getInt("backend.window_size", 8);
@@ -356,6 +357,55 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
       logf(LogLevel::kInfo, "[init] bootstrap 质量：n=%zu depth_med=%.1fB "
                            "flow=%.0fpx",
            depths.size(), depths[depths.size() / 2], res.median_flow_px);
+    }
+  }
+
+  // ---- IMU 平移激励门（i16）：去重力线加速度窗口均值 ----
+  // flow 门可被手持晃动骗过（晃动光流 ≈ 小旋转×大半径，i15v10 实证 flow 门
+  // 通过后锚定）：真实平移≈0 时 bootstrap 仍按构造钉 1 unit 基线 → VO 世界
+  // 尺度从源头即假 → 对齐 pair0 残差 |rv|=1.992（后续 pair 的 40 倍）、
+  // δ(free,ref)=8.78°、假速度 1.29 m/s 进入全状态（[0,10) 假位移 7.55m）。
+  // 全程激励分布（i16_excitation.py，去重力 a_w=R·acc+g_w）：晃动段
+  // mean≈0.09-0.11，行走段 ≥0.38 m/s²，阈值 0.25 取 2× 余量。
+  // 注意 g_w 必须把静止段重力方向经陀螺传播到锚定帧（晃动期设备持续旋转，
+  // 不传播则 g 失配引入 ~g·sin(θ) 假激励使门失效）——同 stillGravityRef 的
+  // dRᵀ 模式。
+  {
+    const double t1b = std::min(stamp, imu_buf_.backStamp());
+    std::vector<ImuSample> seg0;
+    std::vector<ImuSample> seg;
+    if (bg_init_valid_ && acc_init_valid_ && acc_init_stamp_ > 0.0 &&
+        res.stamp0 > acc_init_stamp_ && t1b - res.stamp0 >= 0.3 &&
+        imu_buf_.range(acc_init_stamp_, res.stamp0, seg0) && seg0.size() >= 3 &&
+        imu_buf_.range(res.stamp0, t1b, seg) && seg.size() >= 10) {
+      Preintegration pre0(est_opt_.imu, bg_init_, Eigen::Vector3d::Zero());
+      pre0.integrate(seg0);
+      // 重力方向传播到锚定帧体坐标系（世界 := 锚定帧体系）
+      const Eigen::Vector3d g_w = pre0.dR.transpose() * (-acc_init_);
+      Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+      double sum = 0.0;
+      for (size_t i = 0; i < seg.size(); ++i) {
+        if (i > 0) {
+          const double dt = seg[i].stamp - seg[i - 1].stamp;
+          const Eigen::Vector3d w =
+              0.5 * (seg[i - 1].gyro + seg[i].gyro) - bg_init_;
+          const double th = w.norm() * dt;
+          if (th > 1e-12) {
+            R = R * Eigen::AngleAxisd(th, w.normalized()).toRotationMatrix();
+          }
+        }
+        sum += (R * seg[i].acc + g_w).norm();
+      }
+      const double excitation = sum / static_cast<double>(seg.size());
+      if (excitation < min_acc_excitation_) {
+        logf(LogLevel::kInfo,
+             "[init] bootstrap IMU 平移激励不足：%.3f m/s² < %.2f（疑似手持"
+             "晃动），重锚定等待",
+             excitation, min_acc_excitation_);
+        bootstrap_->restart(gray8, stamp);
+        publishPose(Eigen::Isometry3d::Identity(), stamp, false);
+        return false;
+      }
     }
   }
 
