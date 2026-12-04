@@ -1725,6 +1725,46 @@ Eigen::Matrix4d VisualPipeline::refineColorPose(
   return photo_corr_delta_ * T_wc_init;
 }
 
+// ============================================================================
+// 纹理投影台架转储（默认关闭）
+// ============================================================================
+
+void VisualPipeline::dumpTextureFrame(const PendingColorFrame& frame,
+                                      const Eigen::Matrix4d& T_wl_cloud,
+                                      const Eigen::Matrix4d& T_wc_lio,
+                                      const Eigen::Matrix4d& T_wc_refined) {
+  std::error_code ec;
+  std::filesystem::create_directories(opt_.texture_dump_dir, ec);
+  if (ec) return;
+  char stem[128];
+  std::snprintf(stem, sizeof(stem), "f_%012.6f", frame.t_cloud);
+  const std::string base = (std::filesystem::path(opt_.texture_dump_dir) / stem).string();
+  cv::imwrite(base + ".png", frame.image);
+
+  std::ofstream f(base + ".txt", std::ios::out | std::ios::trunc);
+  if (!f.is_open()) return;
+  f << std::fixed << std::setprecision(9);
+  f << "t_cloud " << frame.t_cloud << "\n";
+  f << "t_img " << frame.t_img << "\n";
+  f << "fx " << intrinsics_.fx << " fy " << intrinsics_.fy
+    << " cx " << intrinsics_.cx << " cy " << intrinsics_.cy << "\n";
+  auto write_mat = [&f](const char* name, const Eigen::Matrix4d& T) {
+    f << name;
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c) f << " " << T(r, c);
+    f << "\n";
+  };
+  write_mat("T_wl_cloud", T_wl_cloud);
+  write_mat("T_wc_lio", T_wc_lio);
+  write_mat("T_wc_refined", T_wc_refined);
+  f << "points " << frame.points_lidar.size() << "\n";
+  for (const auto& p : frame.points_lidar) {
+    if (p.allFinite()) {
+      f << p.x() << " " << p.y() << " " << p.z() << "\n";
+    }
+  }
+}
+
 Eigen::Matrix4d VisualPipeline::refineColorPoseMap(
     const cv::Mat& gray_cur, const Eigen::Matrix4d& T_wl_cloud,
     const std::vector<Eigen::Vector3f>& points_lidar, const Eigen::Matrix4d& T_wc_init,
@@ -1872,6 +1912,7 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   // 统一时间基准：相机位姿取 t_img，点云世界系变换取 t_cloud。
   colorizer::ColorizerPipeline::Options options = colorizer_options_;
   Eigen::Matrix4d T_wc_img = T_wl_img * T_lc_;
+  const Eigen::Matrix4d T_wc_lio = T_wc_img;
   Eigen::Matrix4d T_wl_use = T_wl_cloud;
   std::vector<colorizer::PoseSample> color_poses = snap.poses;
   cv::Mat gray_for_photo;
@@ -1923,6 +1964,14 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
     }
   }
   options.T_cl = T_wc_img.inverse();  // 实现语义为 T_cw
+
+  if (opt_.texture_dump_stride > 0 && !opt_.texture_dump_dir.empty()) {
+    static std::atomic<std::uint64_t> dump_counter{0};
+    const std::uint64_t n = dump_counter.fetch_add(1) + 1;
+    if (n % static_cast<std::uint64_t>(opt_.texture_dump_stride) == 0) {
+      dumpTextureFrame(frame, T_wl_cloud, T_wc_lio, T_wc_img);
+    }
+  }
 
   colorizer::TimedImage image;
   image.image = frame.image;

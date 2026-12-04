@@ -119,6 +119,10 @@ struct VisualPipelineOptions {
   std::string photo_anchor_pcd;
   /// 视觉链路是否用"图像曝光时刻"的插值位姿（关掉即回到旧行为，用于判别实验）。
   bool use_exposure_pose{true};
+  /// 纹理投影台架：非空时每 N 个成功配对帧转储图像、LiDAR 系点云与
+  /// LIO/光度精修相机位姿。默认关闭，不影响在线运行。
+  std::string texture_dump_dir;
+  int texture_dump_stride{0};
   /// 持久偏移的泄漏衰减（健康方向 τ≈1/rate 秒）。
   bool offset_decay_en{true};
   double offset_decay_rate{1.0};
@@ -336,6 +340,12 @@ class VisualPipeline {
                                      const Eigen::Matrix4d& T_wl_cloud,
                                      const std::vector<Eigen::Vector3f>& points_lidar,
                                      const Eigen::Matrix4d& T_wc_init, bool& ok);
+
+  /// 纹理台架：保存同一帧的去畸变图、LiDAR 系点与 LIO/精修相机位姿。
+  void dumpTextureFrame(const PendingColorFrame& frame,
+                        const Eigen::Matrix4d& T_wl_cloud,
+                        const Eigen::Matrix4d& T_wc_lio,
+                        const Eigen::Matrix4d& T_wc_refined);
 
   // ---- 位姿查询（工作线程：VIO 用 worker 私有缓存；着色线程：查快照） ----
   /// 通用版：在给定采样缓存上插值/clamp。

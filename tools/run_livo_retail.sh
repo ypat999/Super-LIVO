@@ -24,6 +24,11 @@ set -o pipefail
 TAG="${1:-livo_retail}"
 RATE="${2:-2.0}"
 INJECT="${3:-false}"
+# 纹理实验：光度精修只影响着色相机位姿；PHOTO_GEOM=true 才会同时改动几何
+# 累积位姿（默认 false，保证 LIO 主轨迹与点云几何不被视觉修正污染）。
+PHOTO_REFINE="${PHOTO_REFINE:-false}"
+PHOTO_MAP="${PHOTO_MAP:-false}"
+PHOTO_GEOM="${PHOTO_GEOM:-false}"
 
 ROOT=/home/ywj/git/Super-LIVO
 BAG="${BAG:-/home/ywj/slam_data/livo_bag/Retail_Street}"
@@ -56,6 +61,11 @@ APP_BIN="$ROOT/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_app"
   -p super_livo_visual.clock_calib_en:=false \
   -p super_livo_visual.pcd.save_dir:="$RUN_DIR" \
   -p super_livo_visual.pcd.save_frame:=false \
+  -p super_livo_visual.color.photo_refine:="$PHOTO_REFINE" \
+  -p super_livo_visual.color.photo_map_anchor:="$PHOTO_MAP" \
+  -p super_livo_visual.color.photo_refine_geometry:="$PHOTO_GEOM" \
+  -p super_livo_visual.texture_dump.dir:="${TEXTURE_DUMP_DIR:-}" \
+  -p super_livo_visual.texture_dump.stride:="${TEXTURE_DUMP_STRIDE:-0}" \
   > "$RUN_DIR/node.log" 2>&1 &
 APP_PID=$!
 
