@@ -37,6 +37,8 @@ Super-LIVO/
 │   └── super_livo_visual_a/       #   可执行 visual_a_app + ROS 无关 VisualPipeline
 ├── solution_b_tight_coupled/      # 方案 B：紧耦合写回 ESIKF
 │   └── super_livo_visual_b/       #   可执行 visual_b_app + VisualPipeline + ConstraintBridge
+├── solution_c_high_precision_vio/ # 方案 C：独立单目直接法 VIO（只吃相机+IMU，可单独运行）
+│   └── super_livo_visual_c/       #   固定窗光度 BA + IMU 预积分；暂未并入 LIVO 主链路
 ├── third_party/                   # 子模块：Super-LIO 主干、FAST-LIVO2 对照、标定工具等
 ├── config/                        # 数据集无关的配置与相机内参
 ├── common/super_livo_common/config/  # LIO 主干参数（livox_360 / lio_move 等）
@@ -118,6 +120,21 @@ OUTROOT=/home/ywj/slam_data/paper_$(date +%Y%m%d) RATE=1.0 \
 ```
 
 更多命令（bag 回放、绑核、探针、清理）见 [freqcmd.txt](freqcmd.txt)。
+
+### Retail_Street 一键入口与独立 VIO
+
+```bash
+# LIVO：Super-LIO 主状态/几何 + 相机着色；默认不向 ESKF 注入视觉修正
+bash tools/run_livo_retail.sh livo_retail 2.0 false
+
+# 纯 VIO（方案 C）：不启动 LIO、不读点云，输出 TUM + 半稀疏地图点
+bash tools/run_vio_c_retail.sh vio_c_retail
+```
+
+当前 Retail_Street 上纯 LIO APE≈0.02 m，而独立 C 的 APE≈4.87 m（Sim3），
+因此 C 暂不注入 LIVO；两者是相互独立的运行入口，边界与实测依据见
+[solution_c_high_precision_vio/README.md](solution_c_high_precision_vio/README.md#与-livo-的边界2026-12-04)。
+不加回环。
 
 ## 参数文件规范（ROS 2 params YAML）
 

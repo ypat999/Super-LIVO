@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# ============================================================================
+# Retail_Street LIVO：Super-LIO 主状态/几何 + 方案A 视觉着色（可选 ESKF 注入）
+# ----------------------------------------------------------------------------
+# 默认 inject=false：Retail 上纯 LIO APE≈0.02m，而视觉注入在无退化场景没有
+# 收益（实测 B 注入 APE≈0.29m）。需要实验视觉修正时显式 INJECT=true。
+#
+# 用法：
+#   bash tools/run_livo_retail.sh [TAG] [RATE] [INJECT]
+#   bash tools/run_livo_retail.sh livo01 2.0 false
+#
+# 产物：
+#   <OUT>/<TAG>/super_livo_visual_a_colored.pcd  世界系彩色点云
+#   <OUT>/<TAG>/scene_move.txt                   轨迹
+#   <OUT>/<TAG>/image/                           着色关键帧（默认关闭）
+#   <OUT>/<TAG>/node.log
+#
+# 注意：bag 的图像 header 是 2020 年时钟，和运行节点 wall clock 相差约
+# 8.5e8 s。必须关闭 image.max_age_sec 与 clock_calib_en，否则图像全部被判
+# “过期”丢弃（i28 实测队列溢出、最近图像时间为哨兵）。
+# ============================================================================
+set -o pipefail
+
+TAG="${1:-livo_retail}"
+RATE="${2:-2.0}"
+INJECT="${3:-false}"
+
+ROOT=/home/ywj/git/Super-LIVO
+BAG="${BAG:-/home/ywj/slam_data/livo_bag/Retail_Street}"
+CFG_LIO="$ROOT/config/retail_lio.yaml"
+CFG_A="$ROOT/solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml"
+OUT="${OUT:-/home/ywj/slam_data/output/livo_retail}"
+RUN_DIR="$OUT/$TAG"
+mkdir -p "$RUN_DIR"
+
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-74}"
+export ROS_LOCALHOST_ONLY=1
+export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
+
+source /opt/ros/humble/setup.bash
+source "$ROOT/install/setup.bash"
+
+pkill -x visual_a_app 2>/dev/null || true
+pkill -x super_lio_node 2>/dev/null || true
+sleep 1
+
+# 直接执行节点二进制：ros2 run 会多一层 Python 包装，$! 不是节点 PID，
+# 后面的 kill -INT 无法触发节点的 graceful shutdown（实测会一直挂住）。
+APP_BIN="$ROOT/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_app"
+"$APP_BIN" --ros-args \
+  --params-file "$CFG_LIO" \
+  --params-file "$CFG_A" \
+  -p super_livo_visual.embed:=true \
+  -p super_livo_visual.inject:="$INJECT" \
+  -p super_livo_visual.image.max_age_sec:=0.0 \
+  -p super_livo_visual.clock_calib_en:=false \
+  -p super_livo_visual.pcd.save_dir:="$RUN_DIR" \
+  -p super_livo_visual.pcd.save_frame:=false \
+  > "$RUN_DIR/node.log" 2>&1 &
+APP_PID=$!
+
+cleanup() {
+  kill -INT "$APP_PID" 2>/dev/null || true
+  sleep 30
+  kill "$APP_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+# 等 LIO 初始化（最多 30s；即使没看到关键字也继续，bag 头段为静止 IMU）
+for _ in $(seq 1 30); do
+  if grep -aqE 'Map init done|init done|Super-LIO' "$RUN_DIR/node.log"; then break; fi
+  sleep 1
+done
+
+ros2 bag play "$BAG" --rate "$RATE" --disable-keyboard-controls < /dev/null \
+  > "$RUN_DIR/bagplay.log" 2>&1
+PLAY_RC=$?
+echo "[livo] bag play rc=$PLAY_RC，等待彩色地图落盘..."
+sleep 15
+kill -INT "$APP_PID" 2>/dev/null || true
+# 退出时全量保存彩色/未染色/NN 三张地图（~260MB），可能需要 30-60s。
+for _ in $(seq 1 90); do
+  if ! kill -0 "$APP_PID" 2>/dev/null; then break; fi
+  sleep 1
+done
+if kill -0 "$APP_PID" 2>/dev/null; then
+  echo "[livo] graceful shutdown 超时，SIGTERM"
+  kill "$APP_PID" 2>/dev/null || true
+fi
+wait "$APP_PID" 2>/dev/null || true
+trap - EXIT
+
+echo "[livo] 完成：$RUN_DIR"
+grep -E '彩色地图已保存|彩色统计' "$RUN_DIR/node.log" | tail -3 || true
+ls -lh "$RUN_DIR"/*.pcd 2>/dev/null || true

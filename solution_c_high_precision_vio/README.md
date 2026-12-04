@@ -4,7 +4,8 @@ DM-VIO/DSO 风格的独立 VIO：只消费相机 + IMU，不依赖 LiDAR 深度�
 固定滑窗非线性 BA 后端（Ceres），输出带尺度的完整轨迹。
 
 设计方案见 [gpt_solution_c.md](gpt_solution_c.md)。v1 范围为**独立 VIO**，
-与 Super-LIO 的融合层不在本包内；本包不链接 super_lio，许可为 MIT。
+不订阅 `/lio/*`、不消费 LiDAR；本包不链接 super_lio，许可为 MIT。
+与 Super-LIO 的轨迹级融合层尚未接入（见下文“与 LIVO 的边界”）。
 
 ## 构建
 
@@ -32,6 +33,36 @@ ros2 launch super_livo_visual_c run_c.launch.py
 # 回放数据（示例：Retail_Street）
 ros2 bag play <bag_path>
 ```
+
+Retail_Street 的确定性离线入口（直接读 bag，不经过 DDS；自动禁用另一台相机的
+内参 overlay）：
+
+```bash
+bash tools/run_vio_c_retail.sh vio_c_retail
+# 产物：~/p2_tmp/vc_offline/odom_<TAG>.tum
+#       ~/slam_data/output/visual_c/landmarks.pcd
+```
+
+该入口就是“单独 VIO”能力：不需要启动 Super-LIO，也不读取任何点云或 `/lio/*`。
+
+## 与 LIVO 的边界（2026-12-04）
+
+仓库当前可运行的 LIVO 入口是 `tools/run_livo_retail.sh`：同一个 `visual_a_app`
+进程内运行 Super-LIO 主干与方案 A 视觉着色，默认 `inject=false`，即
+**Super-LIO 负责位姿/几何建图，相机负责给 LiDAR 点云染色**；需要实验视觉修正
+时显式传第三个参数 `true`（B 方案的紧耦合注入另见 solution_b）。
+
+C 暂时**不并入**该 LIVO 主链路，原因是当前精度不满足融合门槛：
+
+- 独立 C 在 Retail_Street 上 APE 4.87 m（Sim3 对齐），路径 130 m vs 参考 67 m；
+- 同一 bag 的 Super-LIO APE 0.020 m、scale 1.004；
+- 将 C 轨迹用全程 Sim3 对齐到 LIO 后，残差仍有 4.85 m；C 地图点到 LIO 地图的
+  最近邻距离中位数 3.68 m（仅 18.4% 在 1 m 内）。
+
+两套估计器还共用同一份 IMU，误差不独立，不能把 C 的协方差当作独立观测直接
+加权。等 C 的局部相对运动精度与尺度稳定性达到可验证的增益后，再做轨迹级融合
+（保守协方差交集或统一 LIO-VIO 优化）；在此之前强行注入只会损害 LIO。
+**独立 VIO 入口与上述 LIVO 入口互不依赖，两者都保留。**
 
 ## 话题接口
 
@@ -222,5 +253,5 @@ bootstrap 单窗口 IMU 定尺度经实测证明物理不可行（匀速段 Δp�
    与 IMU 预积分撑住尺度。
 5. **IMU 预积分 bias 一阶修正**：|Δb| 较大时由滑窗触发重积分兜底，
    长时间强机动下注意 bias 漂移。
-6. **v1 未含**：与 Super-LIO 的融合、回环；端到端评测已做首跑
-   （见上方实测节，精度待后续迭代）。
+6. **v1 未含**：与 Super-LIO 的轨迹融合、回环（融合边界见上文“与 LIVO 的边界”）；
+   端到端评测已做首跑（见上方实测节，精度待后续迭代）。
