@@ -104,6 +104,23 @@ class SlidingWindowEstimator {
   /// 地标不存在。
   bool retireLandmark(LmId id);
 
+  /// Iteration28：用 host 当前位姿刷新所有可计算地标的 last_p_w。
+  /// host 已出窗但曾由 reanchor 更新的地标同样可算；无法计算者保留旧值。
+  void refreshLandmarkWorldPoints();
+
+  /// Iteration28：已退役/清理地标的最后世界点归档队列（供前端 PCD 导出）。
+  const std::vector<std::pair<LmId, Eigen::Vector3d>>& archivedWorldPoints()
+      const {
+    return archived_world_points_;
+  }
+  void clearArchivedWorldPoints() { archived_world_points_.clear(); }
+  /// VIO 对齐时与 KF/TUM 同口径重基准：p -> s·Rg·p。
+  void transformArchivedWorldPoints(const Eigen::Matrix3d& Rg, double s) {
+    for (auto& item : archived_world_points_) {
+      item.second = s * (Rg * item.second);
+    }
+  }
+
   // ---- 优化 ----
   /// 全量窗口 BA。返回求解是否成功。
   bool optimize();
@@ -163,6 +180,7 @@ class SlidingWindowEstimator {
   std::map<std::pair<KfId, KfId>, PreintEntry> preint_cache_;
   std::shared_ptr<PriorData> prior_;
   std::vector<LmPtr> parked_landmarks_;  // 失效地标对象池（见 pruneStaleLandmarks）
+  std::vector<std::pair<LmId, Eigen::Vector3d>> archived_world_points_;
   // 统计
   long stat_solves_{0};
   long stat_marg_{0};

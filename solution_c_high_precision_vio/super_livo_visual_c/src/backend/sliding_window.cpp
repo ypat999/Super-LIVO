@@ -54,9 +54,44 @@ LmPtr SlidingWindowEstimator::findLandmark(LmId id) const {
   return it == landmarks.end() ? nullptr : it->second;
 }
 
+void SlidingWindowEstimator::refreshLandmarkWorldPoints() {
+  for (auto& kv : landmarks) {
+    const LmPtr& lm = kv.second;
+    if (!lm || !(lm->rho > 1e-6) || !std::isfinite(lm->rho)) continue;
+    for (const auto& kf : window) {
+      if (!kf || kf->id != lm->host) continue;
+      const double depth = 1.0 / lm->rho;
+      const Eigen::Vector3d p_w =
+          paramToIso(kf->pose_param) * (T_i_c_ * (lm->bearing * depth));
+      if (p_w.allFinite()) {
+        lm->last_p_w = p_w;
+        lm->has_last_p_w = true;
+      }
+      break;
+    }
+  }
+}
+
 bool SlidingWindowEstimator::retireLandmark(LmId id) {
   auto it = landmarks.find(id);
   if (it == landmarks.end()) return false;
+  // 退役前保留最后有效世界点，供 PCD 累积（不要求 mature）。
+  if (it->second->rho > 1e-6) {
+    for (const auto& kf : window) {
+      if (kf && kf->id == it->second->host) {
+        const double depth = 1.0 / it->second->rho;
+        const Eigen::Vector3d p_w =
+            paramToIso(kf->pose_param) *
+            (T_i_c_ * (it->second->bearing * depth));
+        if (p_w.allFinite()) {
+          it->second->last_p_w = p_w;
+          it->second->has_last_p_w = true;
+          archived_world_points_.emplace_back(it->second->id, p_w);
+        }
+        break;
+      }
+    }
+  }
   it->second->in_backend = false;
   // 保活对象：边缘化先验按参数地址身份过滤，若地址被新地标复用会误保留陈旧
   // rho（与 pruneStaleLandmarks 同一约定）。
@@ -574,6 +609,8 @@ bool SlidingWindowEstimator::optimize() {
   for (const auto& kf : window) {
     kf->T_w_i = paramToIso(kf->pose_param);
   }
+  // 先刷新世界点再退役，确保被 prune 的点带着本次优化后的坐标进归档。
+  refreshLandmarkWorldPoints();
   // 退役低质量地标
   pruneLandmarks();
   return summary.IsSolutionUsable();
@@ -599,7 +636,16 @@ void SlidingWindowEstimator::trimWindowForVio(int keep_n) {
       if (it == landmarks.end()) continue;
       const LmPtr& lm = it->second;
       if (!reanchorLandmark(lm, drop)) {
-        // 无可用新 host：退役并保活对象（避免悬空参数块指针）
+        // 无可用新 host：归档最后世界点后退役并保活对象
+        if (lm->rho > 1e-6 && std::isfinite(lm->rho)) {
+          const double depth = 1.0 / lm->rho;
+          const Eigen::Vector3d p_w =
+              paramToIso(drop->pose_param) *
+              (T_i_c_ * (lm->bearing * depth));
+          if (p_w.allFinite()) {
+            archived_world_points_.emplace_back(lm->id, p_w);
+          }
+        }
         lm->in_backend = false;
         parked_landmarks_.push_back(lm);
         landmarks.erase(it);
@@ -630,6 +676,11 @@ void SlidingWindowEstimator::pruneLandmarks() {
     }
   }
   for (LmId id : remove) {
+    auto it = landmarks.find(id);
+    if (it != landmarks.end() && it->second && it->second->has_last_p_w) {
+      archived_world_points_.emplace_back(it->second->id,
+                                          it->second->last_p_w);
+    }
     landmarks.erase(id);
     stat_retired_++;
   }
@@ -753,6 +804,18 @@ bool SlidingWindowEstimator::marginalizeOne(std::string* why) {
     if (it == landmarks.end()) continue;
     const LmPtr& lm = it->second;
     if (!reanchorLandmark(lm, leaving)) {
+      // host 即将出窗且无法换锚：用 leaving 当前（BA 后）位姿归档最后世界点。
+      if (lm->rho > 1e-6 && std::isfinite(lm->rho)) {
+        const double depth = 1.0 / lm->rho;
+        const Eigen::Vector3d p_w =
+            paramToIso(leaving->pose_param) *
+            (T_i_c_ * (lm->bearing * depth));
+        if (p_w.allFinite()) {
+          lm->last_p_w = p_w;
+          lm->has_last_p_w = true;
+          archived_world_points_.emplace_back(lm->id, p_w);
+        }
+      }
       lm->in_backend = false;
       retired.push_back(id);
     }

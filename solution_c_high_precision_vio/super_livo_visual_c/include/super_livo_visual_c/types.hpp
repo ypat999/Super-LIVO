@@ -49,6 +49,11 @@ struct Landmark {
   float host_color[kPatternSize]{};                  // host 图案灰度（raw）
   std::vector<Obs> obs;                              // 观测列表（含 host 自身）
   bool mature{false};
+  // Iteration28：最后一次可计算的世界坐标（退役/清池时归档用）。
+  // 仅在 rho 有效且 host 位姿可得时更新；不要求 mature，避免大量仅 1-2
+  // 次观测但已成功三角化的点在导出时被丢弃。
+  Eigen::Vector3d last_p_w{Eigen::Vector3d::Zero()};
+  bool has_last_p_w{false};
   int immaturity{0};
   int outlier_count{0};
   bool in_backend{true};                             // 参与 BA 的活跃地标

@@ -1286,3 +1286,63 @@ vio.vbias_inlier_min）。
   RPE、scale 综合更优，故采纳。
 - 最终相对 i17 基线：APE 8.624→4.872（−43.5%）、RPE_rot 2.71→1.23°、
   RPE_t1 0.633→0.622（持平）、path 138.5→130.0（仍 ~1.94× ref 67）。
+## Iteration 28（点云稀少：导出过滤修复 + 每帧 mapping-only 建图，128→35322 点）
+
+用户要求不再靠预设参数限制，全力解决点云稀少。基线 i27final：PCD 128 点
+（i17pcd 52），但日志显示累计新建地标 6577 个——导出链路丢失是主因之一。
+
+### 1. 导出链路修复（不改变 VIO）
+
+- 旧 `accumulateLandmarksToDump` 只导出 `mature`（obs≥3）、`rho>0` 且
+  **host 仍在滑窗**的点；实测当前池 obs1 占 80%+，绝大多数已三角化点被丢弃。
+- 改为：后端在 `retireLandmark`、`pruneLandmarks`、`marginalizeOne` 换锚失败、
+  `trimWindowForVio` 删除时，把最后有效世界坐标写入归档队列；每次 KF/BA 后
+  以及清池/关机时统一收集。不再要求 mature 或 host 在窗。
+- 地标新增 `last_p_w/has_last_p_w`；`optimize()` 写回 KF 位姿后统一刷新。
+- 导出按 **LmId** 保留最后坐标（旧实现每帧追加同一地标的新位置，产生重影，
+  曾达 14509 点但含大量重复轨迹）。删除 0.05m 体素去重的旧导出键。
+- **对齐重基准**：`applyAlignment` 之前已缓存的 `pcd_by_lm_`、归档队列、
+  `last_p_w` 与 KF/TUM/rho 同步做 `p→s·Rg·p`（旧代码漏了导出缓存，导致
+  VO 旧系点整片错位）。
+
+### 2. 每帧 mapping-only 建图（核心增量）
+
+- 新增 `buildMappingPoints(pyr, T_w_c_cur)`：在每个 VIO 帧（正常跟踪帧、
+  imu_dominant 帧、失败帧均覆盖）重新选点，与最近 KF 做 `searchDepth`；
+  近参考失败时再用窗口内基线最大的 KF 补充。
+- 产出写入 pipeline 独立的 `mapping_points_`，**不进入 estimator landmarks、
+  BA、跟踪、边缘化**，因此不改变位姿。0.05m 世界体素去重（沿用原 PCD
+  分辨率），对齐后按新坐标系重建体素键。
+- 失败帧使用传播位姿；错误投影由 searchDepth 既有的光度误差/边界检验自然
+  淘汰，不另设内点或距离门槛。
+
+### 3. 多参考进入 VIO 的负结果（重要）
+
+- i28v6：KF 建点增加“最远 KF”第二参考并取 err 最小，n_new 增加、ok 946→1106、
+  PCD 17.3k，但 APE 4.87→7.65、scale 变差——远参考位姿噪声污染深度与 BA。
+- i28v8：要求多参考深度一致，误杀严重（第二参考贡献 2995→712，ok 92）。
+- i28v9：给远参考点打 mapping_only 但仍放入 landmarks，轨迹仍变（APE 7.84）：
+  它们通过总数、prune、prior/involved_params、hosted 等路径间接耦合。
+- 最终方案：**近参考成功时深度与 KF 门槛完全保持原逻辑；远参考点进入独立
+  容器**。i28v11 起 TUM md5 与 i27final 完全一致（9a868248）。
+
+### 4. 最终结果（i28final）
+
+- PCD **35322 点**（i27 128 的 276×；i17pcd 52 的 679×），0.5m 占据体素
+  约 5104（LIO 参考地图 9449，约 54%；参考 2081 万点含激光/远处结构，
+  不能按点数直接对比）。
+- 空间统计：半径 p50≈32m、p90≈38m；0.5m 邻域孤立点约 1.4%；>50m 飞点 9 个
+  （来自后端归档，非每帧建图主体）。
+- **VIO 零影响**：i28final 与 i27final TUM md5 均为 9a86824843039acb82da
+  5f1117b29eb5；i28final/finalb 两连跑一致。
+- 代价：每帧新增选点 + 最多两次 searchDepth 的计算；离线回放可接受，实时
+  部署需评估耗时（后续可只在关键帧附近/降采样执行）。
+
+### 遗留
+
+- 35k 是特征/半稀疏地图点，不是稠密深度图；与 LIO 点云的绝对精度/覆盖
+  对比需先做 Sim3/ICP 配准。
+- 后端归档仍有极少量病态远距点（9 个）；每帧 mapping 点已按既有
+  stereo 深度范围（2× 余量）过滤。
+- 若需进一步加密，方向是多视联合深度/稠密光度深度，而非继续放宽
+  searchDepth 阈值。

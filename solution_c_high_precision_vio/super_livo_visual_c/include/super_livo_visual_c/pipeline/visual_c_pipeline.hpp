@@ -282,12 +282,26 @@ class VisualCPipeline {
 
   /// Iteration8f：清池前把当前成熟地标累积进历史点云（0.05m 体素去重）。
   int accumulateLandmarksToDump();
-  /// Iteration8f：导出 pcd_hist_（历史累积 + 现池）为世界系 XYZ PCD。
+  /// Iteration28：用给定当前相机位姿在当前帧选点并做独立三角化建图。
+  /// 只写 mapping_points_，不进入 VIO 后端。返回新增（体素去重后）点数。
+  int buildMappingPoints(const PyramidPtr& pyr,
+                         const Eigen::Isometry3d& T_w_c_cur);
+  /// 导出按 LmId 保留最后坐标的地标点云为世界系 XYZ PCD。
   int writeLandmarksPcd(const std::string& path) const;
 
-  // ---- 历史地标点云（Iteration8f）----
-  std::vector<Eigen::Vector3f> pcd_hist_;
-  std::unordered_set<std::uint64_t> pcd_hist_keys_;
+  // ---- 历史地标点云（i28 按 LmId 保留最后坐标）----
+  std::unordered_map<LmId, Eigen::Vector3f> pcd_by_lm_;
+  // 远参考补充点独立于后端地图：不进入 landmarks/BA/跟踪，仅用于建图导出。
+  // key 使用全局唯一 LmId（由 estimator next_lm_id 分配，避免冲突）。
+  struct MappingPoint {
+    Eigen::Vector3d p_w;
+    double depth{0.0};  // 三角化时当前相机系深度（飞点过滤用）
+  };
+  std::unordered_map<LmId, MappingPoint> mapping_points_;
+  LmId next_mapping_id_{1 << 30};  // 与后端 LmId 空间隔离，不影响其编号
+  // 每帧建图点按 0.05m 体素去重（沿用原 PCD 导出分辨率），避免同一物理点
+  // 在数百帧中重复存储导致内存/文件膨胀。
+  std::unordered_set<std::uint64_t> mapping_voxels_;
 
   /// 落盘 track_fail_stats.csv（shutdownAndSave 时调用，worker 已排空）。
   void dumpTrackDiagnostics();

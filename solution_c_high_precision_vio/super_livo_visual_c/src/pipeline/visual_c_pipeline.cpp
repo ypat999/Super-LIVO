@@ -1076,8 +1076,8 @@ void VisualCPipeline::syncPropVelFromBA() {
 }
 
 namespace {
-// 0.05m 体素键：历史点云去重（哈希碰撞只多丢点，不影响覆盖指标）。
-std::uint64_t voxelKey(const Eigen::Vector3d& p) {
+// 0.05m 体素键：建图点跨帧去重（沿用原 PCD 导出分辨率）。
+std::uint64_t mappingVoxelKey(const Eigen::Vector3d& p) {
   const long long x = static_cast<long long>(std::llround(p.x() / 0.05));
   const long long y = static_cast<long long>(std::llround(p.y() / 0.05));
   const long long z = static_cast<long long>(std::llround(p.z() / 0.05));
@@ -1087,40 +1087,124 @@ std::uint64_t voxelKey(const Eigen::Vector3d& p) {
 }
 }  // namespace
 
+int VisualCPipeline::buildMappingPoints(
+    const PyramidPtr& pyr, const Eigen::Isometry3d& T_w_c_cur) {
+  if (!pyr || !latest_kf_) return 0;
+  const Eigen::Isometry3d T_w_c_ref = latest_kf_->T_w_i * T_i_c_;
+  // 近参考优先；失败时用窗口内最远 KF 补充。所有点只进独立建图容器。
+  std::vector<std::pair<KfPtr, Eigen::Isometry3d>> refs;
+  refs.emplace_back(latest_kf_, T_w_c_ref);
+  KfPtr far_ref;
+  double far_base = 0.0;
+  for (const auto& kf : estimator_->window) {
+    if (!kf || !kf->pyr || kf->id == latest_kf_->id) continue;
+    const double b =
+        ((kf->T_w_i * T_i_c_).translation() - T_w_c_cur.translation()).norm();
+    if (b > far_base) {
+      far_base = b;
+      far_ref = kf;
+    }
+  }
+  if (far_ref) refs.emplace_back(far_ref, far_ref->T_w_i * T_i_c_);
+  const auto selected = selector_->select(pyr);
+  int n_new = 0;
+  for (const auto& sp : selected) {
+    double rho = 0.0, quality = 0.0;
+    bool ok = false;
+    for (const auto& ref : refs) {
+      if (searchDepth(cam_, ref.first->pyr, ref.second, T_w_c_cur,
+                      stereo_opt_, sp, rho, quality)) {
+        ok = true;
+        break;
+      }
+    }
+    if (!ok) continue;
+    const Eigen::Vector3d p_h =
+        cam_.unprojectNormalized(sp.uv.x(), sp.uv.y()) / rho;
+    const Eigen::Vector3d p_w = T_w_c_cur * p_h;
+    if (!p_w.allFinite()) continue;
+    if (!mapping_voxels_.insert(mappingVoxelKey(p_w)).second) continue;
+    MappingPoint mp;
+    mp.p_w = p_w;
+    mp.depth = p_h.z();
+    mapping_points_[next_mapping_id_++] = mp;
+    ++n_new;
+  }
+  return n_new;
+}
+
 int VisualCPipeline::accumulateLandmarksToDump() {
-  // 8f：地标池每次重建都会被整体清空，而 PCD 只在关机导出"现池"→ 末次重建
-  // 清池后无恢复即 0 点（8e 实测）。这里在每次清池前把当前成熟地标按世界系
-  // 累积到 pcd_hist_，关机时合并导出，使点云覆盖指标可测。
+  // Iteration28：点云导出不再只保留"mature 且 host 在窗"的幸存者。
+  // i27 实测累计新建 6577 个地标，却只导出 128 点——绝大多数已成功三角化
+  // （searchDepth 通过、rho 有效）但观测数 <3 或 host 已出窗的点被过滤。
+  // 现在归档两类点：
+  //   1) 后端退役/清理时进入 archived_world_points_ 的最后世界坐标；
+  //   2) 当前池中所有具有有效 last_p_w 的地标（无论 mature/host 是否在窗）。
+  // 仍拒绝 rho 非法、非有限坐标与超深度范围者，不引入新的质量阈值。
   if (!estimator_) return 0;
+  estimator_->refreshLandmarkWorldPoints();
   int added = 0;
-  int n_pool = 0, n_mature = 0, n_depth_ok = 0, n_host_ok = 0;
+  int n_pool = 0, n_have_p = 0, n_arch = 0;
+  auto store = [&](LmId id, const Eigen::Vector3d& p_w, double depth = -1.0) {
+    if (!p_w.allFinite()) return;
+    // 用既有 stereo 物理范围剔除病态飞点（2× 余量给 BA/位姿误差）。
+    if (depth > 0.0 &&
+        (depth < 0.5 * stereo_opt_.min_depth ||
+         depth > 2.0 * stereo_opt_.max_depth)) {
+      return;
+    }
+    auto it = pcd_by_lm_.find(id);
+    if (it == pcd_by_lm_.end()) {
+      pcd_by_lm_[id] = p_w.cast<float>();
+      ++added;
+    } else {
+      it->second = p_w.cast<float>();  // 同一地标只保留最后优化坐标
+    }
+  };
+  for (const auto& item : estimator_->archivedWorldPoints()) {
+    ++n_arch;
+    store(item.first, item.second);
+  }
+  estimator_->clearArchivedWorldPoints();
   for (const auto& kv : estimator_->landmarks) {
     const LmPtr& lm = kv.second;
     if (!lm) continue;
     ++n_pool;
-    if (!lm->in_backend || !lm->mature || lm->rho <= 0.0) continue;
-    ++n_mature;
-    const double depth = 1.0 / lm->rho;
-    if (depth < stereo_opt_.min_depth || depth > stereo_opt_.max_depth) continue;
-    ++n_depth_ok;
-    KfPtr host;
-    for (const auto& kf : estimator_->window) {
-      if (kf->id == lm->host) {
-        host = kf;
-        break;
-      }
-    }
-    if (!host) continue;
-    ++n_host_ok;
-    const Eigen::Vector3d p_w = host->T_w_i * (T_i_c_ * (lm->bearing * depth));
-    if (!pcd_hist_keys_.insert(voxelKey(p_w)).second) continue;
-    pcd_hist_.emplace_back(p_w.cast<float>());
-    ++added;
+    if (!lm->has_last_p_w) continue;
+    ++n_have_p;
+    store(lm->id, lm->last_p_w);
   }
-  // i17 诊断：PCD 只有 52 点的逐级过滤归因（池内 → 成熟 → 深度 → host 在窗）。
+  for (const auto& kv : mapping_points_) {
+    store(kv.first, kv.second.p_w, kv.second.depth);
+  }
+  // i28 诊断：当前池深度/观测分层（区分 searchDepth 远端解与 BA 漂移）。
+  if (n_pool > 0) {
+    int d_near = 0, d_far = 0, o1 = 0, o2 = 0, o3 = 0;
+    double depth_sum = 0.0;
+    int depth_n = 0;
+    for (const auto& kv : estimator_->landmarks) {
+      const LmPtr& lm = kv.second;
+      if (!lm || lm->rho <= 1e-6) continue;
+      const double d = 1.0 / lm->rho;
+      if (!std::isfinite(d)) continue;
+      ++depth_n;
+      depth_sum += d;
+      if (d < 15.0) ++d_near;
+      if (d > 27.0) ++d_far;
+      const int no = static_cast<int>(lm->obs.size());
+      if (no <= 1) ++o1;
+      else if (no == 2) ++o2;
+      else ++o3;
+    }
+    logf(LogLevel::kInfo,
+         "[pcd-depth] n=%d dmean=%.1f near<15=%d far>27=%d obs1=%d obs2=%d "
+         "obs3+=%d",
+         depth_n, depth_n ? depth_sum / depth_n : 0.0, d_near, d_far, o1, o2,
+         o3);
+  }
   logf(LogLevel::kInfo,
-       "[pcd] 累积：池=%d 成熟=%d 深度有效=%d host在窗=%d 新增=%d 历史合计=%zu",
-       n_pool, n_mature, n_depth_ok, n_host_ok, added, pcd_hist_.size());
+       "[pcd] 累积：池=%d 有世界点=%d 退役归档=%d 新增ID=%d 地标合计=%zu",
+       n_pool, n_have_p, n_arch, added, pcd_by_lm_.size());
   return added;
 }
 
@@ -1129,12 +1213,14 @@ int VisualCPipeline::writeLandmarksPcd(const std::string& path) const {
   if (!ofs.is_open()) return -1;
   ofs << "# .PCD v0.7 - Point Cloud Data file format\n"
       << "VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\n"
-      << "WIDTH " << pcd_hist_.size() << "\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\n"
-      << "POINTS " << pcd_hist_.size() << "\nDATA ascii\n";
-  for (const auto& p : pcd_hist_) {
+      << "WIDTH " << pcd_by_lm_.size()
+      << "\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\n"
+      << "POINTS " << pcd_by_lm_.size() << "\nDATA ascii\n";
+  for (const auto& kv : pcd_by_lm_) {
+    const Eigen::Vector3f& p = kv.second;
     ofs << p.x() << " " << p.y() << " " << p.z() << "\n";
   }
-  return static_cast<int>(pcd_hist_.size());
+  return static_cast<int>(pcd_by_lm_.size());
 }
 
 void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
@@ -1333,6 +1419,11 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
     // 外推发散）。
     setPropRef(T_pub, stamp, points.empty() ? VelMode::kImu : VelMode::kDecay);
     publishPose(T_pub, stamp, false);
+    // i28：失败帧仍可用传播位姿尝试建图；searchDepth 的光度/边界检验会
+    // 滤掉大部分错误投影，产出的点只进独立地图。
+    if (stage_ == Stage::kVio) {
+      buildMappingPoints(pyr, T_pub * T_i_c_);
+    }
     return;
   }
   last_a_ = tr.a;
@@ -1361,6 +1452,11 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
     // 8c 的顾虑只针对 kDecay；kImu 跟随加计加减速，且 bg 已受 vio.max_bg
     // box bounds 保护。VO 阶段用静止段重力先验激活（Iteration14）。
     setPropRef(T_w_i_cur, stamp, VelMode::kImu);
+    // i28：imu_dominant 帧也尝试建图（传播位姿 + searchDepth 几何把关），
+    // 独立点不影响 VIO。
+    if (stage_ == Stage::kVio) {
+      buildMappingPoints(pyr, T_w_i_cur * T_i_c_);
+    }
     return;
   }
   consec_fail_ = 0;
@@ -1418,6 +1514,14 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
     }
   }
 
+  // Iteration28：每帧独立建图（mapping-only）。VIO 的 KF 稀疏（约 14 帧/KF），
+  // 仅靠 KF 建点最多数千个。这里在每个健康跟踪帧重新选点，与最近 KF 做
+  // searchDepth，成功点存入独立 mapping_points_，不进入 landmarks/BA/跟踪，
+  // 因此不改变位姿；同一物理点在不同帧以新 ID 存入，导出前按体素合并。
+  if (stage_ == Stage::kVio && !rot_gated) {
+    buildMappingPoints(pyr, tr.T_w_c);
+  }
+
   // ---- KF 判定 ----
   double rot_deg = 0.0;
   if (latest_kf_) {
@@ -1461,20 +1565,64 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   const int kMinNewPerKf = (stage_ == Stage::kVio) ? 15 : 0;
   {
     const Eigen::Isometry3d T_w_c_ref = latest_kf_->T_w_i * T_i_c_;
+    // Iteration28：多参考深度初始化。多数 KF 与 latest_kf 基线只有 0.08-0.35m，
+    // 对 10m 外点视差不足，searchDepth 成功率长期只有 10-14%（健康段亦然）。
+    // 增加窗口内与当前帧基线最大的 KF 作为第二参考：同一深度假设在两个参考
+    // 上分别做光度评分，取成功且误差更小者。不放宽 accept_err，也不改变
+    // 新点的 host（仍是当前待建 KF），仅提高深度可观测性。
+    struct DepthRef {
+      KfPtr kf;
+      Eigen::Isometry3d T_w_c;
+    };
+    std::vector<DepthRef> refs;
+    refs.push_back({latest_kf_, T_w_c_ref});
+    KfPtr far_ref;
+    double far_base = 0.0;
+    const Eigen::Vector3d t_new = tr.T_w_c.translation();
+    for (const auto& kf : estimator_->window) {
+      if (!kf || !kf->pyr || kf->id == latest_kf_->id) continue;
+      const double b =
+          ((kf->T_w_i * T_i_c_).translation() - t_new).norm();
+      if (b > far_base) {
+        far_base = b;
+        far_ref = kf;
+      }
+    }
+    if (far_ref) {
+      refs.push_back({far_ref, far_ref->T_w_i * T_i_c_});
+    }
     auto selected = selector_->select(pyr);
-    std::vector<std::pair<SelectedPoint, double>> accepted;
+    struct AcceptedPoint {
+      SelectedPoint sp;
+      double rho;
+      int ref;
+    };
+    std::vector<AcceptedPoint> accepted;
     accepted.reserve(selected.size());
     double q_sum = 0.0;
+    int ref_win[4] = {0, 0, 0, 0};
     for (const auto& sp : selected) {
-      double rho, quality;
-      if (!searchDepth(cam_, latest_kf_->pyr, T_w_c_ref, tr.T_w_c, stereo_opt_,
-                       sp, rho, quality)) {
-        continue;
+      // 近参考（refs[0]）成功时一律采用其深度，保证 VIO 点与单参考基线一致；
+      // 只有近参考失败才尝试更远的窗口 KF，且该点标记 mapping_only。
+      double rho = 0.0, quality = 0.0, err = 1e18;
+      int chosen = -1;
+      for (size_t ri = 0; ri < refs.size(); ++ri) {
+        if (searchDepth(cam_, refs[ri].kf->pyr, refs[ri].T_w_c, tr.T_w_c,
+                        stereo_opt_, sp, rho, quality, &err)) {
+          chosen = static_cast<int>(ri);
+          break;
+        }
       }
-      accepted.emplace_back(sp, rho);
+      if (chosen < 0) continue;
+      ++ref_win[chosen];
+      accepted.push_back({sp, rho, chosen});
       q_sum += quality;
     }
     const int n_new = static_cast<int>(accepted.size());
+    int n_new_vio = 0;
+    for (const auto& pr : accepted) {
+      if (pr.ref == 0) ++n_new_vio;
+    }
     // [fp-kf] KF 级指纹：sel/col=选点输出（uv+颜色校验和），rho=深度初始化
     // 输出，ref=参考 KF 位姿。若 sel/col/ref 一致而 rho 不一致 → searchDepth
     // 内部或其输入（金字塔）有未捕获的非确定性。
@@ -1483,14 +1631,14 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
       fp_sel += sp.uv.x() + sp.uv.y();
       for (int j = 0; j < kPatternSize; ++j) fp_col += sp.color[j];
     }
-    for (const auto& pr : accepted) fp_rho += pr.second;
+    for (const auto& pr : accepted) fp_rho += pr.rho;
     {
       const Eigen::Quaterniond fq(latest_kf_->T_w_i.linear());
       fp_ref = fq.w() + fq.x() + fq.y() + fq.z() +
                latest_kf_->T_w_i.translation().sum();
     }
     const double base = (tr.T_w_c.translation() - T_w_c_ref.translation()).norm();
-    if (n_new < kMinNewPerKf) {
+    if (n_new_vio < kMinNewPerKf) {
       static long kf_gate_cnt = 0;
       if (++kf_gate_cnt <= 10 || kf_gate_cnt % 100 == 0) {
         logf(LogLevel::kWarn,
@@ -1522,18 +1670,32 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
       estimator_->addObservation(lm, kf, tr.uvs[i], 1.0);
     }
     for (const auto& pr : accepted) {
-      estimator_->addLandmarkFromPoint(kf, pr.first, pr.second,
-                                       stereo_opt_.min_depth,
-                                       stereo_opt_.max_depth);
+      if (pr.ref == 0) {
+        estimator_->addLandmarkFromPoint(kf, pr.sp, pr.rho,
+                                         stereo_opt_.min_depth,
+                                         stereo_opt_.max_depth);
+      } else {
+        // 远参考补充点独立归档：以当前待建 KF 的位姿为 host 计算世界点，
+        // 不进入后端 landmarks，因此对 BA/跟踪/边缘化零影响。
+        const Eigen::Vector3d p_h =
+            cam_.unprojectNormalized(pr.sp.uv.x(), pr.sp.uv.y()) / pr.rho;
+        MappingPoint mp;
+        mp.p_w = tr.T_w_c * p_h;
+        mp.depth = p_h.z();
+        if (mp.p_w.allFinite() &&
+            mapping_voxels_.insert(mappingVoxelKey(mp.p_w)).second) {
+          mapping_points_[next_mapping_id_++] = mp;
+        }
+      }
     }
     {
       // 诊断：建 KF 时的立体基线与新点初始化成功率（不改变行为）
       logf(LogLevel::kInfo,
            "[kf] id=%d n_sel=%zu n_new=%d base=%.3f qmean=%.2f inl=%d pts=%zu "
-           "flow=%.1f a=%.3f b=%.1f",
+           "flow=%.1f a=%.3f b=%.1f ref0=%d ref1=%d",
            kf->id, selected.size(), n_new, base,
            n_new > 0 ? q_sum / n_new : 0.0, tr.inliers, points.size(),
-           tr.mean_flow, tr.a, tr.b);
+           tr.mean_flow, tr.a, tr.b, ref_win[0], ref_win[1]);
       const Eigen::Quaterniond fq(kf->T_w_i.linear());
       logf(LogLevel::kInfo,
            "[fp-kf] id=%d pose=%.15e ref=%.15e sel=%.15e col=%.15e rho=%.15e",
@@ -1566,6 +1728,12 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
       }
     }
   }
+
+  // Iteration28：每次 KF/BA 后把退役队列与当前有效点归档，避免只在清池
+  // 时快照导致大量中间点遗漏。体素去重保证重复调用成本与点数可控。
+  // 对齐前的点仍处 VO 任意尺度/朝向，统一在对齐重基准后再归档，避免
+  // pcd_by_lm_/队列的缩放时序依赖。
+  if (stage_ == Stage::kVio) accumulateLandmarksToDump();
 
   // ---- VIO 对齐尝试 ----
   if (stage_ == Stage::kVo && kf_count_total_ >= delay_marg_kfs_ + 1) {
@@ -1873,7 +2041,28 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
   // 否则 p_w = T_w_c(host)·(bearing/rho) 的相机-地标相对项仍为旧尺度，
   // 对齐后每帧投影系统性越界（Iteration4 失败分类显示 projection 占 76%）。
   for (auto& kv : estimator_->landmarks) {
-    if (kv.second) kv.second->rho /= s;
+    if (!kv.second) continue;
+    kv.second->rho /= s;
+    // Iteration28：缓存的世界点与 KF/TUM 同口径重基准，否则对齐前的旧坐标
+    // （VO 任意尺度/朝向）会在 host 出窗后永久留在 PCD 中，形成远距飞点。
+    if (kv.second->has_last_p_w) {
+      kv.second->last_p_w = s * (Rg * kv.second->last_p_w);
+    }
+  }
+  estimator_->transformArchivedWorldPoints(Rg, s);
+  // 已写入导出表的历史点同样处于旧 VO 世界系，必须一起重基准；否则首次
+  // 累积（可能在对齐后首次 BA，但缓存的是对齐前坐标）会留下整片错位点云。
+  for (auto& kvp : pcd_by_lm_) {
+    kvp.second = (s * (Rg * kvp.second.cast<double>())).cast<float>();
+  }
+  for (auto& kvp : mapping_points_) {
+    kvp.second.p_w = s * (Rg * kvp.second.p_w);
+    kvp.second.depth *= s;
+  }
+  // 体素键随世界系变换失效：按新坐标重建去重集合。
+  mapping_voxels_.clear();
+  for (const auto& kvp : mapping_points_) {
+    mapping_voxels_.insert(mappingVoxelKey(kvp.second.p_w));
   }
   // ---- Iteration4 诊断：对齐后米制深度分布与窗口 KF 间距 ----
   // 用于判定"对齐后 points 减半/深度 5~15cm"是否因 s 取值失真（s 随 VO 窗口
