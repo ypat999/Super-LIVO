@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -1874,6 +1875,25 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   Eigen::Matrix4d T_wl_use = T_wl_cloud;
   std::vector<colorizer::PoseSample> color_poses = snap.poses;
   cv::Mat gray_for_photo;
+  // #region debug-point WCM: walk-color-misalignment 逐帧取证（仅观察，不改逻辑）
+  const bool dbg_on = std::getenv("WCM_DEBUG") != nullptr;
+  const double dbg_t0 = [] {
+    const char* s = std::getenv("WCM_T0");
+    return s ? std::atof(s) : 0.0;
+  }();
+  const bool dbg_auto_t0 = dbg_t0 == 0.0;
+  double dbg_rel = dbg_auto_t0 ? -1.0 : (t_cloud - dbg_t0);
+  if (dbg_on && dbg_auto_t0) {
+    static double dbg_first_cloud = -1.0;
+    if (dbg_first_cloud < 0.0) dbg_first_cloud = t_cloud;
+    dbg_rel = t_cloud - dbg_first_cloud;
+  }
+  const std::string dbg_dir = [] {
+    const char* s = std::getenv("WCM_DIR");
+    return s ? std::string(s) : std::string("/tmp/wcm_frames");
+  }();
+  Eigen::Matrix4d T_wc_before_photo = T_wc_img;
+  // #endregion debug-point WCM
   if (opt_.photo_refine && !frame.image.empty()) {
     cv::cvtColor(frame.image, gray_for_photo, cv::COLOR_BGR2GRAY);
     bool ok = false;
@@ -1944,7 +1964,104 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
     logThrottled("color_frame", 1000, LogLevel::kInfo, buf);
   }
 
-  // 累积到世界系彩色地图（定时器/析构时统一写 PCD）。
+  // #region debug-point WCM: 逐帧位姿/图像配对/photo 修正 + 投影叠加取证
+  if (dbg_on && dbg_rel >= 13.0 && dbg_rel <= 23.0) {
+    static double dbg_prev_t = -1.0;
+    static Eigen::Matrix4d dbg_prev_cloud = Eigen::Matrix4d::Identity();
+    static Eigen::Matrix4d dbg_prev_img = Eigen::Matrix4d::Identity();
+    const auto dbg_dpose = [](const Eigen::Matrix4d& a, const Eigen::Matrix4d& b,
+                              double& dt_m, double& dr_deg) {
+      dt_m = (a.block<3, 1>(0, 3) - b.block<3, 1>(0, 3)).norm();
+      const Eigen::Matrix3d dR =
+          a.block<3, 3>(0, 0) * b.block<3, 3>(0, 0).transpose();
+      dr_deg = Eigen::AngleAxisd(dR).angle() * 180.0 / M_PI;
+    };
+    double dc_t = 0, dc_r = 0, di_t = 0, di_r = 0;
+    if (dbg_prev_t > 0 && std::abs(t_cloud - dbg_prev_t) < 0.5) {
+      dbg_dpose(T_wl_cloud, dbg_prev_cloud, dc_t, dc_r);
+      dbg_dpose(T_wc_img, dbg_prev_img, di_t, di_r);
+    }
+    const Eigen::Matrix4d dphoto = T_wc_img * T_wc_before_photo.inverse();
+    const double photo_t = dphoto.block<3, 1>(0, 3).norm();
+    const double photo_r =
+        Eigen::AngleAxisd(dphoto.block<3, 3>(0, 0)).angle() * 180.0 / M_PI;
+    char dbgbuf[512];
+    std::snprintf(dbgbuf, sizeof(dbgbuf),
+                  "[DBGCOLOR] rel=%.3f cloud=%.4f pair=%.4f img=%.4f "
+                  "dt_pair=%+.4f dt_imgcloud=%+.4f | dTcloud=%.4fm/%.3fdeg "
+                  "dTimg=%.4fm/%.3fdeg | dphoto=%.4fm/%.3fdeg | "
+                  "cloud_t=(%.3f,%.3f,%.3f) img_t=(%.3f,%.3f,%.3f) "
+                  "pts=%zu colored=%zu",
+                  dbg_rel, t_cloud, frame.t_pair, t_img, frame.t_pair - t_cloud,
+                  t_img - t_cloud, dc_t, dc_r, di_t, di_r, photo_t, photo_r,
+                  T_wl_cloud(0, 3), T_wl_cloud(1, 3), T_wl_cloud(2, 3),
+                  T_wc_img(0, 3), T_wc_img(1, 3), T_wc_img(2, 3),
+                  frame.points_lidar.size(), colored_count);
+    log(LogLevel::kInfo, dbgbuf);
+
+    std::error_code dbg_ec;
+    std::filesystem::create_directories(dbg_dir, dbg_ec);
+    char name[128];
+    std::snprintf(name, sizeof(name), "f%04zu_rel%05.2f", frame_no, dbg_rel);
+    const std::string stem = dbg_dir + "/" + name;
+    if (!frame.image.empty()) {
+      cv::Mat overlay = frame.image.clone();
+      const Eigen::Matrix3d R_cw = T_wc_img.block<3, 3>(0, 0).transpose();
+      const Eigen::Vector3d t_cw = -R_cw * T_wc_img.block<3, 1>(0, 3);
+      int drawn = 0;
+      for (const auto& cp : colored) {
+        if (cp.quality <= 0.0F) continue;
+        const Eigen::Vector3d p_w =
+            T_wl_cloud.block<3, 3>(0, 0) * cp.xyz.cast<double>() +
+            T_wl_cloud.block<3, 1>(0, 3);
+        const Eigen::Vector3d p_c = R_cw * p_w + t_cw;
+        if (p_c.z() <= 0.2) continue;
+        const double u = opt_.intrinsics.fx * p_c.x() / p_c.z() + opt_.intrinsics.cx;
+        const double v = opt_.intrinsics.fy * p_c.y() / p_c.z() + opt_.intrinsics.cy;
+        if (u < 0 || u >= overlay.cols || v < 0 || v >= overlay.rows) continue;
+        const int b = static_cast<int>(cp.rgb.z());
+        const int g = static_cast<int>(cp.rgb.y());
+        const int r = static_cast<int>(cp.rgb.x());
+        cv::circle(overlay, cv::Point(static_cast<int>(u), static_cast<int>(v)), 1,
+                   cv::Scalar(b, g, r), -1);
+        if (++drawn >= 60000) break;
+      }
+      cv::putText(overlay, name, cv::Point(10, 24), cv::FONT_HERSHEY_SIMPLEX, 0.6,
+                  cv::Scalar(0, 255, 255), 1);
+      cv::imwrite(stem + "_overlay.jpg", overlay);
+      cv::imwrite(stem + "_img.jpg", frame.image);
+    }
+    // 该帧彩色点（LiDAR 系, xyz + rgb），供离线与 LIO 点云逐点对照。
+    FILE* fp = std::fopen((stem + "_frame.txt").c_str(), "w");
+    if (fp != nullptr) {
+      std::fprintf(fp, "# rel=%.4f t_cloud=%.4f t_img=%.4f photo_t=%.5f photo_r=%.4f\n",
+                   dbg_rel, t_cloud, t_img, photo_t, photo_r);
+      std::fprintf(fp, "# T_wl_cloud\n");
+      for (int r = 0; r < 4; ++r) {
+        std::fprintf(fp, "# %.9f %.9f %.9f %.9f\n", T_wl_cloud(r, 0), T_wl_cloud(r, 1),
+                     T_wl_cloud(r, 2), T_wl_cloud(r, 3));
+      }
+      std::fprintf(fp, "# T_wc_img\n");
+      for (int r = 0; r < 4; ++r) {
+        std::fprintf(fp, "# %.9f %.9f %.9f %.9f\n", T_wc_img(r, 0), T_wc_img(r, 1),
+                     T_wc_img(r, 2), T_wc_img(r, 3));
+      }
+      std::fprintf(fp, "# fx=%.6f fy=%.6f cx=%.6f cy=%.6f\n", opt_.intrinsics.fx,
+                   opt_.intrinsics.fy, opt_.intrinsics.cx, opt_.intrinsics.cy);
+      for (const auto& cp : colored) {
+        if (cp.quality <= 0.0F) continue;
+        std::fprintf(fp, "%.4f %.4f %.4f %.0f %.0f %.0f %d\n", cp.xyz.x(), cp.xyz.y(),
+                     cp.xyz.z(), cp.rgb.x(), cp.rgb.y(), cp.rgb.z(),
+                     cp.highlight ? 1 : 0);
+      }
+      std::fclose(fp);
+    }
+    dbg_prev_t = t_cloud;
+    dbg_prev_cloud = T_wl_cloud;
+    dbg_prev_img = T_wc_img;
+  }
+  // #endregion debug-point WCM
+
   // 高光点并入主彩色点云：highlight 点保留采样原色，视为有效颜色一起累积，
   // 不再单独落盘（appendHighlight 在下方跳过）。
   const std::vector<colorizer::ColoredPoint>* map_points = &colored;
@@ -2161,6 +2278,31 @@ void VisualPipeline::accumulateColoredMap(
   const Eigen::Matrix3d R = T_wl.block<3, 3>(0, 0);
   const Eigen::Vector3d t = T_wl.block<3, 1>(0, 3);
 
+  // #region debug-point WCM: 累积位姿 vs 着色位姿逐帧比对（仅观察）
+  if (std::getenv("WCM_DEBUG") != nullptr) {
+    static double wcm_acc_t0 = -1.0;
+    if (wcm_acc_t0 < 0.0) wcm_acc_t0 = stamp;
+    const double rel = stamp - wcm_acc_t0;
+    if (rel >= 13.0 && rel <= 23.0 && T_wl_override == nullptr) {
+      Eigen::Matrix4d T_ref = Eigen::Matrix4d::Identity();
+      poseAtFromCache(snap.poses, stamp, T_ref, false);
+      const double dt_m = (T_wl.block<3, 1>(0, 3) - T_ref.block<3, 1>(0, 3)).norm();
+      const Eigen::Matrix3d dR = T_wl.block<3, 3>(0, 0) *
+                                  T_ref.block<3, 3>(0, 0).transpose();
+      const double dr_deg = Eigen::AngleAxisd(dR).angle() * 180.0 / M_PI;
+      if (dt_m > 1e-4 || dr_deg > 0.05) {
+        char b[256];
+        std::snprintf(b, sizeof(b),
+                      "[DBGACC] rel=%.3f stamp=%.4f accum_vs_color dt=%.4fm "
+                      "dR=%.3fdeg accum_t=(%.3f,%.3f,%.3f) ref_t=(%.3f,%.3f,%.3f)",
+                      rel, stamp, dt_m, dr_deg, T_wl(0, 3), T_wl(1, 3), T_wl(2, 3),
+                      T_ref(0, 3), T_ref(1, 3), T_ref(2, 3));
+        log(LogLevel::kWarn, b);
+      }
+    }
+  }
+  // #endregion debug-point WCM
+
   // ---- 地图锚定光度对齐用的灰度哈希：只存灰度，3 cm 体素，滑动平均 ----
   if (opt_.photo_map_anchor && !map_gray_frozen_) {
     const double kMapInv = map_gray_inv_;
@@ -2198,6 +2340,12 @@ void VisualPipeline::accumulateColoredMap(
   const auto clamp_u8 = [](float v) {
     return static_cast<std::uint8_t>(std::clamp(v, 0.0F, 255.0F));
   };
+  // ---- 已建图区域去重：同一 dVox 体素只保留最早的点（先到先得） ----
+  // 走动段帧内散布 ~1.3 cm（去畸变残差），重复观测会把静置期已精确着色的
+  // 高频纹理（横幅文字笔画 1~3 cm）涂花；体素已被占用则丢弃新点，
+  // 静置期的精确点保持主导，未建图区域不受影响。
+  const float dedup_inv =
+      opt_.map_dedup_voxel > 0.0F ? 1.0F / opt_.map_dedup_voxel : 0.0F;
   std::size_t added = 0;
   for (const auto& cp : points) {
     if (added >= room) {
@@ -2206,8 +2354,20 @@ void VisualPipeline::accumulateColoredMap(
     if (cp.quality <= 0.0F) {
       continue;  // 只保留真正上过色的点
     }
-    pcl::PointXYZRGB q;
     const Eigen::Vector3f pw = (R * cp.xyz.cast<double>() + t).cast<float>();
+    if (dedup_inv > 0.0F) {
+      const std::int32_t ix = static_cast<std::int32_t>(std::floor(pw.x() * dedup_inv));
+      const std::int32_t iy = static_cast<std::int32_t>(std::floor(pw.y() * dedup_inv));
+      const std::int32_t iz = static_cast<std::int32_t>(std::floor(pw.z() * dedup_inv));
+      const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(ix)) << 42) ^
+                                (static_cast<std::uint64_t>(static_cast<std::uint32_t>(iy)) << 21) ^
+                                static_cast<std::uint64_t>(static_cast<std::uint32_t>(iz));
+      if (map_dedup_.find(key) != map_dedup_.end()) {
+        continue;  // 体素已被占住：先到先得，拒绝走动段散点复涂
+      }
+      map_dedup_.emplace(key, 1U);
+    }
+    pcl::PointXYZRGB q;
     q.x = pw.x();
     q.y = pw.y();
     q.z = pw.z();

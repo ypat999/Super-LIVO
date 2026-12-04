@@ -248,6 +248,9 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   opt.klt.fast_threshold = getOrDeclare<int>(node, vp("klt.fast_threshold"), 20);
   opt.klt.quality_level = getOrDeclare<double>(node, vp("klt.quality_level"), 0.01);
   opt.klt.lk_window = getOrDeclare<int>(node, vp("klt.lk_window"), 21);
+  // 跟踪 ROI：只检测/保留图像中心 crop_ratio×宽高窗口内的特征（1.0=全幅）。
+  // 与着色 ROI（color.crop_ratio）独立，可"中心跟踪 + 全图染色"。
+  opt.klt.crop_ratio = getOrDeclare<double>(node, vp("klt.crop_ratio"), 1.0);
 
   // ---- 深度关联 ----
   opt.depth.pixel_radius = getOrDeclare<int>(node, vp("depth.pixel_radius"), 3);
@@ -335,6 +338,10 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   // 高光并入：过曝像素保留原色直接进主点云（默认开）；false = 分流到高光点云。
   opt.colorizer.rgb.highlight_merge =
       getOrDeclare<bool>(node, vp("color.highlight_merge"), true);
+  // 着色 ROI：只对图像中心 crop_ratio×宽高窗口内的点染色（1.0=全幅）。
+  // 跟踪/建图不受影响，仅收窄取色视野，避开画面边缘像质差/畸变。
+  opt.colorizer.projector.crop_ratio =
+      getOrDeclare<double>(node, vp("color.crop_ratio"), 1.0);
 
   // ---- 落盘 ----
   opt.pcd_save_dir =
@@ -344,6 +351,10 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
       getOrDeclare<int>(node, vp("pcd.max_points"), 0));
   opt.median_voxel_size =
       static_cast<float>(getOrDeclare<double>(node, vp("pcd.median_voxel_size"), 0.01));
+  // 已建图区域去重体素（米）：0=关闭。开启后同一 dVox 体素先到先得，
+  // 静置期精确点不被走动段（帧内 ~1.3cm 去畸变残差散布）重复涂花。
+  opt.map_dedup_voxel =
+      static_cast<float>(getOrDeclare<double>(node, vp("pcd.map_dedup_voxel"), 0.0));
   // 分片落盘：每 N 个彩色帧异步写一个增量 PCD（0 = 只在退出时写整图）。
   opt.pcd_save_interval_frames = static_cast<std::size_t>(
       getOrDeclare<int>(node, vp("pcd.save_interval_frames"), 0));

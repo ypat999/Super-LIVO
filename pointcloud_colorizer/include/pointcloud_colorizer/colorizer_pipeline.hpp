@@ -35,6 +35,7 @@ class ColorizerPipeline {
     CameraIntrinsics intrinsics;                          ///< 相机内参
     Eigen::Matrix4d T_cl{Eigen::Matrix4d::Identity()};    ///< LiDAR -> Camera 外参
     ImageSync::Options sync;
+    Projector::Options projector;                          ///< 投影/着色 ROI（含 crop_ratio）
     OcclusionChecker::Options occlusion;
     RgbAssigner::Options rgb;
     /// 位姿插值允许的最大相邻采样间隔（秒）。与 sync.max_offset（图像同步窗口）

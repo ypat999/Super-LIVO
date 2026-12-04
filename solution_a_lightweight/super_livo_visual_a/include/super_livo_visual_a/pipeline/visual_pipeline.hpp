@@ -146,6 +146,10 @@ struct VisualPipelineOptions {
   std::string pcd_save_dir{"/home/ywj/slam_data/pcd"};
   /// 时间中位数体素边长（米），<=0 关闭。
   float median_voxel_size{0.01F};
+  /// 已建图区域去重体素边长（米），<=0 关闭。开启后同一 dVox 体素只保留
+  /// 最早写入的点（先到先得）：静置段高精度点占住的体素不再被走动段
+  /// （帧内 ~1.3 cm 去畸变残差散布）的重复观测涂花，新区域照常累积。
+  float map_dedup_voxel{0.0F};
   /// 分片落盘：每 N 个彩色帧异步写一个增量 PCD（0 = 关闭，只在退出时写整图）。
   /// 参照 Super-LIO 的 lio.map.save_interval：每片只含自上一片以来的新增点，
   /// 由落盘线程写出、不阻塞工作线程；分片天然按时间有序，便于离线做时序滤波。
@@ -604,6 +608,8 @@ class VisualPipeline {
   double photo_corr_stamp_{0.0};
   /// 累积彩色地图的灰度哈希（3 cm 体素 -> 灰度），用于地图锚定光度对齐。
   std::unordered_map<std::uint64_t, float> map_gray_;
+  /// 已建图区域去重占用表（map_dedup_voxel>0 时启用）
+  std::unordered_map<std::uint64_t, std::uint8_t> map_dedup_;
   /// 锚点是否冻结（两遍法的第二遍），以及对应体素分辨率倒数。
   bool map_gray_frozen_{false};
   double map_gray_inv_{1.0 / 0.03};

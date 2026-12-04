@@ -11,16 +11,30 @@ namespace superlivo_a {
 
 KltFrontend::KltFrontend(const Options& options) : options_(options) {}
 
+cv::Rect KltFrontend::roiRect(const cv::Mat& gray) const {
+  if (options_.crop_ratio <= 0.0 || options_.crop_ratio >= 1.0) {
+    return cv::Rect(0, 0, gray.cols, gray.rows);
+  }
+  const int w = std::max(1, static_cast<int>(std::lround(gray.cols * options_.crop_ratio)));
+  const int h = std::max(1, static_cast<int>(std::lround(gray.rows * options_.crop_ratio)));
+  return cv::Rect((gray.cols - w) / 2, (gray.rows - h) / 2, w, h);
+}
+
 std::vector<cv::Point2f> KltFrontend::detect(const cv::Mat& gray, std::size_t budget) const {
   std::vector<cv::Point2f> pts;
   if (budget == 0) {
     return pts;
   }
 
+  // 只在跟踪 ROI 内检测：角点坐标相对 ROI，最后统一加回偏移。
+  const cv::Rect roi = roiRect(gray);
+  const cv::Mat search = gray(roi);
+  const cv::Point2f offset(static_cast<float>(roi.x), static_cast<float>(roi.y));
+
   if (options_.use_fast) {
     // FAST + 手写距离抑制：按响应降序贪心保留。
     std::vector<cv::KeyPoint> keypoints;
-    cv::FAST(gray, keypoints, options_.fast_threshold, true);
+    cv::FAST(search, keypoints, options_.fast_threshold, true);
     std::sort(keypoints.begin(), keypoints.end(),
               [](const cv::KeyPoint& a, const cv::KeyPoint& b) { return a.response > b.response; });
 
@@ -28,21 +42,25 @@ std::vector<cv::Point2f> KltFrontend::detect(const cv::Mat& gray, std::size_t bu
       if (pts.size() >= budget) {
         break;
       }
+      const cv::Point2f c = kp.pt + offset;
       bool ok = true;
       for (const auto& p : pts) {
-        if (cv::norm(p - kp.pt) < options_.min_distance) {
+        if (cv::norm(p - c) < options_.min_distance) {
           ok = false;
           break;
         }
       }
       if (ok) {
-        pts.push_back(kp.pt);
+        pts.push_back(c);
       }
     }
   } else {
     // Shi-Tomasi（goodFeaturesToTrack 自带 minDistance 抑制）。
-    cv::goodFeaturesToTrack(gray, pts, static_cast<int>(budget), options_.quality_level,
+    cv::goodFeaturesToTrack(search, pts, static_cast<int>(budget), options_.quality_level,
                             options_.min_distance);
+    for (auto& p : pts) {
+      p += offset;
+    }
   }
   return pts;
 }
@@ -63,6 +81,9 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
     gray = converted;
   }
   result.gray = gray;
+
+  // 跟踪 ROI：跟踪点漂出中心窗口即丢弃，保证只用中心区域做视觉更新。
+  const cv::Rect roi = roiRect(gray);
 
   const int max_level = std::max(0, options_.pyramid_levels - 1);
   const cv::Size win(options_.lk_window, options_.lk_window);
@@ -118,6 +139,9 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
       if (p.x < 0.0F || p.y < 0.0F || p.x >= static_cast<float>(gray.cols) ||
           p.y >= static_cast<float>(gray.rows)) {
         continue;  // 越界
+      }
+      if (!roi.contains(cv::Point(static_cast<int>(p.x), static_cast<int>(p.y)))) {
+        continue;  // 漂出跟踪 ROI
       }
 
       FeatureObs obs;

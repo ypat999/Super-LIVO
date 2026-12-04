@@ -1,5 +1,6 @@
 #include "pointcloud_colorizer/projection.hpp"
 
+#include <algorithm>
 #include <limits>
 
 namespace colorizer {
@@ -10,11 +11,26 @@ Projector::Projector(const CameraIntrinsics& intrinsics, const Options& options)
   const double fy = intrinsics_.fy > 1e-9 ? intrinsics_.fy : 1.0;
   const double m = static_cast<double>(options_.border_margin);
   if (intrinsics_.width > 0 && intrinsics_.height > 0) {
-    // 与 project() 的视野判据严格同源：m <= u < width-m，m <= v < height-m。
-    x_min_ = (m - intrinsics_.cx) / fx;
-    x_max_ = (static_cast<double>(intrinsics_.width) - m - intrinsics_.cx) / fx;
-    y_min_ = (m - intrinsics_.cy) / fy;
-    y_max_ = (static_cast<double>(intrinsics_.height) - m - intrinsics_.cy) / fy;
+    const double w = static_cast<double>(intrinsics_.width);
+    const double h = static_cast<double>(intrinsics_.height);
+    // 有效像素窗口：先取 border_margin 内缩，再与中心 crop_ratio×宽高窗口取交集。
+    double u_lo = m, u_hi = w - m;
+    double v_lo = m, v_hi = h - m;
+    const double cr = std::clamp(options_.crop_ratio, 0.0, 1.0);
+    if (cr > 0.0 && cr < 1.0) {
+      const double hw = 0.5 * w * cr;
+      const double hh = 0.5 * h * cr;
+      u_lo = std::max(u_lo, 0.5 * w - hw);
+      u_hi = std::min(u_hi, 0.5 * w + hw);
+      v_lo = std::max(v_lo, 0.5 * h - hh);
+      v_hi = std::min(v_hi, 0.5 * h + hh);
+    }
+    u_min_ = u_lo; u_max_ = u_hi; v_min_ = v_lo; v_max_ = v_hi;
+    // 与 project() 的视野判据严格同源：u ∈ [u_min_, u_max_]，v ∈ [v_min_, v_max_]。
+    x_min_ = (u_lo - intrinsics_.cx) / fx;
+    x_max_ = (u_hi - intrinsics_.cx) / fx;
+    y_min_ = (v_lo - intrinsics_.cy) / fy;
+    y_max_ = (v_hi - intrinsics_.cy) / fy;
   } else {
     // 内参还没配好时不裁剪，保持旧行为（交给 project() 判 in_fov）。
     x_min_ = y_min_ = -std::numeric_limits<double>::infinity();
@@ -43,10 +59,8 @@ ProjectionResult Projector::project(const Eigen::Vector3d& point_camera) const {
   result.pixel = Eigen::Vector2d(u, v);
   result.depth = point_camera.z();
 
-  // 视野检查：留出 border_margin 像素余量，避免边界处采样越界。
-  const double m = static_cast<double>(options_.border_margin);
-  result.in_fov = (u >= m && u < static_cast<double>(intrinsics_.width) - m &&
-                   v >= m && v < static_cast<double>(intrinsics_.height) - m);
+  // 视野检查：使用构造时预计算的像素窗口（已含 border_margin 与 crop_ratio）。
+  result.in_fov = (u >= u_min_ && u <= u_max_ && v >= v_min_ && v <= v_max_);
   return result;
 }
 

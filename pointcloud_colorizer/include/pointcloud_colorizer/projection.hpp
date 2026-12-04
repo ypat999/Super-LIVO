@@ -34,7 +34,11 @@ struct ProjectionResult {
 class Projector {
  public:
   struct Options {
-    int border_margin{2};  ///< 视野边界余量（像素），越小越严
+    int border_margin{2};    ///< 视野边界余量（像素），越小越严
+    /// 着色 ROI：只接受图像中心 crop_ratio×宽高窗口内的投影，窗口外视为视场外。
+    /// 1.0 = 全幅（原行为）；0.5 = 中心 1/2 宽高（=1/4 面积）。
+    /// 仅影响"是否着色"，不影响 LiDAR/位姿；用于抑制画面边缘像质差/畸变带来的错色。
+    double crop_ratio{1.0};
   };
 
   explicit Projector(const CameraIntrinsics& intrinsics, const Options& options);
@@ -63,6 +67,11 @@ class Projector {
   double x_max_{0.0};
   double y_min_{0.0};
   double y_max_{0.0};
+  /// 有效像素窗口（已叠加 border_margin 与 crop_ratio），供 project() 与构造同源使用。
+  double u_min_{0.0};
+  double u_max_{0.0};
+  double v_min_{0.0};
+  double v_max_{0.0};
 };
 
 }  // namespace colorizer

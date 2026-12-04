@@ -42,7 +42,7 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
     interpolator.addSample(pose);
   }
 
-  const Projector projector(options_.intrinsics, Projector::Options{});
+  const Projector projector(options_.intrinsics, options_.projector);
   OcclusionChecker occlusion(options_.occlusion);
   occlusion.beginFrame(options_.intrinsics.width, options_.intrinsics.height);
 

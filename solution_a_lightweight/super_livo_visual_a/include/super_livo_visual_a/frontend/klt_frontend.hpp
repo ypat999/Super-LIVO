@@ -62,6 +62,9 @@ class KltFrontend {
     int fast_threshold{20};
     double quality_level{0.01};
     int lk_window{21};
+    /// 跟踪 ROI：只在图像中心 crop_ratio×宽高窗口内检测/保留特征（1.0=全幅）。
+    /// 与着色 ROI（color.crop_ratio）相互独立：可只跟踪中心、全图染色。
+    double crop_ratio{1.0};
   };
 
   explicit KltFrontend(const Options& options);
@@ -77,6 +80,9 @@ class KltFrontend {
  private:
   /// 角点检测（fast 或 shi-tomasi），已按 min_distance 抑制。
   std::vector<cv::Point2f> detect(const cv::Mat& gray, std::size_t budget) const;
+
+  /// 跟踪 ROI（图像中心窗口）；crop_ratio>=1 时返回整幅。
+  cv::Rect roiRect(const cv::Mat& gray) const;
 
   Options options_;
   cv::Mat prev_gray_;                  ///< 上一帧灰度图
