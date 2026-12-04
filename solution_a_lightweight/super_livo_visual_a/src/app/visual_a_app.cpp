@@ -317,6 +317,19 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   opt.photo_anchor_pcd = getOrDeclare<std::string>(node, vp("color.photo_anchor_pcd"), "");
   opt.texture_dump_dir = getOrDeclare<std::string>(node, vp("texture_dump.dir"), "");
   opt.texture_dump_stride = getOrDeclare<int>(node, vp("texture_dump.stride"), 0);
+  opt.texture_refine = getOrDeclare<bool>(node, vp("texture_refine.enable"), false);
+  opt.texture_prior_rot_sigma =
+      getOrDeclare<double>(node, vp("texture_refine.prior_rot_sigma"), 0.02);
+  opt.texture_prior_pos_sigma =
+      getOrDeclare<double>(node, vp("texture_refine.prior_pos_sigma"), 0.05);
+  opt.texture_max_rot_rad =
+      getOrDeclare<double>(node, vp("texture_refine.max_rot_rad"), 0.005);
+  opt.texture_max_trans_m =
+      getOrDeclare<double>(node, vp("texture_refine.max_trans_m"), 0.03);
+  opt.texture_min_holdout =
+      getOrDeclare<int>(node, vp("texture_refine.min_holdout"), 12);
+  opt.texture_min_improve_ratio =
+      getOrDeclare<double>(node, vp("texture_refine.min_improve_ratio"), 0.02);
   opt.use_exposure_pose = getOrDeclare<bool>(node, vp("visual.use_exposure_pose"), true);
   opt.colorizer.sync.max_offset = getOrDeclare<double>(node, vp("color.sync_max_offset"), 0.02);
   opt.colorizer.sync.use_exposure_mid =
@@ -334,12 +347,25 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   opt.colorizer.rgb.patch_radius = getOrDeclare<int>(node, vp("color.patch_radius"), 0);
   opt.colorizer.rgb.patch_color_tol =
       getOrDeclare<float>(node, vp("color.patch_color_tol"), 20.0F);
+  // FL2 兼容取色：官方只做视场判断 + 双线性采样，不做遮挡/深度边缘/高光过滤，
+  // 也不做 A 的时间中位数与体素去重。仅用于单变量对照，默认 false。
+  const bool fl2_color_compat =
+      getOrDeclare<bool>(node, vp("color.fl2_compat"), false);
+  if (fl2_color_compat) {
+    opt.colorizer.occlusion.depth_tolerance = 1.0e9;
+    opt.colorizer.occlusion.check_depth_edges = false;
+    opt.colorizer.rgb.min_quality = 0.0F;
+    opt.colorizer.rgb.overexposed_min = 0;
+    opt.colorizer.rgb.highlight_merge = true;
+    opt.median_voxel_size = 0.0F;
+    opt.map_dedup_voxel = 0.0F;
+  }
   // 亮背景过滤：min(R,G,B) > 该值的像素不染色（0=关）。天空点转投未染色地图。
   opt.colorizer.rgb.overexposed_min =
-      getOrDeclare<int>(node, vp("color.overexposed_min"), 225);
+      fl2_color_compat ? 0 : getOrDeclare<int>(node, vp("color.overexposed_min"), 225);
   // 高光并入：过曝像素保留原色直接进主点云（默认开）；false = 分流到高光点云。
   opt.colorizer.rgb.highlight_merge =
-      getOrDeclare<bool>(node, vp("color.highlight_merge"), true);
+      fl2_color_compat || getOrDeclare<bool>(node, vp("color.highlight_merge"), true);
   // 着色 ROI：只对图像中心 crop_ratio×宽高窗口内的点染色（1.0=全幅）。
   // 跟踪/建图不受影响，仅收窄取色视野，避开画面边缘像质差/畸变。
   opt.colorizer.projector.crop_ratio =
@@ -351,12 +377,14 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   // 输出点云上限：0=无限（默认）。voxmap 上限由 Super-LIO 的 lio 参数控制。
   opt.max_colored_map_points = static_cast<std::size_t>(
       getOrDeclare<int>(node, vp("pcd.max_points"), 0));
-  opt.median_voxel_size =
-      static_cast<float>(getOrDeclare<double>(node, vp("pcd.median_voxel_size"), 0.01));
+  opt.median_voxel_size = fl2_color_compat
+      ? 0.0F
+      : static_cast<float>(getOrDeclare<double>(node, vp("pcd.median_voxel_size"), 0.01));
   // 已建图区域去重体素（米）：0=关闭。开启后同一 dVox 体素先到先得，
   // 静置期精确点不被走动段（帧内 ~1.3cm 去畸变残差散布）重复涂花。
-  opt.map_dedup_voxel =
-      static_cast<float>(getOrDeclare<double>(node, vp("pcd.map_dedup_voxel"), 0.0));
+  opt.map_dedup_voxel = fl2_color_compat
+      ? 0.0F
+      : static_cast<float>(getOrDeclare<double>(node, vp("pcd.map_dedup_voxel"), 0.0));
   // 分片落盘：每 N 个彩色帧异步写一个增量 PCD（0 = 只在退出时写整图）。
   opt.pcd_save_interval_frames = static_cast<std::size_t>(
       getOrDeclare<int>(node, vp("pcd.save_interval_frames"), 0));

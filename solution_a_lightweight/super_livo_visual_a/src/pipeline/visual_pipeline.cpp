@@ -1209,6 +1209,13 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   const std::vector<FeatureDepth> depths = depth_assoc_->associate(track.tracked, T_wc);
   const auto t_depth = std::chrono::steady_clock::now();
 
+  // 3.1) 纹理专用相机位姿：独立缓存，仅供着色；不改变 T_wc/T_wl 定位链路。
+  if (opt_.texture_refine) {
+    const Eigen::Matrix4d T_wc_tex =
+        refineTexturePose(track.tracked, depths, T_wc, pose_stamp);
+    handleCamOdom(T_wc_tex * T_lc_.inverse(), pose_stamp);
+  }
+
   // 4) 重投影约束 -> 6x6 法方程
   const auto blocks = reproj_->build(track.tracked, depths, T_wc);
   Eigen::MatrixXd H;
@@ -1765,6 +1772,193 @@ void VisualPipeline::dumpTextureFrame(const PendingColorFrame& frame,
   }
 }
 
+// ============================================================================
+// 纹理专用逐帧 2D-3D 位姿精修（只影响着色相机缓存）
+// ============================================================================
+
+namespace {
+struct TextureCorr {
+  const FeatureObs* obs{nullptr};
+  const FeatureDepth* depth{nullptr};
+  bool holdout{false};
+};
+
+}  // namespace
+
+Eigen::Matrix4d VisualPipeline::refineTexturePose(
+    const std::vector<FeatureObs>& features,
+    const std::vector<FeatureDepth>& depths,
+    const Eigen::Matrix4d& T_wc_base, double stamp) {
+  std::unordered_map<int, const FeatureDepth*> by_id;
+  by_id.reserve(depths.size());
+  for (const auto& d : depths) {
+    if (d.valid && d.xyz_world.allFinite()) by_id[d.id] = &d;
+  }
+  std::vector<TextureCorr> corr;
+  corr.reserve(features.size());
+  int n_holdout = 0;
+  for (const auto& f : features) {
+    auto it = by_id.find(f.id);
+    if (it == by_id.end() || !std::isfinite(f.u) || !std::isfinite(f.v)) continue;
+    const int gx = static_cast<int>(std::floor(f.u / 32.0));
+    const int gy = static_cast<int>(std::floor(f.v / 32.0));
+    const bool hold = ((gx * 73856093) ^ (gy * 19349663)) % 4 == 0;
+    corr.push_back(TextureCorr{&f, it->second, hold});
+    n_holdout += hold ? 1 : 0;
+  }
+  const int n_train = static_cast<int>(corr.size()) - n_holdout;
+  if (n_train < opt_.reproj.min_constraints ||
+      n_holdout < opt_.texture_min_holdout) {
+    char skip[192];
+    std::snprintf(skip, sizeof(skip),
+                  "[texture-refine] skip t=%.3f corr=%zu depth=%zu train=%d holdout=%d",
+                  stamp, corr.size(), depths.size(), n_train, n_holdout);
+    logThrottled("texture_skip", 1000, LogLevel::kInfo, skip);
+    return T_wc_base;
+  }
+
+  // 相机中心的局部扰动：R' = Exp(φ)·R0，t' = t0 + ρ（ρ 为世界系相机位置
+  // 修正，单位米）。不能用 Exp(φ)·t0：相机离世界原点几十米时，0.3° 的姿态
+  // 修正会被错误放大成十几米的“位置变化”，平移项只能被迫去补偿这个杠杆效应。
+  auto make_pose = [&](const Eigen::Matrix<double, 6, 1>& x) {
+    Eigen::Matrix4d T = T_wc_base;
+    T.block<3, 3>(0, 0) = so3Exp(x.head<3>()) * T_wc_base.block<3, 3>(0, 0);
+    T.block<3, 1>(0, 3) = T_wc_base.block<3, 1>(0, 3) + x.tail<3>();
+    return T;
+  };
+  auto residual = [&](const TextureCorr& c, const Eigen::Matrix4d& T_wc) {
+    // T_wc 的语义是 Camera -> World（T_wl * T_lc）；投影前必须取逆。
+    // 此前误把 R_wc/t_wc 直接当 world->camera，所有世界点落到相机后方，
+    // 残差恒为 20px 并被外点门控全部跳过，函数静默回退。
+    const Eigen::Matrix3d R_cw = T_wc.block<3, 3>(0, 0).transpose();
+    const Eigen::Vector3d t_cw = -R_cw * T_wc.block<3, 1>(0, 3);
+    const Eigen::Vector3d pc = R_cw * c.depth->xyz_world + t_cw;
+    if (pc.z() <= 0.2) return Eigen::Vector2d(20.0, 20.0);
+    const double u = intrinsics_.fx * pc.x() / pc.z() + intrinsics_.cx;
+    const double v = intrinsics_.fy * pc.y() / pc.z() + intrinsics_.cy;
+    return Eigen::Vector2d(c.obs->u - u, c.obs->v - v);
+  };
+  auto split_cost = [&](const Eigen::Matrix4d& T, bool holdout) {
+    double sum = 0.0;
+    int n = 0;
+    for (const auto& c : corr) {
+      if (c.holdout != holdout) continue;
+      const Eigen::Vector2d r = residual(c, T);
+      if (r.norm() > opt_.reproj.max_pixel_error) {
+        sum += opt_.reproj.max_pixel_error * opt_.reproj.max_pixel_error;
+      } else {
+        sum += r.squaredNorm();
+      }
+      ++n;
+    }
+    return n > 0 ? sum / n : 1.0e9;
+  };
+
+  Eigen::Matrix<double, 6, 1> x = Eigen::Matrix<double, 6, 1>::Zero();
+  const double kr = 1.0 / (opt_.texture_prior_rot_sigma *
+                           opt_.texture_prior_rot_sigma);
+  const double kt = 1.0 / (opt_.texture_prior_pos_sigma *
+                           opt_.texture_prior_pos_sigma);
+  bool ok = true;
+  for (int iter = 0; iter < 3; ++iter) {
+    const Eigen::Matrix4d T = make_pose(x);
+    Eigen::Matrix<double, 6, 6> H = Eigen::Matrix<double, 6, 6>::Zero();
+    Eigen::Matrix<double, 6, 1> b = Eigen::Matrix<double, 6, 1>::Zero();
+    int used = 0;
+    for (const auto& c : corr) {
+      if (c.holdout) continue;
+      const Eigen::Vector2d r = residual(c, T);
+      const double rn = r.norm();
+      if (rn > opt_.reproj.max_pixel_error) continue;
+      const double w = rn > 2.0 ? 2.0 / std::max(rn, 1e-9) : 1.0;
+      Eigen::Matrix<double, 2, 6> J;
+      const double eps = 1e-5;
+      for (int k = 0; k < 6; ++k) {
+        Eigen::Matrix<double, 6, 1> xp = x, xm = x;
+        xp[k] += eps;
+        xm[k] -= eps;
+        const Eigen::Vector2d rp = residual(c, make_pose(xp));
+        const Eigen::Vector2d rm = residual(c, make_pose(xm));
+        J.col(k) = (rp - rm) / (2.0 * eps);
+      }
+      H += w * J.transpose() * J;
+      b += w * J.transpose() * r;
+      ++used;
+    }
+    if (used < opt_.reproj.min_constraints) {
+      ok = false;
+      break;
+    }
+    for (int k = 0; k < 3; ++k) {
+      H(k, k) += kr;
+      b(k) += kr * x(k);  // 先验残差 r=√σ⁻¹·x 的梯度；漏加会变成纯数据拟合
+    }
+    for (int k = 3; k < 6; ++k) {
+      H(k, k) += kt;
+      b(k) += kt * x(k);
+    }
+    H.diagonal().array() += 1e-6 * H.diagonal().array().maxCoeff();
+    const Eigen::Matrix<double, 6, 1> dx = -H.ldlt().solve(b);
+    if (!dx.allFinite()) {
+      ok = false;
+      break;
+    }
+    x += dx;
+    const double rn = x.head<3>().norm();
+    const double tn = x.tail<3>().norm();
+    if (rn > opt_.texture_max_rot_rad) x.head<3>() *= opt_.texture_max_rot_rad / rn;
+    if (tn > opt_.texture_max_trans_m) x.tail<3>() *= opt_.texture_max_trans_m / tn;
+    if (dx.norm() < 1e-5) break;
+  }
+  if (!ok || !x.allFinite()) {
+    char buf[192];
+    std::snprintf(buf, sizeof(buf),
+                  "[texture-refine] reject-solve t=%.3f corr=%zu finite=%d", stamp,
+                  corr.size(), x.allFinite() ? 1 : 0);
+    logThrottled("texture_solve_fail", 1000, LogLevel::kInfo, buf);
+    return T_wc_base;
+  }
+
+  const Eigen::Matrix4d T_opt = make_pose(x);
+  const double base_hold = split_cost(T_wc_base, true);
+  const double opt_hold = split_cost(T_opt, true);
+  const double base_train = split_cost(T_wc_base, false);
+  const double opt_train = split_cost(T_opt, false);
+  const double rot_deg = x.head<3>().norm() * 180.0 / M_PI;
+  const double trans_cm = 100.0 * x.tail<3>().norm();
+  const bool accept =
+      opt_hold < base_hold * (1.0 - opt_.texture_min_improve_ratio) &&
+      opt_train <= base_train * 1.05;
+  char buf[256];
+  std::snprintf(buf, sizeof(buf),
+                "[texture-refine] t=%.3f n=%d/%d rot=%.3fdeg trans=%.1fcm "
+                "holdout %.3f->%.3f train %.3f->%.3f %s",
+                stamp, n_train, n_holdout, rot_deg, trans_cm, base_hold, opt_hold,
+                base_train, opt_train, accept ? "ACCEPT" : "reject");
+  logThrottled("texture_refine", 1000, LogLevel::kInfo, buf);
+
+  // 台架诊断：无论接受与否都保存该帧的候选位姿，供离线在固定点集上比较。
+  // 仅在 texture_dump.dir 非空时写，正常实验无额外 I/O。
+  if (!opt_.texture_dump_dir.empty()) {
+    std::error_code ec;
+    std::filesystem::create_directories(opt_.texture_dump_dir, ec);
+    std::ofstream f((std::filesystem::path(opt_.texture_dump_dir) / "refine_candidates.txt"),
+                    std::ios::out | std::ios::app);
+    if (f.is_open()) {
+      f << std::fixed << std::setprecision(9) << "t " << stamp << " accept " << (accept ? 1 : 0)
+        << " nt " << n_train << " nh " << n_holdout << " base_hold " << base_hold
+        << " opt_hold " << opt_hold << " rot " << rot_deg << " trans " << trans_cm;
+      for (const auto* M : {&T_wc_base, &T_opt}) {
+        f << " T";
+        for (int r = 0; r < 4; ++r)
+          for (int c = 0; c < 4; ++c) f << " " << (*M)(r, c);
+      }
+      f << "\n";
+    }
+  }
+  return accept ? T_opt : T_wc_base;
+}
+
 Eigen::Matrix4d VisualPipeline::refineColorPoseMap(
     const cv::Mat& gray_cur, const Eigen::Matrix4d& T_wl_cloud,
     const std::vector<Eigen::Vector3f>& points_lidar, const Eigen::Matrix4d& T_wc_init,
@@ -1912,7 +2106,25 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   // 统一时间基准：相机位姿取 t_img，点云世界系变换取 t_cloud。
   colorizer::ColorizerPipeline::Options options = colorizer_options_;
   Eigen::Matrix4d T_wc_img = T_wl_img * T_lc_;
-  const Eigen::Matrix4d T_wc_lio = T_wc_img;
+  // 台架基准必须是未经纹理精修的 LIO 曝光位姿；此前直接复制 T_wc_img，
+  // 而 T_wl_img 已经来自 cam_pose_cache_，导致 dump 的 LIO/ref 两列相同。
+  Eigen::Matrix4d T_wl_lio = T_wl_cloud;
+  if (!poseAtStampColor(snap, t_img, T_wl_lio, /*clamp_future=*/true)) {
+    T_wl_lio = T_wl_cloud;  // 台架兜底：宁可使用邻近云时刻，也不能误用精修位姿
+  }
+  const Eigen::Matrix4d T_wc_lio = T_wl_lio * T_lc_;
+  if (opt_.texture_refine) {
+    double newest_cam = -1.0e300;
+    for (const auto& s : snap.cam_poses) newest_cam = std::max(newest_cam, s.stamp);
+    const double diff_cm = 100.0 * (T_wl_img.block<3, 1>(0, 3) -
+                                    T_wl_lio.block<3, 1>(0, 3))
+                                        .norm();
+    char dbg[192];
+    std::snprintf(dbg, sizeof(dbg),
+                  "[texture-color] t_img=%.3f newest=%.3f cam-lio=%.2fcm ncam=%zu",
+                  t_img, newest_cam, diff_cm, snap.cam_poses.size());
+    logThrottled("texture_color", 1000, LogLevel::kInfo, dbg);
+  }
   Eigen::Matrix4d T_wl_use = T_wl_cloud;
   std::vector<colorizer::PoseSample> color_poses = snap.poses;
   cv::Mat gray_for_photo;

@@ -123,6 +123,14 @@ struct VisualPipelineOptions {
   /// LIO/光度精修相机位姿。默认关闭，不影响在线运行。
   std::string texture_dump_dir;
   int texture_dump_stride{0};
+  /// 纹理专用逐帧 2D-3D 精修：只改进着色相机位姿，不回灌 LIO、不改几何。
+  bool texture_refine{false};
+  double texture_prior_rot_sigma{0.02};
+  double texture_prior_pos_sigma{0.05};
+  double texture_max_rot_rad{0.005};   // 单帧约 0.29°
+  double texture_max_trans_m{0.03};    // 单帧 3cm
+  int texture_min_holdout{12};
+  double texture_min_improve_ratio{0.02};
   /// 持久偏移的泄漏衰减（健康方向 τ≈1/rate 秒）。
   bool offset_decay_en{true};
   double offset_decay_rate{1.0};
@@ -318,6 +326,12 @@ class VisualPipeline {
 
   // ---- 主流程 ----
   void processVisualFrame(const cv::Mat& gray, double stamp);
+  /// 纹理专用：用本帧已关联深度的跟踪特征求相机小修正。
+  /// 返回修正后的 T_wc；holdout 不达标时原样返回 T_wc_base。
+  Eigen::Matrix4d refineTexturePose(const std::vector<FeatureObs>& features,
+                                    const std::vector<FeatureDepth>& depths,
+                                    const Eigen::Matrix4d& T_wc_base,
+                                    double stamp);
 
   // ---- 着色链路（仅着色线程执行；shutdown join 后由收尾线程调用 drain*） ----
   /// 一帧点云入待配对队列（含非有限点过滤与重复帧去重）。
@@ -458,6 +472,7 @@ class VisualPipeline {
   // ---- 工作线程 → 着色线程镜像推送（短临界区 + 唤醒） ----
   void pushColorImage(const cv::Mat& rectified, double stamp);
   void pushColorPose(const colorizer::PoseSample& sample);
+  /// 镜像自 worker cam_pose_cache_ 的独立相机位姿源（纹理精修结果）。
   void pushColorCamPose(const colorizer::PoseSample& sample);
   void pushColorOwnPose(const colorizer::PoseSample& sample);
   /// 回灌模式下 processVisualFrame 会改写 own_pose_cache_ 尾采样，同步镜像。

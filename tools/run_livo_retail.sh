@@ -29,6 +29,13 @@ INJECT="${3:-false}"
 PHOTO_REFINE="${PHOTO_REFINE:-false}"
 PHOTO_MAP="${PHOTO_MAP:-false}"
 PHOTO_GEOM="${PHOTO_GEOM:-false}"
+FL2_COLOR_COMPAT="${FL2_COLOR_COMPAT:-false}"
+TEXTURE_REFINE="${TEXTURE_REFINE:-false}"
+# 多实验并行时显式绑定逻辑 CPU（如 "12,13"）；空=不绑定。
+# 节点与 bag 回放使用同一 cpuset，避免编译/其他实验导致频率与调度漂移。
+# 并行实验还必须设置不同的 ROS_DOMAIN_ID，否则会收到彼此的图像/里程计话题。
+CPU_SET="${CPU_SET:-}"
+KILL_STALE="${KILL_STALE:-false}"
 
 ROOT=/home/ywj/git/Super-LIVO
 BAG="${BAG:-/home/ywj/slam_data/livo_bag/Retail_Street}"
@@ -45,14 +52,23 @@ export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 source /opt/ros/humble/setup.bash
 source "$ROOT/install/setup.bash"
 
-pkill -x visual_a_app 2>/dev/null || true
-pkill -x super_lio_node 2>/dev/null || true
-sleep 1
+# 默认不 pkill：多个实验可能共用同一台机器，无差别按进程名清理会杀掉别人的任务。
+# 仅在确认本机没有其他实验、需要清理上次残留时显式 KILL_STALE=true。
+if [ "$KILL_STALE" = "true" ]; then
+  pkill -x visual_a_app 2>/dev/null || true
+  pkill -x super_lio_node 2>/dev/null || true
+  sleep 1
+fi
 
 # 直接执行节点二进制：ros2 run 会多一层 Python 包装，$! 不是节点 PID，
 # 后面的 kill -INT 无法触发节点的 graceful shutdown（实测会一直挂住）。
 APP_BIN="$ROOT/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_app"
-"$APP_BIN" --ros-args \
+TASKSET=()
+if [ -n "$CPU_SET" ]; then
+  TASKSET=(taskset -c "$CPU_SET")
+  echo "[livo] CPU affinity: $CPU_SET"
+fi
+"${TASKSET[@]}" "$APP_BIN" --ros-args \
   --params-file "$CFG_LIO" \
   --params-file "$CFG_A" \
   -p super_livo_visual.embed:=true \
@@ -64,7 +80,9 @@ APP_BIN="$ROOT/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_app"
   -p super_livo_visual.color.photo_refine:="$PHOTO_REFINE" \
   -p super_livo_visual.color.photo_map_anchor:="$PHOTO_MAP" \
   -p super_livo_visual.color.photo_refine_geometry:="$PHOTO_GEOM" \
-  -p super_livo_visual.texture_dump.dir:="${TEXTURE_DUMP_DIR:-}" \
+  -p super_livo_visual.color.fl2_compat:="$FL2_COLOR_COMPAT" \
+  -p super_livo_visual.texture_refine.enable:="$TEXTURE_REFINE" \
+  ${TEXTURE_DUMP_DIR:+-p super_livo_visual.texture_dump.dir:="$TEXTURE_DUMP_DIR"} \
   -p super_livo_visual.texture_dump.stride:="${TEXTURE_DUMP_STRIDE:-0}" \
   > "$RUN_DIR/node.log" 2>&1 &
 APP_PID=$!
@@ -82,8 +100,13 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-ros2 bag play "$BAG" --rate "$RATE" --disable-keyboard-controls < /dev/null \
-  > "$RUN_DIR/bagplay.log" 2>&1
+if [ "${PLAY_TIMEOUT:-0}" -gt 0 ]; then
+  timeout "${PLAY_TIMEOUT}" "${TASKSET[@]}" ros2 bag play "$BAG" --rate "$RATE" \
+    --disable-keyboard-controls < /dev/null > "$RUN_DIR/bagplay.log" 2>&1
+else
+  "${TASKSET[@]}" ros2 bag play "$BAG" --rate "$RATE" --disable-keyboard-controls \
+    < /dev/null > "$RUN_DIR/bagplay.log" 2>&1
+fi
 PLAY_RC=$?
 echo "[livo] bag play rc=$PLAY_RC，等待彩色地图落盘..."
 sleep 15
