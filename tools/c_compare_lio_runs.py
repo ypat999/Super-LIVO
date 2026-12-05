@@ -224,6 +224,9 @@ def main() -> int:
         if not (o.get("tracking_valid", 0) > 0 and o.get("scale_valid", 0) > 0):
             reject("tracking_or_scale_invalid")
             continue
+        if "depth_valid" in o and o["depth_valid"] <= 0:
+            reject("metric_depth_unavailable")
+            continue
         if o["quality"] >= 0.0 and o["quality"] < 0.2:
             reject("low_quality")
             continue

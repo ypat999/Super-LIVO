@@ -1913,3 +1913,57 @@ ESKF 更新仍在有效降低所选观测残差，但不等于轨迹或独立投
   `python3 tools/c_compare_lio_runs.py --help`。
 - 本提交是实验性检查点，不代表 AC-6 通过；Task 7 的收益 rubric 仍为 3/5，
   Task 8 的独立 Review 在提交后进行。
+
+## Iteration 35 · 观测质量根因与 LIO 扫描米制深度（2026-12-06）
+
+### 1. 根因证据
+
+用户选择继续修复观测质量。对最终 VIO-depth 因子做 visual_c/LIO 双位姿投影：
+早期健康序列（seq14/15）在 visual_c host/current 下误差中位数约 0.36px，
+换成 LIO host/current 后约 150–190px。逐帧位姿显示 visual_c 在该 0.1s 的
+host→current 平移接近零，而 LIO 约 6.6cm；visual_c 逆深度约 1.15m，LIO
+多视图三角化约 10.8m，且对应在 LIO 几何下的三角化重投影误差约 0.3px。
+这说明不能把 visual_c 的未经验证逆深度直接当作 LIO 米制深度。
+
+离线因果三角化模拟（只用 host 之后、当前之前的同 landmark 观测）受换锚和
+弱基线影响，接受率仅约 5–6%，不足以支撑稳定更新，因此没有采用。
+
+### 2. 新增可选 LIO 扫描深度源
+
+- 新增 `bridge/lio_depth_history.hpp`：缓存 LIO `OutputData.world_pc` 的
+  世界系点（默认输出开启），host 时刻 ±`c.depth_max_scan_dt`（默认 0.5s）
+  内扫描在 host 相机中做 z-buffer，3×3 邻域取最近有效深度。
+- `c.depth_source=vio`（默认）保持原路径，要求 VIO scale 有效；
+  `c.depth_source=lio_scan` 使用 LIO 米制深度，不要求 VIO 对齐，miss 置
+  `depth_valid=false`/`rho=0` 并以 `metric_depth_unavailable` 拒绝，
+  **不回退到 VIO 深度**。
+- 新增 `c.processed_factor_dump` 导出深度替换后的评估输入；日志增加
+  depth hits/lookups、scan/points。新增 2 个深度历史单测和 1 个外部深度
+  miss/scale 语义用例，均通过。
+
+### 3. 全量确定性结果
+
+同一 off2 基线，`c.depth_source=lio_scan`、0.5s 扫描窗口：
+depth hits=3505/4979，21 次更新、939 因子；两次 inject TUM 完全一致
+（SHA-256 `3a6ab86e…0690dde`），无新增 LOST/崩溃。评估使用深度替换后的
+processed CSV，经同一门控/抽稀得到 909 个样本、20 个快照。
+
+| 指标 | off2 | LIO-scan depth inject |
+|---|---:|---:|
+| 最大位姿差 | 0 | 0.009754m / 0.12224° |
+| 终点差 | 0 | 0.000515m / — |
+| 0.5s RPE_t / rot RMSE | 0.013545m / 0.060791° | 0.013515m / 0.062244° |
+| 1s RPE_t / rot RMSE | 0.019524m / 0.072018° | 0.019399m / 0.073592° |
+| 2s RPE_t / rot RMSE | 0.022596m / 0.087227° | 0.022452m / 0.089521° |
+| APE Sim3 / SE3 RMSE | 0.032965 / 0.056369m | 0.033054 / 0.055894m |
+| 终点位置误差 | 0.060781m | 0.060477m |
+| 固定 host 投影 RMSE / median / P90 | 15.334 / 1.488 / 20.647px | 15.347 / 1.816 / 20.577px |
+
+30s 分段：平移仅 60–90s 改善，0–30/30–60/120–150s 轻微变差；旋转均值
+多数段变差。留一下一视角（基线门控后 689 对、40 快照）RMSE
+20.3904→20.3898px，中位数 1.713→1.728px，仍属中性。
+
+**结论：LIO 扫描深度修正了尺度与出界问题，但没有产生稳定净收益，AC-6 仍为
+3/5。** 保留为默认关闭的实验诊断选项；下一步若继续，应提升 visual_c 的
+有效跟踪/逐点质量，或改用与当前帧独立、覆盖更高的直接光度/多视图约束，
+不能靠扩大扫描时间窗、调权重或放宽门限制造收益。

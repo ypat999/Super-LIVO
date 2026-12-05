@@ -83,6 +83,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_reprojection_factor ${PROJECT_NAME})
   ament_add_gtest(test_lio_factor_bridge tests/test_lio_factor_bridge.cpp)
   target_link_libraries(test_lio_factor_bridge ${PROJECT_NAME})
+  ament_add_gtest(test_lio_depth_history tests/test_lio_depth_history.cpp)
+  target_link_libraries(test_lio_depth_history ${PROJECT_NAME})
 endif()
 
 install(DIRECTORY include/ DESTINATION include)

@@ -31,6 +31,7 @@ struct ReprojectionObservation {
   double rho{0.0};         // 1/depth [1/m]
   double quality{-1.0};    // [0,1] when available; negative = not evaluated
   bool scale_valid{false}; // true only after metric VIO alignment/scale convergence
+  bool depth_valid{true};  // false when an external metric depth source misses
   std::int64_t landmark_id{0};
 };
 
@@ -195,6 +196,7 @@ inline ReprojectionFactor gateAndLinearizeReprojection(
   if (obs.quality >= 0.0 && obs.quality < opt.min_quality) {
     return reject("low_quality");
   }
+  if (!obs.depth_valid) return reject("metric_depth_unavailable");
   if (!obs.scale_valid) return reject("scale_invalid");
 
   const double depth = 1.0 / std::max(obs.rho, 1e-12);

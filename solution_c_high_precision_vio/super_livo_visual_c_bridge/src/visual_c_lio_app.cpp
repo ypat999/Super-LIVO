@@ -35,6 +35,7 @@
 #include "super_livo_common/calibration_source.hpp"
 #include "super_livo_visual_c/bridge/lio_factor_bridge.hpp"
 #include "super_livo_visual_c/factor/factor_mailbox.hpp"
+#include "super_livo_visual_c/bridge/lio_depth_history.hpp"
 #include "super_livo_visual_c/pipeline/visual_c_pipeline.hpp"
 
 namespace {
@@ -71,14 +72,19 @@ class RosParams : public superlivo_c::ParamSource {
 
 class VisualCSuperLIO : public LI2Sup::SuperLIO {
  public:
-  void configure(bool visual_active, bool inject,
+  void configure(bool visual_active, bool inject, std::string depth_source,
+                 double depth_max_scan_dt,
                  superlivo_c::LioBridgeOptions options,
                  Eigen::Isometry3d T_ic, double fx, double fy, double cx, double cy,
-                 const std::string& tum_path, rclcpp::Clock::SharedPtr clock) {
+                 const std::string& tum_path, const std::string& processed_dump_path,
+                 rclcpp::Clock::SharedPtr clock) {
     wrapper_clock_ = std::move(clock);
     visual_active_ = visual_active;
     inject_ = inject;
+    depth_source_ = std::move(depth_source);
+    depth_max_scan_dt_ = depth_max_scan_dt;
     options_ = options;
+    options_.use_external_host_depth = depth_source_ == "lio_scan";
     options_.enabled = visual_active;
     T_ic_ = T_ic;
     fx_ = fx;
@@ -88,6 +94,12 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
     if (!tum_path.empty()) {
       tum_file_.open(tum_path, std::ios::out | std::ios::trunc);
       tum_file_ << std::fixed << std::setprecision(9);
+    }
+    if (!processed_dump_path.empty()) {
+      processed_dump_.open(processed_dump_path, std::ios::out | std::ios::trunc);
+      processed_dump_ << std::setprecision(12)
+                      << "stamp,sequence,tracking_valid,scale_valid,landmark_id,"
+                         "host_stamp,u,v,bx,by,bz,rho,quality,depth_valid\n";
     }
   }
 
@@ -103,6 +115,16 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
       T.translation() = data.state.p.cast<double>();
       history_.add(data.state.timestamp, T);
       last_output_stamp_.store(data.state.timestamp);
+      if (depth_source_ == "lio_scan" && data.has_world_pc && data.world_pc) {
+        std::vector<Eigen::Vector3f> points;
+        points.reserve(data.world_pc->size());
+        for (const auto& p : data.world_pc->points) {
+          if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+            points.emplace_back(p.x, p.y, p.z);
+          }
+        }
+        depth_history_.add(data.state.timestamp, std::move(points));
+      }
     }
     if (tum_file_.is_open()) {
       const Eigen::Quaterniond q(data.state.R.R().cast<double>());
@@ -160,6 +182,57 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
                                         std::abs(last_snapshot_age_s_));
     if (std::abs(last_snapshot_age_s_) <= options_.max_snapshot_age_s) {
       markVisualRecovered(stamp);
+    }
+
+    if (depth_source_ == "lio_scan") {
+      std::map<double, std::vector<float>> host_depth_maps;
+      for (auto& obs : snapshot.observations) {
+        auto map_it = host_depth_maps.find(obs.host_stamp);
+        if (map_it == host_depth_maps.end()) {
+          Eigen::Isometry3d T_host;
+          std::vector<float> depth;
+          if (history_.interpolate(obs.host_stamp, T_host)) {
+            depth_history_.buildHostDepthMap(
+                obs.host_stamp, T_host, T_ic_, fx_, fy_, cx_, cy_,
+                options_.gate.image_width, options_.gate.image_height,
+                depth_max_scan_dt_, options_.gate.min_depth_m,
+                options_.gate.max_depth_m, depth);
+          }
+          map_it = host_depth_maps.emplace(obs.host_stamp, std::move(depth)).first;
+        }
+        const double bn = std::max(1e-12, obs.bearing.norm());
+        const double bz = obs.bearing.z() / bn;
+        if (bz <= 1e-9) {
+          obs.depth_valid = false;
+          continue;
+        }
+        const double uh = fx_ * (obs.bearing.x() / bn) / bz + cx_;
+        const double vh = fy_ * (obs.bearing.y() / bn) / bz + cy_;
+        const float d = superlivo_c::LioScanDepthHistory::lookup(
+            map_it->second, options_.gate.image_width,
+            options_.gate.image_height, uh, vh, depth_radius_);
+        ++depth_lookups_;
+        if (std::isfinite(d) && d > 0.0f) {
+          obs.rho = 1.0 / static_cast<double>(d);
+          obs.depth_valid = true;
+          ++depth_hits_;
+        } else {
+          obs.rho = 0.0;
+          obs.depth_valid = false;
+        }
+      }
+    }
+
+    if (processed_dump_) {
+      for (const auto& o : snapshot.observations) {
+        processed_dump_ << snapshot.stamp << ',' << snapshot.sequence << ','
+                        << (snapshot.tracking_valid ? 1 : 0) << ','
+                        << (snapshot.scale_valid ? 1 : 0) << ',' << o.landmark_id << ','
+                        << o.host_stamp << ',' << o.uv.x() << ',' << o.uv.y() << ','
+                        << o.bearing.x() << ',' << o.bearing.y() << ','
+                        << o.bearing.z() << ',' << o.rho << ',' << o.quality << ','
+                        << (o.depth_valid ? 1 : 0) << '\n';
+      }
     }
 
     // Select/gate once at the pre-update pose, then keep the observation set
@@ -315,7 +388,8 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
                 "build_ms(total=%.1f max=%.2f) update_ms(total=%.1f) "
                 "snapshot_age_last=%.3f max_abs=%.3f outage=%lu recovered=%lu "
                 "post_recovery_updates=%lu residual_rms_pre=%.3f_px "
-                "post=%.3f_px (n=%lu/%lu) reasons:%s",
+                "post=%.3f_px (n=%lu/%lu) depth=%s depth_hits=%lu/%lu "
+                "scans=%lu points=%lu reasons:%s",
                 inject_ ? "inject" : "shadow",
                 static_cast<unsigned long>(mb.pushed),
                 static_cast<unsigned long>(mb.consumed),
@@ -336,12 +410,23 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
                 std::sqrt(pre_residual_sq_ / std::max<std::uint64_t>(1, post_residual_n_)),
                 std::sqrt(post_residual_sq_ / std::max<std::uint64_t>(1, post_residual_n_)),
                 static_cast<unsigned long>(post_residual_n_),
-                static_cast<unsigned long>(post_residual_n_), reasons.c_str());
+                static_cast<unsigned long>(post_residual_n_),
+                depth_source_.c_str(),
+                static_cast<unsigned long>(depth_hits_),
+                static_cast<unsigned long>(depth_lookups_),
+                static_cast<unsigned long>(depth_history_.stats().scans),
+                static_cast<unsigned long>(depth_history_.stats().points),
+                reasons.c_str());
   }
 
  private:
   bool visual_active_{false};
   bool inject_{false};
+  std::string depth_source_{"vio"};
+  double depth_max_scan_dt_{0.50};
+  int depth_radius_{2};
+  std::uint64_t depth_hits_{0}, depth_lookups_{0};
+  superlivo_c::LioScanDepthHistory depth_history_{30.0};
   superlivo_c::LioBridgeOptions options_;
   Eigen::Isometry3d T_ic_{Eigen::Isometry3d::Identity()};
   double fx_{0}, fy_{0}, cx_{0}, cy_{0};
@@ -367,6 +452,7 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
   int last_candidates_{0};
   std::map<std::string, std::uint64_t> rejection_reasons_;
   std::ofstream tum_file_;
+  std::ofstream processed_dump_;
   rclcpp::Clock::SharedPtr wrapper_clock_;
 };
 
@@ -420,6 +506,10 @@ int main(int argc, char** argv) {
   options.gate.max_age_s = options.max_snapshot_age_s;
   options.gate.max_residual_px = param<double>(*wrapper, "c.max_residual_px", 80.0);
   options.gate.huber_delta_px = param<double>(*wrapper, "c.huber_delta_px", 8.0);
+  options.gate.image_width = static_cast<int>(
+      param<double>(*wrapper, "super_livo_visual.cam_width", 640.0));
+  options.gate.image_height = static_cast<int>(
+      param<double>(*wrapper, "super_livo_visual.cam_height", 512.0));
 
   const double scale = param<double>(*wrapper, "super_livo_visual.scale", 0.5);
   (void)scale;
@@ -428,8 +518,21 @@ int main(int argc, char** argv) {
   const double cx = param<double>(*wrapper, "super_livo_visual.cam_cx", 313.456795);
   const double cy = param<double>(*wrapper, "super_livo_visual.cam_cy", 261.399612);
   const std::string tum_path = param<std::string>(*wrapper, "c.tum_path", "");
-  lio->configure(enable_visual, inject, options, loadTic(*wrapper), fx, fy, cx, cy,
-                 tum_path, wrapper->get_clock());
+  const std::string processed_dump_path =
+      param<std::string>(*wrapper, "c.processed_factor_dump", "");
+  const std::string depth_source =
+      param<std::string>(*wrapper, "c.depth_source", "vio");
+  const double depth_max_scan_dt =
+      param<double>(*wrapper, "c.depth_max_scan_dt", 0.50);
+  if (depth_source != "vio" && depth_source != "lio_scan") {
+    RCLCPP_ERROR(wrapper->get_logger(),
+                 "[C-bridge] invalid c.depth_source=%s (expected vio|lio_scan)",
+                 depth_source.c_str());
+    return 2;
+  }
+  lio->configure(enable_visual, inject, depth_source, depth_max_scan_dt, options,
+                 loadTic(*wrapper), fx, fy, cx, cy, tum_path,
+                 processed_dump_path, wrapper->get_clock());
 
   std::shared_ptr<superlivo_c::VisualCPipeline> pipeline;
   std::shared_ptr<superlivo_c::FactorMailbox> mailbox;
@@ -459,7 +562,7 @@ int main(int argc, char** argv) {
     if (*factor_dump) {
       *factor_dump << std::setprecision(12)
                    << "stamp,sequence,tracking_valid,scale_valid,landmark_id,"
-                      "host_stamp,u,v,bx,by,bz,rho,quality\n";
+                      "host_stamp,u,v,bx,by,bz,rho,quality,depth_valid\n";
     } else {
       RCLCPP_WARN(wrapper->get_logger(), "[C-factor] cannot open dump: %s",
                   factor_dump_path.c_str());
@@ -478,7 +581,8 @@ int main(int argc, char** argv) {
                            << (s.scale_valid ? 1 : 0) << ',' << o.landmark_id << ','
                            << o.host_stamp << ',' << o.uv.x() << ',' << o.uv.y() << ','
                            << o.bearing.x() << ',' << o.bearing.y() << ','
-                           << o.bearing.z() << ',' << o.rho << ',' << o.quality << '\n';
+                           << o.bearing.z() << ',' << o.rho << ',' << o.quality << ','
+                           << (o.depth_valid ? 1 : 0) << '\n';
             }
           }
           if (fault_drop_begin >= 0.0 && s.stamp >= fault_drop_begin &&

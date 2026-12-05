@@ -6,6 +6,11 @@
     # c.inject=true: apply accepted direct reprojection factors.
     c.enable_visual: false
     c.inject: false
+    # vio: visual_c inverse depth (requires VIO scale alignment).
+    # lio_scan: metric depth from nearby LIO world scans; misses are rejected,
+    # never filled from VIO. Experimental, no demonstrated net benefit yet.
+    c.depth_source: vio
+    c.depth_max_scan_dt: 0.50
     c.max_snapshot_age_s: 0.20
     c.min_observations: 20
     c.max_factors_per_update: 120

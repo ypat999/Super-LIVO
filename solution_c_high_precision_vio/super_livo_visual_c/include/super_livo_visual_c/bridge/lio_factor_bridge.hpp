@@ -81,6 +81,11 @@ struct LioBridgeOptions {
   double max_total_information{200.0};
   double max_pose_correction{0.20};         // m, diagnostic sanity cap
   double max_rotation_correction_deg{2.0};
+  /// Optional metric depth override in the HOST camera frame. The caller may
+  /// supply LIO-scan depth at obs.uv/host_stamp. rho remains the VIO ray and
+  /// only its inverse depth is replaced. No fallback to VIO depth is allowed
+  /// when the caller explicitly requests LIO depth.
+  bool use_external_host_depth{false};
   ReprojectionGateOptions gate;
 };
 
@@ -123,7 +128,7 @@ inline LinearizedVisualFactor buildLioVisualFactor(
     out.stats.reject("tracking_invalid");
     return out;
   }
-  if (!snapshot.scale_valid) {
+  if (!snapshot.scale_valid && !opt.use_external_host_depth) {
     out.stats.reject("scale_invalid");
     return out;
   }
@@ -137,10 +142,16 @@ inline LinearizedVisualFactor buildLioVisualFactor(
   for (const auto& obs : snapshot.observations) {
     Eigen::Isometry3d T_host;
     const bool host_ok = history.interpolate(obs.host_stamp, T_host);
+    ReprojectionObservation gated_obs = obs;
+    if (opt.use_external_host_depth) {
+      // Each hit carries metric scale; a miss has depth_valid=false and must
+      // not fall back to the VIO inverse depth.
+      gated_obs.scale_valid = obs.depth_valid;
+    }
     // Age is measured against the image observation's own stamp; current_stamp
     // is the LIO state time used only for pose evaluation/statistics.
     auto factor = gateAndLinearizeReprojection(
-        obs, T_wi_current, T_host, host_ok, T_i_c, current_stamp,
+        gated_obs, T_wi_current, T_host, host_ok, T_i_c, current_stamp,
         fx, fy, cx, cy, opt.gate, &out.stats);
     if (factor.accepted) accepted.push_back(std::move(factor));
   }

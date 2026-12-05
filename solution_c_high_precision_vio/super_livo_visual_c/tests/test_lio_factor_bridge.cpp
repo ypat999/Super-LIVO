@@ -63,6 +63,40 @@ TEST(LioFactorBridgeTest, DisabledOrTooFewObservationsProducesZeroUpdate) {
   EXPECT_EQ(factor.used, 0);
 }
 
+TEST(LioFactorBridgeTest, ExternalDepthMissIsRejectedWithoutVioFallback) {
+  superlivo_c::LioPoseHistory history;
+  history.add(0.0, identity());
+  history.add(1.0, identity());
+  superlivo_c::FactorSnapshot snapshot;
+  snapshot.stamp = 0.5;
+  snapshot.tracking_valid = true;
+  snapshot.scale_valid = true;
+  auto obs = makeObs(0.5, 0.0, {320, 256});
+  obs.depth_valid = false;
+  snapshot.observations.push_back(obs);
+  superlivo_c::LioBridgeOptions opt;
+  opt.enabled = true;
+  opt.min_observations = 1;
+  opt.use_external_host_depth = true;
+  auto factor = superlivo_c::buildLioVisualFactor(
+      snapshot, history, identity(), 0.5, identity(),
+      646, 646, 320, 256, opt);
+  EXPECT_FALSE(factor.valid);
+  EXPECT_EQ(factor.stats.count("metric_depth_unavailable"), 1u);
+  EXPECT_EQ(factor.used, 0);
+
+  // External metric depth does not depend on VIO alignment state.
+  auto hit = snapshot.observations.front();
+  hit.depth_valid = true;
+  hit.uv = {320, 256};
+  snapshot.observations[0] = hit;
+  snapshot.scale_valid = false;
+  factor = superlivo_c::buildLioVisualFactor(
+      snapshot, history, identity(), 0.5, identity(),
+      646, 646, 320, 256, opt);
+  EXPECT_EQ(factor.stats.count("scale_invalid"), 0u);
+}
+
 TEST(LioFactorBridgeTest, ZeroResidualHasZeroGradientAndValidInformation) {
   superlivo_c::LioPoseHistory history;
   history.add(0.0, identity());
