@@ -1689,3 +1689,212 @@ MEDIAN_VOXEL_SIZE=0.0 ADAPTIVE_COLOR_FUSION=false \
 3. 若继续追求“照片级”，下一步应解决几何遮挡/深度分层与稀疏点云孔洞，而非
    继续加大中位窗口；同时需要固定回放时序或离线点云—位姿重放，排除 LIO
    非确定性对颜色 A/B 的干扰。
+
+## Iteration 33 · C 统一评测、host-LIO 重投影因子与离线确定性接入（2026-12-06）
+
+### 1. 范围与坐标/时间口径更正
+
+- 本轮只处理 C（DM-VIO/visual_c），不继续 A 的颜色/面元实验，也不使用 B 工作树中
+  未提交的迭代内位姿钩子。新增 `super_livo_visual_c_bridge`，visual_c 本体仍不链接
+  Super-LIO；bridge 通过已提交的 `ExternalObserve()`/`UpdateObserveFull()` 接入。
+- `T_AB` 把 B 点变到 A 系；`T_wc=T_wi*T_ic`，`T_wl=T_wi*T_il`。Retail 的旧 LIO
+  轨迹/纹理转储经矩阵闭环验证为 `T_wl`，比较 `T_wi` 时须 `T_wi=T_wl*T_il`。
+- DM-VIO `resultScaled.txt` 由 `FullSystem::printResult(... saveMetricPoses=true)`
+  写出，已是 `T_wi`；`result.txt` 才是 `T_wc`。其输出时间沿用 header/IMU 时间轴，
+  评测不机械加 `img_time_offset`。visual_c TUM 使用 `header+0.1` 的 LIO 配对时间；
+  `header+0.1` 的物理曝光中点语义仍未独立证实。
+- **更正 Iteration 5 的字段误读**：`rpe_rot_d1.0 mean=0.249°` 不是 HF；HF 是去慢变后
+  的 std。统一脚本复算 DM-VIO HF≈0.142°、mean≈0.255°，visual_c HF≈0.323°、
+  mean≈1.095°。
+
+### 2. 同口径结果（Super-LIO 非独立真值）
+
+新增 `tools/c_image_snapshot.py`、`c_evaluate_snapshots.py` 及测试。关联时插值参考
+位姿、禁止外推，Sim3/SE3 仅用于诊断，绝不回写在线状态。
+
+| 指标 | visual_c i29check | DM-VIO resultScaled |
+|---|---:|---:|
+| 输出/关联位姿 | 1162 / 1130 | 1237 / 1205 |
+| APE Sim3 / SE3 RMSE | 4.875 / 8.67 m | 9.122 / 664.1 m |
+| RPE_t 1s RMSE | 0.623 m | 0.595 m |
+| RPE_rot 1s mean / HF std | 1.095° / 0.323° | 0.255° / 0.142° |
+| 原始路径长度 / LIO 参考 | 1.94× | 34.7× |
+| 尺度状态 | 未确认 | invalid（禁止注入） |
+
+固定纹理台架的 10 个代表视角中，两者均无 ≥30 个共同可见点；报告显式记录
+`insufficient_common_points`，不把空投影统计当作零误差。DM-VIO 的尺度失败与 BSW
+崩溃历史结论保留。
+
+### 3. 因子与数值验证
+
+- 第一版因子：visual_c 跟踪内点的 host 单位射线、逆深度和当前 rectified 像素；
+  host 时刻的 **LIO** 位姿把地标固定到 LIO 世界，当前 LIO 位姿为唯一优化变量。
+  因此不需要 visual_c 世界到 LIO 世界的全局 Sim3。
+- 门控：快照/观测时间、host 位姿插值、VIO 尺度有效、质量、深度 0.4–30m、
+  相机后方/过近、出界、80px 大残差、Huber、信息上限与确定性抽稀。
+- 旋转雅可比按 `R*Exp(dθ)`；ESKF 位置误差是世界系加性，bridge 将体扰动平移列
+  右乘 `R_wiᵀ` 后写入 18 列 H。
+- `test_reprojection_factor` 2 用例、`test_lio_factor_bridge` 3 用例通过：
+  3 组姿态/深度的 6 列中心差分满足 1e-3 相对/1e-6 绝对容差；异常原因与计数、
+  host 边界、关闭/点不足零更新、零残差与 H 列布局均通过。
+
+### 4. 离线确定性 A/B 与当前结论
+
+为消除实时回放调度差异，在 Super-LIO `ROSWrapper.h` 增加两个默认无副作用的离线
+消息转发方法，bridge 按 bag 原顺序喂 IMU/LiDAR/图像并同步调用 `process()`。
+这是本子模块本轮唯一计划提交的 C 改动；不暂存 ESKF `IsInitialized` 或 B 的迭代钩子。
+
+固定输入、`taskset 8,9`、`OMP_NUM_THREADS=1`：
+
+- `off0` 与 `off1`：各 27447 IMU、1355 LiDAR、0 图像，输出 1317 帧；
+  `scene_c.tum` SHA-256 完全相同（`be39b903…ae78af26`），证明关闭视觉时可复现。
+- `inj0`（前 200 张图像）：2 次更新、64 因子；最大位姿差 8.68mm / 0.0355°。
+- `inj_full0`（1355 张图像）：281 快照、25 次更新、1867 因子；拒绝包括
+  behind=1839、host_missing=445、large_residual=1691、outside=4409。
+  最大位姿差 16.83mm / 0.0599°，终点位置差 0.59mm；关闭/注入均 1 次 LOST。
+  1s RPE 平移 RMSE 0.607897→0.607889m，旋转 mean 8.37249→8.37335°，
+  **没有可测净收益**。
+
+结论：链路已打通且失败可隔离，但当前因子对 LIO 的修正很弱，不能宣称改善投影或
+轨迹；`c.inject` 继续默认 `false`。实时 1×/2× smoke 的 LOST/积压受 CPU 与回放时序
+影响，不作为因子收益证据；所有 A/B 以离线同输入为准。后续应先提高有效 host/投影
+通过率并验证 ESKF 更新方向，再讨论权重，禁止靠放大权重或放宽门限制造“改善”。
+
+## Iteration 34 · 确定性重跑、故障恢复、固定 host 投影与 AC-6 判定（2026-12-06）
+
+> 本节 1–4 记录排查过程；随后发现旋转/平移发布门后的像素一致性问题。
+> **最终数字与 AC-6 结论以第 5 节为准**，第 3–4 节的修复前结果仅保留作历史。
+
+### 1. 对 Iteration 33 实验记录的更正
+
+- `fault_empty` 名称与实际输入不符：日志确认它喂入 1355 张图像、发生 25 次更新，
+  不能作为空视觉故障组，也不能与 `off0` 做零差异比较。该结果不再用于 TR-5.2。
+- `inj_full0`/`fault_empty` 使用 bridge 当时的默认 Ceres 4 线程。重复运行时视觉
+  地图和因子集合会变化（25 vs 25 次更新但 used=1867 vs 1449，拒绝计数明显不同），
+  因此其位姿差和 RPE 只代表单次运行，不作为最终定量结论。
+- bridge 离线模式现与独立 `visual_c_app` 一致，在创建 pipeline 前固定
+  `backend.num_threads=1`、Eigen/OpenCV 线程为 1；bag 仍按原顺序逐消息喂入并同步
+  `process()`。两次 shadow 的 10888 行因子 CSV 逐字节相同，两次全量 inject 的 TUM
+  SHA-256 相同。
+
+### 2. 三种模式与故障注入
+
+- `c.enable_visual=false`（默认）：不创建 visual_c，不订阅图像/IMU，不建立 mailbox。
+- `c.enable_visual=true,c.inject=false`：shadow；VIO 正常运行，执行 host 插值、
+  门控、Jacobian 组装和确定性抽稀，但不调用 `UpdateObserveFull`。
+- `c.inject=true`：对通过门控的观测执行直接重投影更新。
+- 新增 `c.offline_images`、`c.offline_image_skip_begin/end` 与
+  `c.fault_drop_stamp_begin/end`，仅用于离线空输入/断流/恢复测试；在线行为不变。
+- 新增 outage/recovered 事件、恢复后首次有效更新日志，以及 push/consume/overwrite、
+  empty/stale、拒绝原因、build/update 耗时和 snapshot age 统计。report 与 LIO
+  更新线程间的计数由 mutex 保护。
+
+确定性结果（`taskset 8,9`，单线程数值库，同一 bag）：
+
+| 组 | 图像/快照 | 更新/因子 | 输出帧 | TUM SHA-256 前缀 |
+|---|---:|---:|---:|---|
+| off0/off1/off2 | 0 / 0 | 0 / 0 | 1317 | `be39b903…` |
+| noimg（visual on） | 0 / 0 pushed | 0 / 0 | 1317 | `be39b903…` |
+| shadow_det0/1 | 1355 / 334 pushed | 30 shadow / 1095 | 1317 | `be39b903…` |
+| inj_det0/1、inj_final2 | 1355 / 334 pushed | 31 / 1158 | 1317 | `393a6a15…` |
+
+`noimg` 日志有 `no fresh visual snapshot; pure-LIO fallback`，轨迹与纯 LIO 逐位一致。
+断流丢弃测试与全量 shadow 均出现 outage/recovered 和恢复后首次新鲜门控更新；没有
+无界队列或死锁。独立 `visual_c_app` 不启动 Super-LIO，RC=0，输出 1162 帧 TUM；
+统一快照 1162/1162 valid。
+
+### 3. 全量重复 A/B（同一二进制、同一固定输入）
+
+评价脚本：`tools/c_compare_lio_runs.py`。参考仍是旧 Super-LIO `T_wl` 轨迹，只作
+同族诊断，不是独立真值。轨迹差以 `off2` 为基准；RPE/APE 使用参考插值，不做在线
+Sim3 回写。投影使用同一份 shadow 原始观测（10888 行），在冻结的纯 LIO host 位姿
+上生成世界点，再分别用各次运行的当前位姿投影；按相同尺度/深度/host/边界/80px
+残差/最少点数/每快照 120 条抽稀规则，共 2528 个评估样本、60 个快照。该集合覆盖
+所有满足基线门控的观测，不只是 mailbox 实际消费的 1158 条。
+
+| 指标 | off2 / shadow | inj_det0 / inj_det1 / inj_final2 |
+|---|---:|---:|
+| 相对 off 最大平移 / 旋转差 | 0 | 0.112153 m / 0.235675° |
+| 终点平移 / 旋转差 | 0 | 0.001052 m / 0.006240° |
+| 1s RPE_t RMSE（vs 外部 LIO） | 0.019524 m | 0.023898 m |
+| 1s RPE_rot RMSE | 0.072018° | 0.079053° |
+| 0.5s RPE_t / rot RMSE | 0.013545 m / 0.060791° | 0.016471 m / 0.065801° |
+| 2s RPE_t / rot RMSE | 0.022596 m / 0.087227° | 0.027468 m / 0.093665° |
+| APE Sim3 / SE3 RMSE | 0.032965 / 0.056369 m | 0.037289 / 0.073549 m |
+| 终点位置误差（vs 外部 LIO） | 0.060781 m | 0.059839 m |
+| 固定 host 投影 RMSE / median / P90 | 30.899 / 15.830 / 57.424 px | 32.069 / 14.761 / 54.922 px |
+| 投影 max | 79.829 px | 138.176 px |
+| LOST 进入/退出 | 1 / 1 | 1 / 1 |
+
+表中数值与 `~/p2_tmp/c_lio_offline/ab_summary.json` 一致（比较脚本基于同一组
+off2/shadow_det0/inj_det0 轨迹；最终 `inj_final2` 与其 TUM 哈希相同）。
+
+30s 投影分段 RMSE（off→inj）：0–30s `36.00→33.83px`，30–60s `36.10→26.21px`，
+60–90s `29.68→43.36px`，90–120s `45.16→43.37px`，120–150s `0.762→0.541px`。
+即前两段改善、60–90s 明显恶化。1s RPE 平移在所有 5 个 30s 分段均增加；旋转在
+4 段增加、末段基本持平。终点误差仅改善约 0.94mm，不能抵消局部运动恶化。
+
+### 4. 机制核查与结论
+
+- 时间：有效快照与最近 LIO 输出通常差 2–4ms，max_abs 记录为 0.100s；不存在此前
+  怀疑的固定 0.1s 整体错位。
+- 尺度：visual_c 对齐时执行 `rho /= s`，bridge 使用米制逆深度；`bearing` 已是
+  单位射线，bridge 再次归一化不改变方向。
+- 更新方向：同一批 1155 条配对观测的像素残差 RMS 从 **35.471px 降到 31.257px**，
+  证明 ESKF 确实在减小重投影残差，不是“权重太小没有更新”。但更新后残差仍大，
+  且轨迹 RPE/APE 变差，说明这些视觉观测与 LIO 几何并不一致，不能通过继续放大
+  权重或放宽 80px 门限解决。
+- 开销：31 次更新的 build 总耗时约 5.1ms、单次 max 0.12ms；ESKF 更新总耗时约
+  48.7ms（约 1.6ms/次）。视觉后端是主要负载，bridge 因子组装不是主要瓶颈。
+- 在线 0.5× smoke（domain 94、CPU 8–10）完成回放并输出 1312 帧，1 次 LOST、
+  无新增崩溃/Check failed、无 queue-drop；实时路径仅 7 次更新/266 因子且有 13 次
+  outage，说明调度/图像供给仍不足。该轮不作为精度或收益证据。
+
+**AC-6 / TR-7.2 自评 3/5，未达到 threshold>=4。** 理由：部分视角的投影中位数、
+P90 和少数分段改善，终点略改善，失效隔离有效；但固定 host 投影 RMSE 总体变差且
+有明显分段恶化，0.5/1/2s 局部 RPE 与 APE 普遍变差。重复运行结果完全一致，因此
+这不是随机分叉，而是当前观测质量/一致性不足。`c.inject` 与 `c.enable_visual`
+继续默认 `false`；不得把本轮描述为“视觉紧耦合已带来净收益”。
+
+### 5. 最终一致性修复与修复后 A/B（以此节为准）
+
+自审发现：`rot_gated` 会替换旋转、`translation_gated` 会替换平移，而
+`tr.uvs` 仍是替换前的投影；`imu_dominant` 帧的平移也没有可靠视觉观测。
+这些帧原本就被禁止建 KF/记录观测，因子导出却没有排除。现统一要求
+`tr.ok && !rot_gated && !translation_gated && !tr.imu_dominant` 才导出有效快照。
+另外 `TrackResult` 没有保留每点光度质量，导出字段由恒为 1.0 改为 -1（未知）；
+门控仅在 `quality>=0` 时执行质量拒绝，不再伪造质量通过。该修复不改变 VIO
+自身位姿，但减少可注入观测。
+
+最终确定性：shadow_fixed/1 各 6832 行原始因子 CSV 逐字节相同
+（SHA-256 `ed866a39ac728851fdd9df8c38ca4290b3b08933acbd19237efb2922a3975c63`）；
+inj_fixed0/1 的 TUM 均为 `0c7a9525428cb6c43fdf108e1d6c6583371c4bb69d88e9eaf22437198c52dd45`。
+最终 21 次更新、727 个因子（配对统计 n=724），拒绝新增 `tracking_invalid=89`；
+build 总耗时约 3ms、ESKF 更新总耗时约 16.5ms。
+
+固定 host 投影评估使用最终 shadow 的 6832 行，经同一门控/抽稀后 1838 个样本、
+46 个快照。精确结果：
+
+| 指标 | off2 / shadow_fixed | inj_fixed0 / inj_fixed1 |
+|---|---:|---:|
+| 相对 off 最大平移 / 旋转差 | 0 | 0.044193 m / 0.184674° |
+| 终点平移 / 旋转差 | 0 | 0.001323 m / 0.006345° |
+| 0.5s RPE_t / rot RMSE | 0.013545 m / 0.060791° | 0.014893 m / 0.063095° |
+| 1s RPE_t / rot RMSE | 0.019524 m / 0.072018° | 0.021369 m / 0.074362° |
+| 2s RPE_t / rot RMSE | 0.022596 m / 0.087227° | 0.024333 m / 0.088678° |
+| APE Sim3 / SE3 RMSE | 0.032965 / 0.056369 m | 0.034158 / 0.061138 m |
+| 终点位置误差（vs 外部 LIO） | 0.060781 m | 0.059515 m |
+| 固定 host 投影 RMSE / median / P90 | 28.052 / 11.775 / 52.878 px | 28.269 / 12.130 / 50.700 px |
+| 投影 max | 79.598 px | 104.214 px |
+
+30s 投影分段 RMSE（off→inj）：0–30s `31.990→29.443px`，30–60s
+`35.143→32.492px`，60–90s `29.833→32.896px`，120–150s `0.762→0.513px`；
+90–120s 无满足门控的评估样本，不能当作零误差。轨迹 RPE 三个时间尺度均变差，
+APE 也变差；终点误差仅改善 1.27mm。配对像素残差 `33.039→29.484px`，说明
+ESKF 更新仍在有效降低所选观测残差，但不等于轨迹或独立投影收益。
+
+**最终 AC-6 / TR-7.2 仍为 3/5，未达到 threshold>=4。** 安全性、确定性、
+回退和更新机制通过；部分投影分段/P90 改善，但局部运动与全局轨迹没有稳定
+净收益。`c.enable_visual` 与 `c.inject` 默认保持 `false`。下一步若继续，应先
+提高 visual_c 有效跟踪与深度/局部运动质量，并增加逐点真实质量；不得通过
+调大权重、放宽门限或只报告改善分段来宣称成功。

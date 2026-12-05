@@ -1,0 +1,5 @@
+/**:
+  ros__parameters:
+    # Retail uses the 640x512 calibration in visual_c_params.yaml. The
+    # repository config/camera_intrinsic.yaml belongs to another camera.
+    super_livo_visual.calib.camera_intrinsic_yaml: ""

@@ -3,9 +3,11 @@
 DM-VIO/DSO 风格的独立 VIO：只消费相机 + IMU，不依赖 LiDAR 深度与 LIO 位姿。
 固定滑窗非线性 BA 后端（Ceres），输出带尺度的完整轨迹。
 
-设计方案见 [gpt_solution_c.md](gpt_solution_c.md)。v1 范围为**独立 VIO**，
-不订阅 `/lio/*`、不消费 LiDAR；本包不链接 super_lio，许可为 MIT。
-与 Super-LIO 的轨迹级融合层尚未接入（见下文“与 LIVO 的边界”）。
+设计方案见 [gpt_solution_c.md](gpt_solution_c.md)。`super_livo_visual_c` 本体仍是
+**独立 VIO**，不订阅 `/lio/*`、不消费 LiDAR，也不链接 super_lio，许可为 MIT。
+另设 `super_livo_visual_c_bridge` 适配包，通过 Super-LIO 已提交的
+`ExternalObserve()` / `UpdateObserveFull()` 接入可选直接重投影因子。
+**截至 2026-12-06，耦合在 Retail_Street 上没有稳定净收益，bridge 默认关闭。**
 
 ## 构建
 
@@ -18,10 +20,13 @@ colcon build --packages-select super_livo_visual_c --cmake-args -DCMAKE_BUILD_TY
 **必须使用 `-DCMAKE_BUILD_TYPE=Release`**：后端含大量 Eigen/Ceres 稠密运算，
 Debug 模式（无优化 + 边界检查）实测慢一个数量级以上，无法满足在线运行。
 
-单元测试（8 个套件 / 30 个用例，全部通过）：
+单元测试：C 包现有 10 个 gtest 套件；本轮 `test_reprojection_factor`（2 用例）、
+`test_lio_factor_bridge`（3 用例）与桥接包 `test_eskf_update`（3 用例）均通过。
+全量 `colcon test` 中既有 `test_init_aligner.RecoversScaleGravityBias` 仍失败
+（r.s≈0.9996 vs 2），本轮未修改初始化代码，不能声称全量测试全绿。
 
 ```bash
-colcon test --packages-select super_livo_visual_c
+colcon test --packages-select super_livo_visual_c super_livo_visual_c_bridge
 colcon test-result --verbose
 ```
 
@@ -45,7 +50,64 @@ bash tools/run_vio_c_retail.sh vio_c_retail
 
 该入口就是“单独 VIO”能力：不需要启动 Super-LIO，也不读取任何点云或 `/lio/*`。
 
-## 与 LIVO 的边界（2026-12-04）
+## 可选 Super-LIO 直接视觉桥接（2026-12-06）
+
+构建 C 包与桥接包（桥接包使用 C++20，与当前 Super-LIO ABI 一致）：
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+MAKEFLAGS=-j2 colcon build --base-paths solution_c_high_precision_vio \
+  --packages-select super_livo_visual_c super_livo_visual_c_bridge \
+  --parallel-workers 1 \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+```
+
+三种模式由 `c.enable_visual` 与 `c.inject` 控制：
+
+| 模式 | 参数 | 行为 |
+|---|---|---|
+| off（默认） | `enable_visual=false` | 不创建 visual_c，纯 LIO，无视觉线程副作用 |
+| shadow | `enable_visual=true,inject=false` | VIO、host-LIO 锚定、门控与 Jacobian 组装照常执行，但不更新 ESKF |
+| inject | `enable_visual=true,inject=true` | 对通过门控的稀疏重投影因子执行直接更新 |
+
+确定性全量离线入口（不经过 DDS，固定消息顺序与单线程数值库）：
+
+```bash
+bash tools/run_c_livo_offline.sh off0    off    8,9 ~/p2_tmp/c_lio_offline
+bash tools/run_c_livo_offline.sh shadow0 shadow 8,9 ~/p2_tmp/c_lio_offline
+bash tools/run_c_livo_offline.sh inject0 inject 8,9 ~/p2_tmp/c_lio_offline
+```
+
+在线隔离回放仍使用 `tools/run_c_livo_retail.sh`，需指定独立 CPU 集合与
+`ROS_DOMAIN_ID`；不要在其他 agent 的跑批环境中使用默认域或 `pkill`。
+
+因子使用 visual_c 的 host 相机单位射线、逆深度和当前像素，在 host 时刻用
+**LIO 位姿**把地标固定到 LIO 世界，因此不需要 visual_c→LIO 的全局 Sim3。
+门控包括 0.20s 新鲜度、尺度有效、质量、0.4–30m 深度、相机后方、出界、
+80px 残差、Huber、信息上限和每快照最多 120 条的确定性抽稀。
+这些参数是当前实验配置，不代表已经优化到可部署水平。
+
+结果与限制见 `super_livo_visual_c/ITERATION_LOG.md` Iteration 33–34 第 5 节：
+最终重复离线实验轨迹完全可复现，空输入回退与恢复门控通过；全量 inject 后
+固定 host 投影 RMSE 仅增加约 0.22px、部分分段/P90 改善，但 0.5/1/2s RPE 与
+APE 均变差，终点只改善约 1.3mm，因此没有达到稳定净收益门槛。配对残差下降
+说明 ESKF 更新有效，问题在视觉观测与 LIO 几何的一致性。**不要通过放大权重、
+放宽门限或只挑改善分段把当前结果包装成收益。**
+
+统一图像端评测工具：
+
+```bash
+python3 tools/c_image_snapshot.py --source visual_c --input odom.tum \
+  --extrinsics ~/p2_tmp/c_extrinsics_verified.json --output snapshot.json
+python3 tools/c_evaluate_snapshots.py --help
+python3 -m unittest -v tools.test_c_image_snapshot tools.test_c_evaluate_snapshots
+```
+
+DM-VIO（GPL-3.0，外部路径 `/home/ywj/third_party/dm-vio`）只作为独立离线
+基准；本仓库不复制其源码，也不把其尺度失败的轨迹注入 Super-LIO。
+
+## 与 LIVO 的历史边界（2026-12-04）
 
 仓库当前可运行的 LIVO 入口是 `tools/run_livo_retail.sh`：同一个 `visual_a_app`
 进程内运行 Super-LIO 主干与方案 A 视觉着色，默认 `inject=false`，即
@@ -213,7 +275,8 @@ aligner 退化尺度下限后，**vio_aligner 首次端到端触发并全程保�
 bootstrap 单窗口 IMU 定尺度经实测证明物理不可行（匀速段 Δp≈v0T 残差恒零），
 尺度由对齐器多窗口闭式解负责。详见 super_livo_visual_c/ITERATION_LOG.md 迭代 3。
 
-单元测试现为 8 套件 / 30 用例，全部通过。
+该历史阶段记录为 8 套件 / 30 用例；当前测试状态见文首“构建”和 Iteration 33–34，
+不再沿用“全部通过”的旧结论。
 
 ### 迭代 15 后（2026-12-04，同口径全量回放，2 连跑确定性通过）
 
@@ -253,5 +316,5 @@ bootstrap 单窗口 IMU 定尺度经实测证明物理不可行（匀速段 Δp�
    与 IMU 预积分撑住尺度。
 5. **IMU 预积分 bias 一阶修正**：|Δb| 较大时由滑窗触发重积分兜底，
    长时间强机动下注意 bias 漂移。
-6. **v1 未含**：与 Super-LIO 的轨迹融合、回环（融合边界见上文“与 LIVO 的边界”）；
-   端到端评测已做首跑（见上方实测节，精度待后续迭代）。
+6. **回环/全局 BA 不在范围内**；可选的 Super-LIO 直接重投影桥接见上文，
+   当前因无稳定净收益而默认关闭。独立 VIO 的精度仍受跟踪失败和局部运动误差限制。

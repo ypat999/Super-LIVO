@@ -1,0 +1,15 @@
+/**:
+  ros__parameters:
+    # c.enable_visual=false: no visual_c, bit-identical pure LIO.
+    # c.enable_visual=true + c.inject=false: shadow mode, build/gate factors
+    # and record statistics without modifying the ESKF.
+    # c.inject=true: apply accepted direct reprojection factors.
+    c.enable_visual: false
+    c.inject: false
+    c.max_snapshot_age_s: 0.20
+    c.min_observations: 20
+    c.max_factors_per_update: 120
+    c.sigma_px: 2.0
+    c.max_total_information: 200.0
+    c.max_residual_px: 80.0
+    c.huber_delta_px: 8.0

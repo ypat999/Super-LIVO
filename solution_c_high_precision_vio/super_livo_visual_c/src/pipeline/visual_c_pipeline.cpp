@@ -45,6 +45,7 @@ VisualCPipeline::~VisualCPipeline() {
 }
 
 void VisualCPipeline::setOdomCallback(OdomCallback cb) { odom_cb_ = std::move(cb); }
+void VisualCPipeline::setFactorCallback(FactorCallback cb) { factor_cb_ = std::move(cb); }
 void VisualCPipeline::setLogCallback(LogCallback cb) { log_cb_ = std::move(cb); }
 
 void VisualCPipeline::logf(LogLevel lv, const char* fmt, ...) const {
@@ -133,6 +134,8 @@ void VisualCPipeline::loadParameters(ParamSource& p) {
   vbias_alpha_ = p.getDouble("vio.vbias_alpha", 0.02);
   vbias_warm_ = p.getDouble("vio.vbias_warm", 20.0);
   vbias_inlier_min_ = p.getInt("vio.vbias_inlier_min", 40);
+  factor_max_observations_ =
+      std::clamp(p.getInt("factor.max_observations", 400), 0, 2000);
 
   // ---- 输出 ----
   enable_tf_ = p.getBool("odom.enable_tf", false);
@@ -738,6 +741,7 @@ void VisualCPipeline::resetToBootstrap() {
   consec_fail_ = 0;
   tum_active_ = false;  // 推倒重来：占位帧不进 TUM，待重新 bootstrap
   stage_ = Stage::kBootstrap;
+  factor_host_stamps_.clear();
 }
 
 bool VisualCPipeline::propagateTo(double stamp, Eigen::Isometry3d& T_w_i_out,
@@ -791,11 +795,13 @@ bool VisualCPipeline::propagateTo(double stamp, Eigen::Isometry3d& T_w_i_out,
           fg += s.gyro.sum();
           fa += s.acc.sum();
         }
-        logf(LogLevel::kInfo,
-             "[fp-prop] #%ld t=%.3f ref=%.6f n=%zu g=%.15e a=%.15e bg=%.15e "
-             "dR=%.15e",
-             frame_count_, stamp, prop_ref_stamp_, seg.size(), fg, fa, bg.sum(),
-             pre.dR.sum());
+        if (std::getenv("VC_VERBOSE_FP") != nullptr) {
+          logf(LogLevel::kInfo,
+               "[fp-prop] #%ld t=%.3f ref=%.6f n=%zu g=%.15e a=%.15e bg=%.15e "
+               "dR=%.15e",
+               frame_count_, stamp, prop_ref_stamp_, seg.size(), fg, fa, bg.sum(),
+               pre.dR.sum());
+        }
       }
       T.linear() = T.linear() * pre.dR;
       if (dR_gyro_out) *dR_gyro_out = pre.dR;
@@ -1305,14 +1311,16 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
     const Eigen::Quaterniond fq(tr.T_w_c.linear());
     const Eigen::Quaterniond iq(T_w_c_init.linear());
     const Eigen::Quaterniond rq(latest_kf_->T_w_i.linear());
-    logf(LogLevel::kInfo,
-         "[fp] #%ld t=%.3f R=%.15e p=%.15e iR=%.15e ip=%.15e rR=%.15e rp=%.15e "
-         "in=%.15e rho=%.15e hp=%.15e out=%.15e a=%.15e b=%.15e lam=%.15e",
-         frame_count_, stamp, fq.w() + fq.x() + fq.y() + fq.z(),
-         tr.T_w_c.translation().sum(), iq.w() + iq.x() + iq.y() + iq.z(),
-         T_w_c_init.translation().sum(), rq.w() + rq.x() + rq.y() + rq.z(),
-         latest_kf_->T_w_i.translation().sum(), fp_in, fp_rho, fp_hp, fp_out,
-         last_a_, last_b_, lambda_rot);
+    if (std::getenv("VC_VERBOSE_FP") != nullptr) {
+      logf(LogLevel::kInfo,
+           "[fp] #%ld t=%.3f R=%.15e p=%.15e iR=%.15e ip=%.15e rR=%.15e rp=%.15e "
+           "in=%.15e rho=%.15e hp=%.15e out=%.15e a=%.15e b=%.15e lam=%.15e",
+           frame_count_, stamp, fq.w() + fq.x() + fq.y() + fq.z(),
+           tr.T_w_c.translation().sum(), iq.w() + iq.x() + iq.y() + iq.z(),
+           T_w_c_init.translation().sum(), rq.w() + rq.x() + rq.y() + rq.z(),
+           latest_kf_->T_w_i.translation().sum(), fp_in, fp_rho, fp_hp, fp_out,
+           last_a_, last_b_, lambda_rot);
+    }
   }
   // ---- 失败分类统计 + 点池死点清理（Iteration8b）----
   // 连续 kPoolCleanConsecFail 帧跟踪失败的地标从池中退役。环境健康门：仅
@@ -1466,6 +1474,7 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   // 视觉解；该帧不落 KF 也不记录观测（uv 与替换后旋转不一致，会污染地图）。
   Eigen::Isometry3d T_w_i_cur = tr.T_w_c * T_c_i;
   // ---- 发布平移合理性门（8f）----
+  bool translation_gated = false;
   // 退化段（曝光跳变 a=0.300 b=80.0、flow 400-470px）GN 平移几乎无约束，
   // 实测单帧跳 4-9m（8e/8h：47 帧 >1m，path 170-195m vs ref 67m）。以传播
   // 位姿为参照，单帧位移超过 2.5m/s·dt+0.15m 即判定 GN 平移不可信，取传播
@@ -1485,6 +1494,7 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
                gate_cnt, stamp, dp, max_step, dt_pub);
         }
         T_w_i_cur.translation() = T_w_i_prop.translation();
+        translation_gated = true;
       }
     }
   }
@@ -1543,6 +1553,14 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
     make_kf = false;
   }
   publishPose(T_w_i_cur, stamp, true);
+  // Export only observations consistent with tr.uvs. Rotation/translation
+  // publish gates replace the pose AFTER tracking without recomputing pixels;
+  // imu_dominant frames likewise have no trustworthy visual translation.
+  // These frames are already excluded from KF observation recording.
+  const bool factor_pose_consistent =
+      tr.ok && !rot_gated && !translation_gated && !tr.imu_dominant;
+  publishFactorSnapshot(stamp, point_lms, tr.uvs, tr.inlier,
+                         factor_pose_consistent);
   last_T_w_i_ = T_w_i_cur;
   last_pose_stamp_ = stamp;
   // imu_dominant 平移不可信 → 不参与速度差分也不衰减（8c，kKeep 保持 BA 速度）
@@ -2208,6 +2226,72 @@ void VisualCPipeline::publishPose(const Eigen::Isometry3d& T_w_i, double stamp,
     tum_.save(tum_save_dir_ + "/odom.tum");
     dumpTrackDiagnostics();  // 强杀也能拿到阶段性分类统计
   }
+}
+
+void VisualCPipeline::publishFactorSnapshot(
+    double stamp, const std::vector<LmId>& point_lms,
+    const std::vector<Eigen::Vector2d>& uvs,
+    const std::vector<bool>& inliers, bool tracking_valid) {
+  if (!factor_cb_) return;
+  // The bridge keeps 30s of LIO poses; older hosts can no longer be
+  // interpolated. Bound this cache on long-running datasets.
+  for (auto it = factor_host_stamps_.begin(); it != factor_host_stamps_.end();) {
+    if (it->second + 30.0 < stamp) {
+      it = factor_host_stamps_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  FactorSnapshot snapshot;
+  snapshot.stamp = stamp;
+  snapshot.tracking_valid = tracking_valid;
+  // VO/monocular scale is not metric. Only aligned VIO landmarks may supply
+  // depth for a metric LIO update; the bridge applies a second freshness gate.
+  snapshot.scale_valid = stage_ == Stage::kVio;
+  snapshot.sequence = ++factor_sequence_;
+  if (tracking_valid && estimator_) {
+    snapshot.observations.reserve(std::min(factor_max_observations_,
+                                           static_cast<int>(point_lms.size())));
+    for (size_t i = 0; i < point_lms.size() && i < uvs.size() && i < inliers.size(); ++i) {
+      if (!inliers[i]) continue;
+      const LmPtr lm = estimator_->findLandmark(point_lms[i]);
+      if (!lm || !lm->in_backend || !(lm->rho > 1e-9) ||
+          !lm->bearing.allFinite() || !uvs[i].allFinite()) {
+        continue;
+      }
+      // Host pose is queried by the bridge from its own LIO history. Keep a
+      // compact host-id -> timestamp cache so marginalized KFs remain usable
+      // without dereferencing their destroyed visual state.
+      auto host_it = factor_host_stamps_.find(lm->host);
+      double host_stamp = host_it == factor_host_stamps_.end() ? 0.0 : host_it->second;
+      if (!(host_stamp > 0.0)) {
+        for (const auto& kf : estimator_->window) {
+          if (kf && kf->id == lm->host) {
+            host_stamp = kf->stamp;
+            factor_host_stamps_[lm->host] = host_stamp;
+            break;
+          }
+        }
+      }
+      if (!(host_stamp > 0.0)) continue;
+      ReprojectionObservation out;
+      out.stamp = stamp;
+      out.host_stamp = host_stamp;
+      out.uv = uvs[i];
+      out.bearing = lm->bearing;
+      out.rho = lm->rho;
+      // Per-point photometric quality is not retained by TrackResult yet.
+      // -1 means unavailable; do not fabricate a passing quality score.
+      out.quality = -1.0;
+      out.scale_valid = snapshot.scale_valid;
+      out.landmark_id = lm->id;
+      snapshot.observations.push_back(out);
+      if (static_cast<int>(snapshot.observations.size()) >= factor_max_observations_) {
+        break;
+      }
+    }
+  }
+  factor_cb_(snapshot);
 }
 
 namespace {

@@ -159,9 +159,10 @@ int main(int argc, char** argv) {
     getOrDeclare<int>(*node, "backend.num_threads", 1);
     node->set_parameter(
         rclcpp::Parameter("super_livo_visual.backend.num_threads", 1));
-    RCLCPP_INFO(node->get_logger(), "[offline] backend.num_threads=%d（确定性）",
-                node->get_parameter("super_livo_visual.backend.num_threads")
-                    .as_int());
+    RCLCPP_INFO(node->get_logger(), "[offline] backend.num_threads=%ld（确定性）",
+                static_cast<long>(
+                    node->get_parameter("super_livo_visual.backend.num_threads")
+                        .as_int()));
     // 消除数值库自身的并行归约顺序：Eigen 内部线程池 + OpenCV 线程数
     // （Ceres 线程池已由 num_threads=1 固定；Eigen/OpenCV 若不固定仍会引入
     //  run-to-run 浮点求和顺序差异 → VIO 中途分叉）。

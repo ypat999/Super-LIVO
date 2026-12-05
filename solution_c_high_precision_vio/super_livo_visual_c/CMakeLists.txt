@@ -79,19 +79,26 @@ if(BUILD_TESTING)
   target_link_libraries(test_marginalization ${PROJECT_NAME})
   ament_add_gtest(test_init_aligner tests/test_init_aligner.cpp src/init/vio_aligner.cpp src/imu/preintegration.cpp)
   target_link_libraries(test_init_aligner ${PROJECT_NAME})
+  ament_add_gtest(test_reprojection_factor tests/test_reprojection_factor.cpp)
+  target_link_libraries(test_reprojection_factor ${PROJECT_NAME})
+  ament_add_gtest(test_lio_factor_bridge tests/test_lio_factor_bridge.cpp)
+  target_link_libraries(test_lio_factor_bridge ${PROJECT_NAME})
 endif()
 
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch
   DESTINATION share/${PROJECT_NAME}
 )
-install(TARGETS ${PROJECT_NAME} visual_c_app
+install(TARGETS ${PROJECT_NAME}
   EXPORT ${PROJECT_NAME}Targets
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
-  # 可执行文件必须装到 lib/<pkg>，ros2 run / ros2 launch 才能按包名找到它
-  RUNTIME DESTINATION lib/${PROJECT_NAME}
   INCLUDES DESTINATION include
+)
+# Executables must not enter the exported CMake target set: downstream packages
+# only need the algorithm library. Keep their runtime installation unchanged.
+install(TARGETS visual_c_app
+  RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 
 ament_export_include_directories(include)

@@ -34,6 +34,7 @@
 #include "super_livo_visual_c/frontend/direct_tracker.hpp"
 #include "super_livo_visual_c/frontend/point_selector.hpp"
 #include "super_livo_visual_c/frontend/pyramid.hpp"
+#include "super_livo_visual_c/factor/reprojection_factor.hpp"
 #include "super_livo_visual_c/imu/imu_buffer.hpp"
 #include "super_livo_visual_c/init/vio_aligner.hpp"
 #include "super_livo_visual_c/init/visual_bootstrap.hpp"
@@ -59,6 +60,7 @@ class VisualCPipeline {
  public:
   enum class LogLevel { kInfo, kWarn, kError };
   using OdomCallback = std::function<void(const PoseSample&)>;
+  using FactorCallback = std::function<void(const FactorSnapshot&)>;
   using LogCallback = std::function<void(LogLevel, const std::string&)>;
 
   explicit VisualCPipeline(ParamSource& params);
@@ -68,6 +70,9 @@ class VisualCPipeline {
   VisualCPipeline& operator=(const VisualCPipeline&) = delete;
 
   void setOdomCallback(OdomCallback cb);
+  /// Optional direct-observation export. Called on the VIO worker thread; the
+  /// callee must copy or enqueue without blocking. Empty = no factor overhead.
+  void setFactorCallback(FactorCallback cb);
   void setLogCallback(LogCallback cb);
 
   /// BGR 或灰度图；stamp 为真实采集时刻（header + img_time_offset）。
@@ -135,6 +140,10 @@ class VisualCPipeline {
   // 静止段重力方向经陀螺积分传播到对齐窗口首 KF（VO 世界系）。失败返回 false。
   bool stillGravityRef(Eigen::Vector3d& g_vo_ref) const;
   void publishPose(const Eigen::Isometry3d& T_w_i, double stamp, bool initialized);
+  void publishFactorSnapshot(
+      double stamp, const std::vector<LmId>& point_lms,
+      const std::vector<Eigen::Vector2d>& uvs,
+      const std::vector<bool>& inliers, bool tracking_valid);
   void logf(LogLevel lv, const char* fmt, ...) const;
 
   // ---- 参数 ----
@@ -308,8 +317,12 @@ class VisualCPipeline {
 
   // ---- 输出 ----
   OdomCallback odom_cb_;
+  FactorCallback factor_cb_;
   LogCallback log_cb_;
   TumWriter tum_;
+  std::uint64_t factor_sequence_{0};
+  int factor_max_observations_{400};
+  std::unordered_map<KfId, double> factor_host_stamps_;
 
   // ---- 线程设施 ----
   std::deque<InputEvent> queue_;
