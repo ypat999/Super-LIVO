@@ -26,8 +26,8 @@
     图像时间（物理曝光中点语义未独立证实）；DM-VIO 输出保留其 header/IMU
     时间轴，评测时不机械加 0.1s。在线因子必须逐源记录时间域并实测外推。
     `~/p2_tmp/c_verify_extrinsics.py` 对真实外参闭环、合成姿态和逆变换检查通过，
-    `~/p2_tmp/c_extrinsics_verified.json` 记录结果；T_ic 与 visual_c YAML
-    最大差 9.4e-7。
+    结果同时保存于本 spec 的 `evidence/extrinsics_verified.json`；T_ic 与
+    visual_c YAML 最大差 9.4e-7。
   - 第一版因子：visual_c 活跃地标的 host-KF/逆深度支撑的稀疏重投影残差，
     在当前相机观测上计算像素残差；不把 VIO 轨迹位姿当绝对观测，不使用
     DM-VIO 错误尺度。现有 `photoAccumulate` 虽已提交，但 `setCameraParams`
@@ -254,13 +254,15 @@
     固定 host 投影 RMSE 28.052→28.269px（+0.218px），P90 52.878→50.700px，
     0–30/30–60/120–150s 改善、60–90s 29.833→32.896px；终点误差
     0.060781→0.059515m（1.27mm）。配对残差 33.039→29.484px，证明更新生效
-    但局部轨迹与总体指标没有稳定净收益。
+    但局部轨迹与总体指标没有稳定净收益。持久化汇总：
+    `.trae/specs/c-dmvio-livo-tight-coupling/evidence/ab_summary_fixed.json`
+    （原始 TUM/因子 CSV 仍在 `~/p2_tmp/c_lio_offline`，未提交）。
   - 未通过项的后续方向：先解决 visual_c 有效观测覆盖/局部运动与 LIO 不一致，
     而非调大权重、放宽门限或挑选最好一次。若要求 AC-6 必须通过，需要新的
     算法修复与新一轮全量 A/B；当前不能宣称净收益。
 
 ## Task 8: 文档、最小提交与独立审查
-- **Status**: `pending`
+- **Status**: `in_progress`
 - **Priority**: medium
 - **Depends On**: Task 7
 - **Description**:
@@ -274,3 +276,15 @@
   - `rule` TR-8.1: 干净构建与相关测试通过；暂存清单不含 A/B 其他文件、DM-VIO
     GPL 源码、数据和临时 PCD；推送前 fetch 确认可快进。
   - `rule` TR-8.2: Iteration 日志包含配置、指标、限制、复现命令和提交哈希。
+- **Completion Evidence（进行中，非最终完成）** (2026-12-06):
+  - TR-8.1 已满足构建/隔离/推送部分：`b534aee` 源码在
+    `~/p2_tmp/c_clean_final/{build,install}` 全新 Release 构建成功；
+    `test_reprojection_factor` 2/2、`test_lio_factor_bridge` 3/3、
+    `test_eskf_update` 3/3 通过，Python 8/8 通过。暂存清单经禁止路径检查，
+    不含 A/B/D、colorizer、`config/retail_lio.yaml`、GPL 源码、bag/PCD；
+    子模块与主仓均 fetch 后快进推送。
+  - TR-8.2 已满足：ITERATION_LOG Iteration 33–34 记录配置、最终指标、限制、
+    复现命令、提交哈希和 AC-6 未达标结论；最终 A/B 与外参 JSON 存于
+    `evidence/`。
+  - 尚未满足整体完成条件：Task 7 的 TR-7.2 仅 3/5，队列未 drain，不能进入
+    最终独立 Review/pass；等待用户决定继续修复或批准取消“净收益达标”收尾。

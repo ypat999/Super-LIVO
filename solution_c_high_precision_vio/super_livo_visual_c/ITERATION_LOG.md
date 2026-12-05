@@ -1898,3 +1898,18 @@ ESKF 更新仍在有效降低所选观测残差，但不等于轨迹或独立投
 净收益。`c.enable_visual` 与 `c.inject` 默认保持 `false`。下一步若继续，应先
 提高 visual_c 有效跟踪与深度/局部运动质量，并增加逐点真实质量；不得通过
 调大权重、放宽门限或只报告改善分段来宣称成功。
+
+### 6. 交付与提交（2026-12-06）
+
+- Super-LIO 子模块仅提交 `src/super_lio/include/ros/ROSWrapper.h` 的 8 行离线
+  IMU/Livox 转发，commit `47d9dff554f7f6c09d1bcf02fa456a74475b8c1b`，已推送
+  `origin/exp/degeneracy-adaptive`。ESKF/super_lio 的其他未提交改动未暂存。
+- 主仓 commit `b534aee8dc09a9155bf27992954811fee682f1bd`，已快进推送
+  `origin/main`（a0ae7f0..b534aee）。包含 C 包/bridge、统一快照与评测工具、
+  离线/在线脚本、本任务 spec 和上述 gitlink；不含 A/B/D、点云着色、
+  `config/retail_lio.yaml`、DM-VIO GPL 源码、bag 或临时 PCD。
+- 复现：`bash tools/run_c_livo_offline.sh <tag> off|shadow|inject 8,9
+  ~/p2_tmp/c_lio_offline`；投影/轨迹比较：
+  `python3 tools/c_compare_lio_runs.py --help`。
+- 本提交是实验性检查点，不代表 AC-6 通过；Task 7 的收益 rubric 仍为 3/5，
+  Task 8 的独立 Review 在提交后进行。
