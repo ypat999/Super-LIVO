@@ -3,13 +3,14 @@
 # Usage: bash tools/run_c_livo_offline.sh TAG MODE [CPU_SET] [OUT_ROOT] [extra ros args...]
 #   MODE=off | shadow | inject
 # Example:
-#   bash tools/run_c_livo_offline.sh repeat0 inject 8,9 ~/p2_tmp/c_lio_offline
+#   bash tools/run_c_livo_offline.sh repeat0 inject 8,9 \
+#       ~/slam_data/output/c_high_precision_vio/experiments/lio_offline
 set -o pipefail
 
 TAG="${1:?tag required}"
 MODE="${2:?mode required: off|shadow|inject}"
 CPU_SET="${3:-8,9}"
-OUT_ROOT="${4:-$HOME/p2_tmp/c_lio_offline}"
+OUT_ROOT="${4:-$HOME/slam_data/output/c_high_precision_vio/experiments/lio_offline}"
 shift $(( $# >= 4 ? 4 : $# ))
 EXTRA_ARGS=("$@")
 
@@ -23,7 +24,14 @@ esac
 ROOT="${ROOT:-$HOME/git/Super-LIVO}"
 BAG="${BAG:-$HOME/slam_data/livo_bag/Retail_Street}"
 RUN_DIR="$OUT_ROOT/$TAG"
+# Set CLOUD_DIR= (empty) to disable image coloring and PCD output for strict A/B.
+CLOUD_DIR="${CLOUD_DIR-$HOME/slam_data/output/c_high_precision_vio/clouds/$TAG}"
 mkdir -p "$RUN_DIR/visual_c"
+CLOUD_ARGS=()
+if [ -n "$CLOUD_DIR" ]; then
+  mkdir -p "$CLOUD_DIR"
+  CLOUD_ARGS=(-p "c.cloud_dir:=$CLOUD_DIR")
+fi
 
 source /opt/ros/humble/setup.bash
 source "$ROOT/install/setup.bash"
@@ -51,6 +59,7 @@ taskset -c "$CPU_SET" "$BIN" --ros-args \
   -p lio.map.save_map:=false \
   -p lio.output.dense:=false \
   -p lio.output.dense_body:=false \
+  "${CLOUD_ARGS[@]}" \
   -p super_livo_visual.odom.tum_save_dir:="$RUN_DIR/visual_c" \
   "${EXTRA_ARGS[@]}" > "$OUT_ROOT/$TAG.log" 2>&1
 RC=$?

@@ -13,7 +13,7 @@ ENABLE_VISUAL="${ENABLE_VISUAL:-$INJECT}"
 
 ROOT=/home/ywj/git/Super-LIVO
 BAG="${BAG:-/home/ywj/slam_data/livo_bag/Retail_Street}"
-OUT="${OUT:-/home/ywj/p2_tmp/c_lio_runs}"
+OUT="${OUT:-/home/ywj/slam_data/output/c_high_precision_vio/experiments/lio_live}"
 RUN_DIR="$OUT/$TAG"
 mkdir -p "$RUN_DIR"
 

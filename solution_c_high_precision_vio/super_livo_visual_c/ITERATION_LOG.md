@@ -1967,3 +1967,64 @@ processed CSV，经同一门控/抽稀得到 909 个样本、20 个快照。
 3/5。** 保留为默认关闭的实验诊断选项；下一步若继续，应提升 visual_c 的
 有效跟踪/逐点质量，或改用与当前帧独立、覆盖更高的直接光度/多视图约束，
 不能靠扩大扫描时间窗、调权重或放宽门限制造收益。
+
+补充深度一致性核查：seq13–15 的扫描深度中位数 12.7/10.9/11.0m，独立
+host→current 三角化深度 10.87/10.53/10.65m，比值约 0.94–0.98，投影残差
+中位数约 0.9–1.6px；说明早期健康段的扫描深度关联和因子几何基本自洽。
+当前修正幅度只有毫米级，而 Retail 的 LIO 局部 RPE 已很低且不属于已知强
+退化序列，继续调权重/门限不能回答“视觉是否能在 LIO 退化时提供净收益”。
+若要验证该能力，应另选已确认的楼梯/长廊退化序列做同口径离线 A/B；这属于
+数据集/范围变更，需用户确认。
+
+## Iteration 36 · 输出统一迁移与完整彩色点云（2026-12-06）
+
+### 1. 目录迁移
+
+C 的确定性/在线实验、统一快照与评测、visual_c 输出、DM-VIO/visual_c 历史
+日志和脚本已统一迁入 `/home/ywj/slam_data/output/c_high_precision_vio/`；
+`p2_tmp` 顶层的 `c_*` 构建日志、外参 JSON、review diff 和 `c_clean_final`
+也已归档。A/B/D 与其他 agent 的文件未移动或覆盖。
+
+### 2. 完整扫描点云与投影缺陷修复
+
+bridge 新增 `c.cloud_dir` / `c.cloud_color`：累积每帧 `OutputData.world_pc`，
+结束时写出 binary XYZRGB 的 `full_scan_accumulated.pcd`（全部有效扫描点，
+未染色为灰色）与 `colored_only.pcd`（仅彩色点），不再只导出稀疏 landmarks。
+
+首版误将相机位姿写成 `R_wi*T_il*T_lc` 而漏掉 `p_wi`。离线全图审计显示：
+用完整 `T_wi*T_ic` 投影同一张已累积地图时，第 500–900 帧仍有约 20–30 万
+个全图点落入视锥；而逐帧 `in_frustum=0`。根因是相机被固定在世界原点，
+并非雷达/图像缺失。已改为直接使用与因子相同的 `T_wc=T_wi*T_ic`，
+删除重复的 `T_il` 平移拼接。
+
+同时修复：
+- 仅在启用 `cloud_dir` 时缓存/去畸变图像；关闭点云不增加图像开销。
+- 保存前等待输出线程静默，写盘期间用 `cloud_mutex_` 禁止追加，
+  保证 PCD 头 `POINTS/WIDTH` 与实际 payload 一致。
+- `tools/run_c_livo_offline.sh` 默认输出到统一 `clouds/<tag>`；
+  `CLOUD_DIR=` 可完全关闭点云，供严格因子 A/B 使用。
+
+### 3. 产物与验证
+
+最终 `lio_off`：1317 个 LIO 位姿，TUM SHA-256
+`be39b9030e4b2303b16ad881a101589d47c28113f4ad6dd5ee2d6da2ae78af26`；
+全量点 9,308,613，彩色点 5,878,607，97.03% 彩色点非灰，坐标全部有限。
+修复前彩色点仅 2,359,909，且 500–900 帧 `in_frustum=0`；修复后每百帧
+`frame_colored` 约 4.3–4.7k。预览为 `clouds/lio_off/preview_colored_{top,side}.png`。
+
+当前源码重跑 `inject + c.depth_source=lio_scan`：TUM SHA-256
+`baf46b0119eee6d0f82cb3f3357f280997d6273b732403fcbf9b0bbfef82420d`，
+全量点 9,308,613，彩色点 5,878,842。同代码关闭 cloud 的对照 TUM SHA 完全相同，
+因子统计也相同（29 updates / 1575 used），说明本实现的染色与落盘没有改变
+本次更新时序。
+
+**口径警告：** Iteration 35 的 `3a6ab86e…` / 21 updates / 939 factors 是当时
+二进制与运行条件下的历史结果；当前工作树/已安装二进制复跑为
+`baf46b01…` / 29 / 1575。visual_c 自身 `odom.tum` 两次 SHA 相同，差异位于
+LIO 侧深度替换/门控或既有未提交依赖，尚未单独定位。因此 Iteration 35 的
+指标与 `ab_lio_scan_depth.json` 保留为历史证据，不能与本轮 inject 点云的
+统计混算，也不据此改写 AC-6 结论（仍为 3/5）。
+
+测试：bridge/visual_c 相关 C++ 用例 11 项、Python adapter/evaluator 8 项
+全部通过；Release 构建通过。PCD 文件长度、点数、有限坐标与 RGB 覆盖均已核验。
+本提交不包含 PCD、bag 或其他方案产物。

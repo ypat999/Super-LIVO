@@ -6,7 +6,7 @@
 #   bash tools/run_vio_c_retail.sh [TAG]
 # 产物：
 #   <LOGDIR>/odom_<TAG>.tum
-#   /home/ywj/slam_data/output/visual_c/landmarks.pcd
+#   /home/ywj/slam_data/output/c_high_precision_vio/visual_c/landmarks.pcd
 #
 # 该入口保留完整纯视觉 VIO 能力；与 LIVO 进程互不依赖。
 # Retail 回放禁用 config/camera_intrinsic.yaml（那是另一台相机），使用
@@ -17,8 +17,8 @@ set -o pipefail
 TAG="${1:-vio_c_retail}"
 ROOT=/home/ywj/git/Super-LIVO
 BAG="${BAG:-/home/ywj/slam_data/livo_bag/Retail_Street}"
-OUT=/home/ywj/slam_data/output/visual_c
-LOGDIR="${LOGDIR:-/home/ywj/p2_tmp/vc_offline}"
+OUT="${OUT:-/home/ywj/slam_data/output/c_high_precision_vio/visual_c}"
+LOGDIR="${LOGDIR:-/home/ywj/slam_data/output/c_high_precision_vio/experiments/vio_logs}"
 mkdir -p "$LOGDIR" "$OUT"
 
 source /opt/ros/humble/setup.bash

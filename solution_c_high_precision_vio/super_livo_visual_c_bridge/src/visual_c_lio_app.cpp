@@ -9,6 +9,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <deque>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <map>
@@ -19,6 +21,8 @@
 
 #include <cv_bridge/cv_bridge.h>
 #include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#include <opencv2/calib3d.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/serialization.hpp>
 #include <rclcpp/serialized_message.hpp>
@@ -45,6 +49,17 @@ T param(rclcpp::Node& node, const std::string& name, const T& def) {
   if (node.has_parameter(name)) return node.get_parameter(name).get_value<T>();
   return node.declare_parameter<T>(name, def);
 }
+
+struct CloudPoint {
+  float x{0}, y{0}, z{0};
+  uint8_t r{120}, g{120}, b{120};
+  bool colorized{false};
+};
+
+struct TimedColorImage {
+  double stamp{0.0};
+  cv::Mat bgr;
+};
 
 class RosParams : public superlivo_c::ParamSource {
  public:
@@ -107,8 +122,168 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
     mailbox_ = std::move(mailbox);
   }
 
+  void configureCloud(const std::string& dir, bool color_enabled) {
+    cloud_dir_ = dir;
+    cloud_color_enabled_ = color_enabled;
+    if (!cloud_dir_.empty()) {
+      cloud_points_.reserve(2000000);
+      std::error_code ec;
+      std::filesystem::create_directories(cloud_dir_, ec);
+    }
+  }
+
+  void submitColorImage(double stamp, const cv::Mat& bgr) {
+    if (cloud_dir_.empty() || !cloud_color_enabled_ || bgr.empty()) return;
+    cv::Mat rectified;
+    if (color_distortion_.empty()) {
+      rectified = bgr;
+    } else {
+      cv::undistort(bgr, rectified, color_K_, color_distortion_);
+    }
+    std::lock_guard<std::mutex> lock(image_mutex_);
+    color_images_.push_back({stamp, rectified.clone()});
+    while (color_images_.size() > 40) color_images_.pop_front();
+  }
+
+  void configureCamera(double fx, double fy, double cx, double cy,
+                       const std::vector<double>& distortion) {
+    color_K_ = (cv::Mat_<double>(3, 3) << fx, 0, cx, 0, fy, cy, 0, 0, 1);
+    color_distortion_ = cv::Mat(distortion, true);
+  }
+
+  void saveColoredCloud() {
+    if (cloud_dir_.empty()) return;
+    // Output() queues frames to OutputThread. Wait for quiescence so a final
+    // queued scan cannot append while the PCD header/payload is being written.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    std::size_t previous_frames = 0;
+    auto stable_since = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      std::size_t current_frames;
+      {
+        std::lock_guard<std::mutex> lock(cloud_mutex_);
+        current_frames = cloud_frames_;
+      }
+      const auto now = std::chrono::steady_clock::now();
+      if (current_frames != previous_frames) {
+        previous_frames = current_frames;
+        stable_since = now;
+      } else if (now - stable_since >= std::chrono::milliseconds(500)) {
+        break;
+      }
+    }
+    std::lock_guard<std::mutex> lock(cloud_mutex_);
+    const std::string all_path = cloud_dir_ + "/full_scan_accumulated.pcd";
+    const std::string colored_path = cloud_dir_ + "/colored_only.pcd";
+    auto write = [](const std::string& path, const std::vector<CloudPoint>& points) {
+      std::ofstream f(path, std::ios::out | std::ios::trunc);
+      if (!f) return false;
+      f << "# .PCD v0.7 - Point Cloud Data file format\n"
+        << "VERSION 0.7\nFIELDS x y z rgb\nSIZE 4 4 4 4\n"
+        << "TYPE F F F U\nCOUNT 1 1 1 1\nWIDTH " << points.size()
+        << "\nHEIGHT 1\nVIEWPOINT 0 0 0 1 0 0 0\nPOINTS " << points.size()
+        << "\nDATA binary\n";
+      f.close();
+      f.open(path, std::ios::out | std::ios::app | std::ios::binary);
+      for (const auto& p : points) {
+        const float xyz[3] = {p.x, p.y, p.z};
+        const uint32_t rgb = (uint32_t(p.r) << 16) | (uint32_t(p.g) << 8) | p.b;
+        f.write(reinterpret_cast<const char*>(xyz), sizeof(xyz));
+        f.write(reinterpret_cast<const char*>(&rgb), sizeof(rgb));
+      }
+      return static_cast<bool>(f);
+    };
+    const bool all_ok = write(all_path, cloud_points_);
+    std::vector<CloudPoint> colored;
+    colored.reserve(cloud_points_.size());
+    for (const auto& p : cloud_points_) {
+      if (p.colorized) colored.push_back(p);
+    }
+    const bool color_ok = write(colored_path, colored);
+    RCLCPP_INFO(rclcpp::get_logger("visual_c_lio"),
+                "[C-cloud] full=%s (%zu points, colored=%zu) colored_only=%s (%zu) write=%d/%d",
+                all_path.c_str(), cloud_points_.size(), colored.size(),
+                colored_path.c_str(), colored.size(), int(all_ok), int(color_ok));
+  }
+
+  void colorAndAccumulateCloud(const OutputData& data) {
+    if (cloud_dir_.empty() || !data.has_world_pc || !data.world_pc) return;
+    std::lock_guard<std::mutex> cloud_lock(cloud_mutex_);
+    cv::Mat image;
+    double image_stamp = 0.0;
+    {
+      std::lock_guard<std::mutex> lock(image_mutex_);
+      double best = 1e100;
+      for (const auto& item : color_images_) {
+        const double dt = std::abs(item.stamp - data.state.timestamp);
+        if (dt < best) {
+          best = dt;
+          image_stamp = item.stamp;
+          image = item.bgr;
+        }
+      }
+      if (best > 0.20) image.release();
+    }
+    // data.world_pc is already in the world frame. ESKF state pose is T_wi,
+    // so the camera pose is T_wc=T_wi*T_ic; the LiDAR->IMU translation must
+    // not be added again here (it is already included in the world points).
+    Eigen::Isometry3d T_wi = Eigen::Isometry3d::Identity();
+    T_wi.linear() = data.state.R.R().cast<double>();
+    T_wi.translation() = data.state.p.cast<double>();
+    const Eigen::Isometry3d T_wc = T_wi * T_ic_;
+    const Eigen::Matrix3d R_cw = T_wc.linear().transpose();
+    const Eigen::Vector3d t_cw = -R_cw * T_wc.translation();
+    std::vector<float> zbuf;
+    if (!image.empty()) {
+      zbuf.assign(static_cast<size_t>(640 * 512),
+                 std::numeric_limits<float>::infinity());
+    }
+    std::size_t frame_colored = 0, frame_in_frustum = 0;
+    const int image_width = image.empty() ? 640 : image.cols;
+    const int image_height = image.empty() ? 512 : image.rows;
+    for (const auto& p : data.world_pc->points) {
+      if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+      CloudPoint cp;
+      cp.x = p.x; cp.y = p.y; cp.z = p.z;
+      if (!image.empty()) {
+        const Eigen::Vector3d pc =
+            R_cw * Eigen::Vector3d(p.x, p.y, p.z) + t_cw;
+        if (pc.z() >= 0.5) {
+          const double u = fx_ * pc.x() / pc.z() + cx_;
+          const double v = fy_ * pc.y() / pc.z() + cy_;
+          const int iu = static_cast<int>(std::lround(u));
+          const int iv = static_cast<int>(std::lround(v));
+          if (iu >= 2 && iv >= 2 && iu < image_width - 2 && iv < image_height - 2) {
+            ++frame_in_frustum;
+            float& z = zbuf[static_cast<size_t>(iv * image_width + iu)];
+            if (pc.z() < z) {
+              const auto& bgr = image.at<cv::Vec3b>(iv, iu);
+              cp.b = bgr[0]; cp.g = bgr[1]; cp.r = bgr[2];
+              cp.colorized = true;
+              z = static_cast<float>(pc.z());
+              ++frame_colored;
+            }
+          }
+        }
+      }
+      cloud_points_.push_back(cp);
+    }
+    ++cloud_frames_;
+    cloud_colored_points_ += frame_colored;
+    if (cloud_frames_ % 100 == 0) {
+      RCLCPP_INFO(rclcpp::get_logger("visual_c_lio"),
+                  "[C-cloud] frames=%zu points=%zu frame_colored=%zu in_frustum=%zu "
+                  "image=%dx%d image_dt=%.3f",
+                  cloud_frames_, cloud_points_.size(), frame_colored, frame_in_frustum,
+                  image_width, image_height, image_stamp - data.state.timestamp);
+    }
+  }
+
   void onLioOutput(const OutputData& data) override {
     if (data.is_undistort_only) return;
+    // Update factor history BEFORE optional cloud coloring/saving. Output may
+    // run asynchronously and expensive cloud work must not delay host poses.
     if (visual_active_) {
       Eigen::Isometry3d T = Eigen::Isometry3d::Identity();
       T.linear() = data.state.R.R().cast<double>();
@@ -126,6 +301,7 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
         depth_history_.add(data.state.timestamp, std::move(points));
       }
     }
+    colorAndAccumulateCloud(data);
     if (tum_file_.is_open()) {
       const Eigen::Quaterniond q(data.state.R.R().cast<double>());
       tum_file_ << data.state.timestamp << ' ' << data.state.p.x() << ' '
@@ -453,6 +629,14 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
   std::map<std::string, std::uint64_t> rejection_reasons_;
   std::ofstream tum_file_;
   std::ofstream processed_dump_;
+  std::string cloud_dir_;
+  bool cloud_color_enabled_{false};
+  std::mutex image_mutex_;
+  std::mutex cloud_mutex_;
+  std::deque<TimedColorImage> color_images_;
+  cv::Mat color_K_, color_distortion_;
+  std::vector<CloudPoint> cloud_points_;
+  std::size_t cloud_frames_{0}, cloud_colored_points_{0};
   rclcpp::Clock::SharedPtr wrapper_clock_;
 };
 
@@ -530,9 +714,17 @@ int main(int argc, char** argv) {
                  depth_source.c_str());
     return 2;
   }
+  const std::string cloud_dir =
+      param<std::string>(*wrapper, "c.cloud_dir", "");
+  const bool cloud_color = param<bool>(*wrapper, "c.cloud_color", true);
   lio->configure(enable_visual, inject, depth_source, depth_max_scan_dt, options,
                  loadTic(*wrapper), fx, fy, cx, cy, tum_path,
                  processed_dump_path, wrapper->get_clock());
+  lio->configureCloud(cloud_dir, cloud_color);
+  lio->configureCamera(
+      fx, fy, cx, cy,
+      param<std::vector<double>>(*wrapper, "super_livo_visual.cam_d",
+                                 {-0.076160, 0.123001, -0.00113, 0.000251}));
 
   std::shared_ptr<superlivo_c::VisualCPipeline> pipeline;
   std::shared_ptr<superlivo_c::FactorMailbox> mailbox;
@@ -615,20 +807,33 @@ int main(int argc, char** argv) {
 
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub;
-  if (pipeline && offline_bag.empty()) {
+  if ((pipeline || !cloud_dir.empty()) && offline_bag.empty()) {
     image_sub = wrapper->create_subscription<sensor_msgs::msg::Image>(
         image_topic, rclcpp::SensorDataQoS(),
-        [pipeline, image_offset](const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
+        [pipeline, lio, image_offset](const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
         const double stamp = rclcpp::Time(msg->header.stamp).seconds() + image_offset;
-        if (msg->encoding == "mono8" || msg->encoding == "bgr8") {
-          cv::Mat view(msg->height, msg->width,
-                       msg->encoding == "mono8" ? CV_8UC1 : CV_8UC3,
+        cv::Mat bgr;
+        if (msg->encoding == "bgr8") {
+          bgr = cv::Mat(msg->height, msg->width, CV_8UC3,
+                        const_cast<uint8_t*>(msg->data.data()), msg->step).clone();
+        } else if (msg->encoding == "mono8") {
+          cv::Mat gray(msg->height, msg->width, CV_8UC1,
                        const_cast<uint8_t*>(msg->data.data()), msg->step);
-          pipeline->submitImage(view, stamp, msg);
+          cv::cvtColor(gray, bgr, cv::COLOR_GRAY2BGR);
         } else {
           auto cv_ptr = cv_bridge::toCvCopy(msg, "bgr8");
-          if (cv_ptr && !cv_ptr->image.empty()) pipeline->submitImage(cv_ptr->image, stamp, cv_ptr);
+          if (cv_ptr) bgr = cv_ptr->image;
         }
+        if (pipeline && !bgr.empty()) {
+          if (msg->encoding == "mono8") {
+            pipeline->submitImage(cv::Mat(msg->height, msg->width, CV_8UC1,
+                                          const_cast<uint8_t*>(msg->data.data()),
+                                          msg->step), stamp, msg);
+          } else {
+            pipeline->submitImage(bgr, stamp, msg);
+          }
+        }
+        lio->submitColorImage(stamp, bgr);
       });
     imu_sub = wrapper->create_subscription<sensor_msgs::msg::Imu>(
         imu_topic, rclcpp::SensorDataQoS(),
@@ -705,7 +910,7 @@ int main(int argc, char** argv) {
         lio->process();
         ++n_lidar;
 #endif
-      } else if (pipeline && m.topic == image_topic) {
+      } else if ((pipeline || !cloud_dir.empty()) && m.topic == image_topic) {
         const std::size_t image_index = n_img_seen++;
         const bool in_skip_window =
             skip_begin >= 0 &&
@@ -719,18 +924,30 @@ int main(int argc, char** argv) {
         sensor_msgs::msg::Image img;
         image_ser.deserialize_message(&m.serialized, &img);
         const double stamp = rclcpp::Time(img.header.stamp).seconds() + image_offset;
+        cv::Mat bgr;
         if (img.encoding == "mono8" || img.encoding == "bgr8") {
           cv::Mat view(img.height, img.width, img.encoding == "mono8" ? CV_8UC1 : CV_8UC3,
                        const_cast<uint8_t*>(img.data.data()), img.step);
-          pipeline->submitImage(view, stamp);
-          pipeline->flush();
+          if (pipeline) {
+            pipeline->submitImage(view, stamp);
+            pipeline->flush();
+          }
+          if (img.encoding == "mono8") {
+            cv::cvtColor(view, bgr, cv::COLOR_GRAY2BGR);
+          } else {
+            bgr = view.clone();
+          }
         } else {
           auto cv_ptr = cv_bridge::toCvCopy(img, "bgr8");
           if (cv_ptr && !cv_ptr->image.empty()) {
-            pipeline->submitImage(cv_ptr->image, stamp, cv_ptr);
-            pipeline->flush();
+            bgr = cv_ptr->image;
+            if (pipeline) {
+              pipeline->submitImage(bgr, stamp, cv_ptr);
+              pipeline->flush();
+            }
           }
         }
+        lio->submitColorImage(stamp, bgr);
         ++n_img;
       }
     }
@@ -738,6 +955,7 @@ int main(int argc, char** argv) {
       pipeline->flush();
       pipeline->shutdownAndSave();
     }
+    lio->saveColoredCloud();
     lio->report();
     RCLCPP_INFO(wrapper->get_logger(),
                 "[C-bridge] offline feed done imu=%zu lidar=%zu image=%zu "
@@ -755,6 +973,7 @@ int main(int argc, char** argv) {
     pipeline->flush();
     pipeline->shutdownAndSave();
   }
+  lio->saveColoredCloud();
   rclcpp::shutdown();
   return 0;
 }
