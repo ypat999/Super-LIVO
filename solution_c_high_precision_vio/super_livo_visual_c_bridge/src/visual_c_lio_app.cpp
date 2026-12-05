@@ -61,6 +61,11 @@ struct TimedColorImage {
   cv::Mat bgr;
 };
 
+struct PendingColorCloud {
+  double stamp{0.0};
+  BASIC::CloudPtr cloud;
+};
+
 class RosParams : public superlivo_c::ParamSource {
  public:
   explicit RosParams(rclcpp::Node& node) : node_(node) {}
@@ -140,30 +145,55 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
     } else {
       cv::undistort(bgr, rectified, color_K_, color_distortion_);
     }
-    std::lock_guard<std::mutex> lock(image_mutex_);
-    color_images_.push_back({stamp, rectified.clone()});
-    while (color_images_.size() > 40) color_images_.pop_front();
+    {
+      std::lock_guard<std::mutex> lock(image_mutex_);
+      color_images_.push_back({stamp, rectified.clone()});
+      while (color_images_.size() > 40) color_images_.pop_front();
+    }
+    drainColorClouds(false);
   }
 
   void configureCamera(double fx, double fy, double cx, double cy,
-                       const std::vector<double>& distortion) {
+                       const std::vector<double>& distortion,
+                       const Eigen::Isometry3d& T_lc) {
     color_K_ = (cv::Mat_<double>(3, 3) << fx, 0, cx, 0, fy, cy, 0, 0, 1);
     color_distortion_ = cv::Mat(distortion, true);
+    T_lc_ = T_lc;
   }
 
   void saveColoredCloud() {
     if (cloud_dir_.empty()) return;
-    // Output() queues frames to OutputThread. Wait for quiescence so a final
-    // queued scan cannot append while the PCD header/payload is being written.
+    // DenseThread runs independently of OutputThread. Wait for the LIO dense
+    // queue, then release all still-pending scans as uncolored at end of bag.
+    const auto dense_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (std::chrono::steady_clock::now() < dense_deadline) {
+      bool busy = false;
+      {
+        std::lock_guard<std::mutex> lock(dense_mutex_);
+        busy = dense_busy_ || !dense_queue_.empty();
+      }
+      if (!busy) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    drainColorClouds(true);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     std::size_t previous_frames = 0;
     auto stable_since = std::chrono::steady_clock::now();
     while (std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
       std::size_t current_frames;
+      bool dense_busy = true;
       {
         std::lock_guard<std::mutex> lock(cloud_mutex_);
         current_frames = cloud_frames_;
+      }
+      {
+        std::lock_guard<std::mutex> lock(dense_mutex_);
+        dense_busy = dense_busy_ || !dense_queue_.empty();
+      }
+      if (dense_busy) {
+        stable_since = std::chrono::steady_clock::now();
+        continue;
       }
       const auto now = std::chrono::steady_clock::now();
       if (current_frames != previous_frames) {
@@ -207,67 +237,129 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
                 colored_path.c_str(), colored.size(), int(all_ok), int(color_ok));
   }
 
-  void colorAndAccumulateCloud(const OutputData& data) {
-    if (cloud_dir_.empty() || !data.has_world_pc || !data.world_pc) return;
+  void drainColorClouds(bool flush) {
+    std::lock_guard<std::mutex> drain_lock(color_drain_mutex_);
+    std::deque<PendingColorCloud> ready;
+    {
+      std::lock_guard<std::mutex> lock(pending_cloud_mutex_);
+      for (auto it = pending_color_clouds_.begin(); it != pending_color_clouds_.end();) {
+        bool image_available = flush;
+        if (!flush) {
+          std::lock_guard<std::mutex> image_lock(image_mutex_);
+          for (const auto& image : color_images_) {
+            if (std::abs(image.stamp - it->stamp) <= 0.05) {
+              image_available = true;
+              break;
+            }
+          }
+        }
+        Eigen::Isometry3d unused_pose;
+        const bool pose_available =
+            color_pose_history_.interpolate(it->stamp, unused_pose, flush);
+        if (image_available && pose_available) {
+          ready.push_back(std::move(*it));
+          it = pending_color_clouds_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    for (const auto& item : ready) colorAndAccumulateCloud(item.stamp, item.cloud);
+  }
+
+  void colorAndAccumulateCloud(double stamp, const BASIC::CloudPtr& cloud) {
+    if (cloud_dir_.empty() || !cloud) return;
     std::lock_guard<std::mutex> cloud_lock(cloud_mutex_);
     cv::Mat image;
     double image_stamp = 0.0;
+    double image_dt = 0.0;
     {
       std::lock_guard<std::mutex> lock(image_mutex_);
       double best = 1e100;
       for (const auto& item : color_images_) {
-        const double dt = std::abs(item.stamp - data.state.timestamp);
+        const double dt = std::abs(item.stamp - stamp);
         if (dt < best) {
           best = dt;
           image_stamp = item.stamp;
           image = item.bgr;
         }
       }
-      if (best > 0.20) image.release();
+      image_dt = best;
+      // Match A: never borrow an image one frame (about 0.1 s) away.
+      if (best > 0.05) image.release();
     }
-    // data.world_pc is already in the world frame. ESKF state pose is T_wi,
-    // so the camera pose is T_wc=T_wi*T_ic; the LiDAR->IMU translation must
-    // not be added again here (it is already included in the world points).
-    Eigen::Isometry3d T_wi = Eigen::Isometry3d::Identity();
-    T_wi.linear() = data.state.R.R().cast<double>();
-    T_wi.translation() = data.state.p.cast<double>();
-    const Eigen::Isometry3d T_wc = T_wi * T_ic_;
+    // State R/p in this LIO branch are the LiDAR-world pose (IMU data is
+    // rotated into the LiDAR frame before propagation). Body points therefore
+    // use T_wl(t_cloud), and the camera uses T_wl(t_image)*T_lc.
+    Eigen::Isometry3d T_wl_cloud = Eigen::Isometry3d::Identity();
+    const bool cloud_pose_ok =
+        color_pose_history_.interpolate(stamp, T_wl_cloud, false);
+    Eigen::Isometry3d T_wl_image = T_wl_cloud;
+    bool image_pose_ok = true;
+    if (!image.empty()) {
+      image_pose_ok =
+          color_pose_history_.interpolate(image_stamp, T_wl_image, true);
+    }
+    if (!cloud_pose_ok) {
+      RCLCPP_WARN_THROTTLE(rclcpp::get_logger("visual_c_lio"),
+                           *wrapper_clock_, 5000,
+                           "[C-cloud] drop scan without bracketing pose: %.6f", stamp);
+      return;
+    }
+    if (!image_pose_ok) image.release();
+    const Eigen::Isometry3d T_wc = T_wl_image * T_lc_;
     const Eigen::Matrix3d R_cw = T_wc.linear().transpose();
     const Eigen::Vector3d t_cw = -R_cw * T_wc.translation();
+    const Eigen::Matrix3d R_wl = T_wl_cloud.linear();
+    const Eigen::Vector3d t_wl = T_wl_cloud.translation();
     std::vector<float> zbuf;
     if (!image.empty()) {
       zbuf.assign(static_cast<size_t>(640 * 512),
                  std::numeric_limits<float>::infinity());
     }
+    struct Projected {
+      std::size_t index;
+      float depth;
+      int u, v;
+    };
+    std::vector<Projected> hits;
+    hits.reserve(cloud->size() / 4);
     std::size_t frame_colored = 0, frame_in_frustum = 0;
     const int image_width = image.empty() ? 640 : image.cols;
     const int image_height = image.empty() ? 512 : image.rows;
-    for (const auto& p : data.world_pc->points) {
+    for (const auto& p : cloud->points) {
       if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+      const Eigen::Vector3d p_w =
+          R_wl * Eigen::Vector3d(p.x, p.y, p.z) + t_wl;
       CloudPoint cp;
-      cp.x = p.x; cp.y = p.y; cp.z = p.z;
-      if (!image.empty()) {
-        const Eigen::Vector3d pc =
-            R_cw * Eigen::Vector3d(p.x, p.y, p.z) + t_cw;
-        if (pc.z() >= 0.5) {
-          const double u = fx_ * pc.x() / pc.z() + cx_;
-          const double v = fy_ * pc.y() / pc.z() + cy_;
-          const int iu = static_cast<int>(std::lround(u));
-          const int iv = static_cast<int>(std::lround(v));
-          if (iu >= 2 && iv >= 2 && iu < image_width - 2 && iv < image_height - 2) {
-            ++frame_in_frustum;
-            float& z = zbuf[static_cast<size_t>(iv * image_width + iu)];
-            if (pc.z() < z) {
-              const auto& bgr = image.at<cv::Vec3b>(iv, iu);
-              cp.b = bgr[0]; cp.g = bgr[1]; cp.r = bgr[2];
-              cp.colorized = true;
-              z = static_cast<float>(pc.z());
-              ++frame_colored;
-            }
-          }
-        }
-      }
+      cp.x = p_w.x(); cp.y = p_w.y(); cp.z = p_w.z();
       cloud_points_.push_back(cp);
+      if (image.empty()) continue;
+      const Eigen::Vector3d pc = R_cw * p_w + t_cw;
+      if (pc.z() < 0.5) continue;
+      const double u = fx_ * pc.x() / pc.z() + cx_;
+      const double v = fy_ * pc.y() / pc.z() + cy_;
+      const int iu = static_cast<int>(std::lround(u));
+      const int iv = static_cast<int>(std::lround(v));
+      if (iu < 2 || iv < 2 || iu >= image_width - 2 || iv >= image_height - 2) continue;
+      ++frame_in_frustum;
+      hits.push_back({cloud_points_.size() - 1,
+                      static_cast<float>(pc.z()), iu, iv});
+    }
+    // First pass fills the complete depth buffer; second pass only accepts
+    // points close to the visible surface. This avoids order-dependent color.
+    for (const auto& hit : hits) {
+      float& z = zbuf[static_cast<size_t>(hit.v * image_width + hit.u)];
+      z = std::min(z, hit.depth);
+    }
+    for (const auto& hit : hits) {
+      const float z = zbuf[static_cast<size_t>(hit.v * image_width + hit.u)];
+      if (hit.depth > z * 1.10f) continue;
+      CloudPoint& cp = cloud_points_[hit.index];
+      const auto& bgr = image.at<cv::Vec3b>(hit.v, hit.u);
+      cp.b = bgr[0]; cp.g = bgr[1]; cp.r = bgr[2];
+      cp.colorized = true;
+      ++frame_colored;
     }
     ++cloud_frames_;
     cloud_colored_points_ += frame_colored;
@@ -276,8 +368,20 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
                   "[C-cloud] frames=%zu points=%zu frame_colored=%zu in_frustum=%zu "
                   "image=%dx%d image_dt=%.3f",
                   cloud_frames_, cloud_points_.size(), frame_colored, frame_in_frustum,
-                  image_width, image_height, image_stamp - data.state.timestamp);
+                  image_width, image_height, image_dt);
     }
+  }
+
+  void onDenseCloud(const BASIC::CloudPtr& cloud, double stamp,
+                    double receive_time) override {
+    (void)receive_time;
+    if (cloud_dir_.empty() || !cloud) return;
+    {
+      std::lock_guard<std::mutex> lock(pending_cloud_mutex_);
+      pending_color_clouds_.push_back({stamp, cloud});
+      while (pending_color_clouds_.size() > 30) pending_color_clouds_.pop_front();
+    }
+    drainColorClouds(false);
   }
 
   void onLioOutput(const OutputData& data) override {
@@ -301,7 +405,13 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
         depth_history_.add(data.state.timestamp, std::move(points));
       }
     }
-    colorAndAccumulateCloud(data);
+    if (!cloud_dir_.empty()) {
+      Eigen::Isometry3d T_wl = Eigen::Isometry3d::Identity();
+      T_wl.linear() = data.state.R.R().cast<double>();
+      T_wl.translation() = data.state.p.cast<double>();
+      color_pose_history_.add(data.state.timestamp, T_wl);
+      drainColorClouds(false);
+    }
     if (tum_file_.is_open()) {
       const Eigen::Quaterniond q(data.state.R.R().cast<double>());
       tum_file_ << data.state.timestamp << ' ' << data.state.p.x() << ' '
@@ -633,7 +743,12 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
   bool cloud_color_enabled_{false};
   std::mutex image_mutex_;
   std::mutex cloud_mutex_;
+  std::mutex color_drain_mutex_;
+  std::mutex pending_cloud_mutex_;
   std::deque<TimedColorImage> color_images_;
+  std::deque<PendingColorCloud> pending_color_clouds_;
+  superlivo_c::LioPoseHistory color_pose_history_{30.0};
+  Eigen::Isometry3d T_lc_{Eigen::Isometry3d::Identity()};
   cv::Mat color_K_, color_distortion_;
   std::vector<CloudPoint> cloud_points_;
   std::size_t cloud_frames_{0}, cloud_colored_points_{0};
@@ -721,10 +836,26 @@ int main(int argc, char** argv) {
                  loadTic(*wrapper), fx, fy, cx, cy, tum_path,
                  processed_dump_path, wrapper->get_clock());
   lio->configureCloud(cloud_dir, cloud_color);
+  const Eigen::Isometry3d T_ic = loadTic(*wrapper);
+  const auto til_values = param<std::vector<double>>(
+      *wrapper, "lio.extrinsic.lidar_imu",
+      {0.04165, 0.02326, -0.0284, 1, 0, 0, 0, 1, 0, 0, 0, 1});
+  Eigen::Isometry3d T_il = Eigen::Isometry3d::Identity();
+  if (til_values.size() >= 12) {
+    Eigen::Matrix3d R_il;
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c)
+        R_il(r, c) = til_values[3 + 3 * r + c];
+    T_il.linear() = R_il;
+  }
+  if (til_values.size() >= 3) {
+    T_il.translation() = Eigen::Vector3d(til_values[0], til_values[1], til_values[2]);
+  }
   lio->configureCamera(
       fx, fy, cx, cy,
       param<std::vector<double>>(*wrapper, "super_livo_visual.cam_d",
-                                 {-0.076160, 0.123001, -0.00113, 0.000251}));
+                                 {-0.076160, 0.123001, -0.00113, 0.000251}),
+      T_il.inverse() * T_ic);
 
   std::shared_ptr<superlivo_c::VisualCPipeline> pipeline;
   std::shared_ptr<superlivo_c::FactorMailbox> mailbox;

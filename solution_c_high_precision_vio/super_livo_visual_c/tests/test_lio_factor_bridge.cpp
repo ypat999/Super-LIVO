@@ -30,6 +30,8 @@ TEST(LioFactorBridgeTest, HostInterpolationRejectsOutOfRangeAndOutOfOrder) {
   EXPECT_TRUE(history.interpolate(1.5, T));
   EXPECT_FALSE(history.interpolate(0.5, T));
   EXPECT_FALSE(history.interpolate(2.5, T));
+  EXPECT_TRUE(history.interpolate(2.5, T, true));
+  EXPECT_TRUE(history.interpolate(0.5, T, true));
   history.add(1.8, identity());
   EXPECT_EQ(history.outOfOrder(), 1u);
 }

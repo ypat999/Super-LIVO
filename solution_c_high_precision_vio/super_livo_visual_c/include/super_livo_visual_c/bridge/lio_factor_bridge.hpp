@@ -34,8 +34,18 @@ class LioPoseHistory {
     }
   }
 
-  bool interpolate(double stamp, Eigen::Isometry3d& T_wi) const {
+  bool interpolate(double stamp, Eigen::Isometry3d& T_wi,
+                   bool clamp_to_endpoints = false) const {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (history_.empty()) return false;
+    if (clamp_to_endpoints && stamp <= history_.front().stamp) {
+      T_wi = history_.front().T_wi;
+      return true;
+    }
+    if (clamp_to_endpoints && stamp >= history_.back().stamp) {
+      T_wi = history_.back().T_wi;
+      return true;
+    }
     if (history_.size() < 2 || stamp < history_.front().stamp ||
         stamp > history_.back().stamp) {
       return false;
