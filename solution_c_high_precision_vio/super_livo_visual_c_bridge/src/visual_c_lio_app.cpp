@@ -38,6 +38,7 @@
 #include "lio/super_lio.h"
 #include "super_livo_common/calibration_source.hpp"
 #include "super_livo_visual_c/bridge/lio_factor_bridge.hpp"
+#include "pointcloud_colorizer/rgb_assignment.hpp"
 #include "super_livo_visual_c/factor/factor_mailbox.hpp"
 #include "super_livo_visual_c/bridge/lio_depth_history.hpp"
 #include "super_livo_visual_c/pipeline/visual_c_pipeline.hpp"
@@ -155,10 +156,12 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
 
   void configureCamera(double fx, double fy, double cx, double cy,
                        const std::vector<double>& distortion,
-                       const Eigen::Isometry3d& T_lc) {
+                       const Eigen::Isometry3d& T_lc,
+                       const colorizer::RgbAssigner::Options& rgb_options) {
     color_K_ = (cv::Mat_<double>(3, 3) << fx, 0, cx, 0, fy, cy, 0, 0, 1);
     color_distortion_ = cv::Mat(distortion, true);
     T_lc_ = T_lc;
+    rgb_assigner_ = std::make_unique<colorizer::RgbAssigner>(rgb_options);
   }
 
   void saveColoredCloud() {
@@ -320,7 +323,8 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
     struct Projected {
       std::size_t index;
       float depth;
-      int u, v;
+      double u, v;
+      int iu, iv;
     };
     std::vector<Projected> hits;
     hits.reserve(cloud->size() / 4);
@@ -343,21 +347,43 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
       const int iv = static_cast<int>(std::lround(v));
       if (iu < 2 || iv < 2 || iu >= image_width - 2 || iv >= image_height - 2) continue;
       ++frame_in_frustum;
-      hits.push_back({cloud_points_.size() - 1,
-                      static_cast<float>(pc.z()), iu, iv});
+      hits.push_back({cloud_points_.size() - 1, static_cast<float>(pc.z()),
+                      u, v, iu, iv});
     }
     // First pass fills the complete depth buffer; second pass only accepts
     // points close to the visible surface. This avoids order-dependent color.
     for (const auto& hit : hits) {
-      float& z = zbuf[static_cast<size_t>(hit.v * image_width + hit.u)];
+      float& z = zbuf[static_cast<size_t>(hit.iv * image_width + hit.iu)];
       z = std::min(z, hit.depth);
     }
     for (const auto& hit : hits) {
-      const float z = zbuf[static_cast<size_t>(hit.v * image_width + hit.u)];
+      const float z = zbuf[static_cast<size_t>(hit.iv * image_width + hit.iu)];
       if (hit.depth > z * 1.10f) continue;
+      float zmin = std::numeric_limits<float>::infinity();
+      float zmax = 0.0f;
+      for (int dv = -1; dv <= 1; ++dv) {
+        for (int du = -1; du <= 1; ++du) {
+          const float zn = zbuf[static_cast<size_t>(
+              (hit.iv + dv) * image_width + hit.iu + du)];
+          if (!std::isfinite(zn)) continue;
+          zmin = std::min(zmin, zn);
+          zmax = std::max(zmax, zn);
+        }
+      }
+      if (std::isfinite(zmin) && zmax > 0.0f && zmax - zmin > 0.5f) continue;
+      const double margin = std::min(
+          std::min(hit.u, image_width - hit.u),
+          std::min(hit.v, image_height - hit.v));
+      const double border_factor = std::min(1.0, std::max(0.0, margin / 20.0));
+      const double depth_factor =
+          std::min(1.0, 1.0 / (1.0 + hit.depth / 50.0));
+      const float quality = static_cast<float>(border_factor * depth_factor);
+      colorizer::ColoredPoint sampled;
+      if (!rgb_assigner_->assign(image, {hit.u, hit.v}, quality, sampled)) continue;
       CloudPoint& cp = cloud_points_[hit.index];
-      const auto& bgr = image.at<cv::Vec3b>(hit.v, hit.u);
-      cp.b = bgr[0]; cp.g = bgr[1]; cp.r = bgr[2];
+      cp.r = static_cast<uint8_t>(std::clamp(sampled.rgb.x(), 0.0F, 255.0F));
+      cp.g = static_cast<uint8_t>(std::clamp(sampled.rgb.y(), 0.0F, 255.0F));
+      cp.b = static_cast<uint8_t>(std::clamp(sampled.rgb.z(), 0.0F, 255.0F));
       cp.colorized = true;
       ++frame_colored;
     }
@@ -749,6 +775,7 @@ class VisualCSuperLIO : public LI2Sup::SuperLIO {
   std::deque<PendingColorCloud> pending_color_clouds_;
   superlivo_c::LioPoseHistory color_pose_history_{30.0};
   Eigen::Isometry3d T_lc_{Eigen::Isometry3d::Identity()};
+  std::unique_ptr<colorizer::RgbAssigner> rgb_assigner_;
   cv::Mat color_K_, color_distortion_;
   std::vector<CloudPoint> cloud_points_;
   std::size_t cloud_frames_{0}, cloud_colored_points_{0};
@@ -836,6 +863,13 @@ int main(int argc, char** argv) {
                  loadTic(*wrapper), fx, fy, cx, cy, tum_path,
                  processed_dump_path, wrapper->get_clock());
   lio->configureCloud(cloud_dir, cloud_color);
+  colorizer::RgbAssigner::Options rgb_options;
+  rgb_options.bilinear = param<bool>(*wrapper, "c.cloud_bilinear", true);
+  rgb_options.min_quality = static_cast<float>(
+      param<double>(*wrapper, "c.cloud_min_quality", 0.20));
+  rgb_options.overexposed_min =
+      param<int>(*wrapper, "c.cloud_overexposed_min", 225);
+  rgb_options.highlight_merge = true;
   const Eigen::Isometry3d T_ic = loadTic(*wrapper);
   const auto til_values = param<std::vector<double>>(
       *wrapper, "lio.extrinsic.lidar_imu",
@@ -855,7 +889,7 @@ int main(int argc, char** argv) {
       fx, fy, cx, cy,
       param<std::vector<double>>(*wrapper, "super_livo_visual.cam_d",
                                  {-0.076160, 0.123001, -0.00113, 0.000251}),
-      T_il.inverse() * T_ic);
+      T_il.inverse() * T_ic, rgb_options);
 
   std::shared_ptr<superlivo_c::VisualCPipeline> pipeline;
   std::shared_ptr<superlivo_c::FactorMailbox> mailbox;

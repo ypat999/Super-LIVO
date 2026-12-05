@@ -17,6 +17,7 @@ find_package(Eigen3 REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(super_livo_common REQUIRED)
 find_package(super_livo_visual_c REQUIRED)
+find_package(pointcloud_colorizer REQUIRED)
 find_package(super_lio REQUIRED)
 find_package(OpenMP REQUIRED)
 
@@ -26,6 +27,7 @@ target_include_directories(visual_c_lio_app PRIVATE
 )
 target_link_libraries(visual_c_lio_app
   super_livo_visual_c::super_livo_visual_c
+  pointcloud_colorizer::pointcloud_colorizer
   super_lio::lio
   Eigen3::Eigen
   ${OpenCV_LIBS}

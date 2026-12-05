@@ -18,3 +18,8 @@
     c.max_total_information: 200.0
     c.max_residual_px: 80.0
     c.huber_delta_px: 8.0
+    # Complete scan coloring (independent of visual factor injection).
+    # Match A's RGB sampling/quality defaults; injection remains disabled.
+    c.cloud_bilinear: true
+    c.cloud_min_quality: 0.20
+    c.cloud_overexposed_min: 225

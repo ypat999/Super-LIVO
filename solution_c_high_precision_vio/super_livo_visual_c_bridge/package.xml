@@ -19,6 +19,7 @@
   <depend>rosbag2_storage</depend>
   <depend>super_livo_common</depend>
   <depend>super_livo_visual_c</depend>
+  <depend>pointcloud_colorizer</depend>
   <depend>super_lio</depend>
   <depend>eigen</depend>
 
