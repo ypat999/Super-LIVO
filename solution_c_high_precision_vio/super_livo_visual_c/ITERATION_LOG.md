@@ -2156,5 +2156,5 @@ ESKF/LIO 主轨迹、不覆盖原始完整 PCD**；C 源码相对 `ded9dfd` 无�
 诊断产物保存在
 `/home/ywj/slam_data/debug_evidence/c-geometry-consistency/`（`time_audit/`、
 `structure/`、`surface_select/`、`front/`、`pose_run/`），不提交 PCD、bag 或
-大型中间数据。现有 C 因子桥/深度历史/ESKF/Python 共 17 项测试全部通过；既有
+大型中间数据。现有 C 因子桥/深度历史/ESKF/Python 共 19 项测试全部通过；既有
 `test_init_aligner.RecoversScaleGravityBias` 失败仍为遗留问题，与本轮无关。
