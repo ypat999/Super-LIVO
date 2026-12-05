@@ -380,6 +380,12 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
   opt.median_voxel_size = fl2_color_compat
       ? 0.0F
       : static_cast<float>(getOrDeclare<double>(node, vp("pcd.median_voxel_size"), 0.01));
+  opt.adaptive_color_fusion = !fl2_color_compat &&
+      getOrDeclare<bool>(node, vp("pcd.adaptive_color_fusion"), false);
+  opt.adaptive_high_grad =
+      static_cast<float>(getOrDeclare<double>(node, vp("pcd.adaptive_high_grad"), 100.0));
+  opt.adaptive_disagree =
+      static_cast<float>(getOrDeclare<double>(node, vp("pcd.adaptive_disagree"), 20.0));
   // 已建图区域去重体素（米）：0=关闭。开启后同一 dVox 体素先到先得，
   // 静置期精确点不被走动段（帧内 ~1.3cm 去畸变残差散布）重复涂花。
   opt.map_dedup_voxel = fl2_color_compat

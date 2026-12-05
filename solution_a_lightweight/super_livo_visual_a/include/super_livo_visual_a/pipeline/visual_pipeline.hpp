@@ -158,6 +158,11 @@ struct VisualPipelineOptions {
   std::string pcd_save_dir{"/home/ywj/slam_data/pcd"};
   /// 时间中位数体素边长（米），<=0 关闭。
   float median_voxel_size{0.01F};
+  /// 颜色冲突时：高梯度区域使用历史均值，其余区域使用历史中位数；
+  /// 当前色与历史一致时保留当前观测，避免整图被体素常色抹平。
+  bool adaptive_color_fusion{false};
+  float adaptive_high_grad{100.0F};
+  float adaptive_disagree{20.0F};
   /// 已建图区域去重体素边长（米），<=0 关闭。开启后同一 dVox 体素只保留
   /// 最早写入的点（先到先得）：静置段高精度点占住的体素不再被走动段
   /// （帧内 ~1.3 cm 去畸变残差散布）的重复观测涂花，新区域照常累积。
@@ -387,7 +392,8 @@ class VisualPipeline {
   void decayPoseOffset(double dt, double severity, const Eigen::Vector3d& dir_w);
   /// 累积彩色地图（着色线程；位姿取快照的镜像 pose 缓存）。
   void accumulateColoredMap(const std::vector<colorizer::ColoredPoint>& points, double stamp,
-                            const ColorSnapshot& snap,
+                            const ColorSnapshot& snap, const cv::Mat& color_image,
+                            const Eigen::Matrix4d& T_wc_img,
                             const Eigen::Matrix4d* T_wl_override = nullptr);
   /// 累积未染色点（着色线程）：机体系点用 stamp 时刻位姿变换到世界系后追加，
   /// 灰色 (128,128,128)。位姿插值失败或达到点数上限则跳过。

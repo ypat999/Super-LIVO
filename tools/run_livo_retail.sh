@@ -31,13 +31,22 @@ PHOTO_MAP="${PHOTO_MAP:-false}"
 PHOTO_GEOM="${PHOTO_GEOM:-false}"
 FL2_COLOR_COMPAT="${FL2_COLOR_COMPAT:-false}"
 TEXTURE_REFINE="${TEXTURE_REFINE:-false}"
+# 多帧颜色融合。Retail 默认启用 1cm 同帧去重 + 冲突门控的因果融合；
+# 原始基线：MEDIAN_VOXEL_SIZE=0.0 ADAPTIVE_COLOR_FUSION=false。
+# MAP_DEDUP_VOXEL>0 时先到先得；COLOR_PATCH_RADIUS>0 时邻域均值取色。
+MEDIAN_VOXEL_SIZE="${MEDIAN_VOXEL_SIZE:-0.01}"
+MAP_DEDUP_VOXEL="${MAP_DEDUP_VOXEL:-}"
+COLOR_PATCH_RADIUS="${COLOR_PATCH_RADIUS:-}"
+ADAPTIVE_COLOR_FUSION="${ADAPTIVE_COLOR_FUSION:-true}"
+ADAPTIVE_HIGH_GRAD="${ADAPTIVE_HIGH_GRAD:-}"
+ADAPTIVE_DISAGREE="${ADAPTIVE_DISAGREE:-}"
 # 多实验并行时显式绑定逻辑 CPU（如 "12,13"）；空=不绑定。
 # 节点与 bag 回放使用同一 cpuset，避免编译/其他实验导致频率与调度漂移。
 # 并行实验还必须设置不同的 ROS_DOMAIN_ID，否则会收到彼此的图像/里程计话题。
 CPU_SET="${CPU_SET:-}"
 KILL_STALE="${KILL_STALE:-false}"
 
-ROOT=/home/ywj/git/Super-LIVO
+ROOT="${ROOT:-/home/ywj/git/Super-LIVO}"
 BAG="${BAG:-/home/ywj/slam_data/livo_bag/Retail_Street}"
 CFG_LIO="$ROOT/config/retail_lio.yaml"
 CFG_A="$ROOT/solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml"
@@ -82,6 +91,12 @@ fi
   -p super_livo_visual.color.photo_refine_geometry:="$PHOTO_GEOM" \
   -p super_livo_visual.color.fl2_compat:="$FL2_COLOR_COMPAT" \
   -p super_livo_visual.texture_refine.enable:="$TEXTURE_REFINE" \
+  ${MEDIAN_VOXEL_SIZE:+-p super_livo_visual.pcd.median_voxel_size:="$MEDIAN_VOXEL_SIZE"} \
+  ${MAP_DEDUP_VOXEL:+-p super_livo_visual.pcd.map_dedup_voxel:="$MAP_DEDUP_VOXEL"} \
+  ${COLOR_PATCH_RADIUS:+-p super_livo_visual.color.patch_radius:="$COLOR_PATCH_RADIUS"} \
+  ${ADAPTIVE_COLOR_FUSION:+-p super_livo_visual.pcd.adaptive_color_fusion:="$ADAPTIVE_COLOR_FUSION"} \
+  ${ADAPTIVE_HIGH_GRAD:+-p super_livo_visual.pcd.adaptive_high_grad:="$ADAPTIVE_HIGH_GRAD"} \
+  ${ADAPTIVE_DISAGREE:+-p super_livo_visual.pcd.adaptive_disagree:="$ADAPTIVE_DISAGREE"} \
   ${TEXTURE_DUMP_DIR:+-p super_livo_visual.texture_dump.dir:="$TEXTURE_DUMP_DIR"} \
   -p super_livo_visual.texture_dump.stride:="${TEXTURE_DUMP_STRIDE:-0}" \
   > "$RUN_DIR/node.log" 2>&1 &

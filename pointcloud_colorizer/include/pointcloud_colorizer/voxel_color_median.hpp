@@ -9,6 +9,7 @@
 // 体素内只有同一物理面的亚厘米级抖动，不是空间平均，不会糊。
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -93,6 +94,74 @@ public:
     return true;
   }
 
+  /// 当前帧开始：此前帧的观测仍保留，当前帧的重复点只更新同一个 slot。
+  void beginFrame() { ++frame_epoch_; }
+
+  void insertFrame(const Eigen::Vector3f& pos, const Eigen::Vector3f& rgb,
+                   float quality = 1.0F) {
+    if (!enabled_) return;
+    Key key{
+      static_cast<int32_t>(std::floor(pos.x() * inv_)),
+      static_cast<int32_t>(std::floor(pos.y() * inv_)),
+      static_cast<int32_t>(std::floor(pos.z() * inv_))
+    };
+    auto it = map_.find(key);
+    if (it == map_.end()) {
+      if (map_.size() >= max_entries_) return;
+      it = map_.emplace(key, Entry{}).first;
+    }
+    Entry& e = it->second;
+    const auto c = std::array<uint8_t, 3>{clamp_u8(rgb.x()), clamp_u8(rgb.y()),
+                                          clamp_u8(rgb.z())};
+    if (e.frame == frame_epoch_ && e.count > 0) {
+      // 同帧同体素可能有几十个 LiDAR 点；只更新本帧 slot，不能把 K 个历史
+      // 位置全部覆盖成同一帧，否则“时间中位数”实际是单帧空间均值。
+      if (quality < e.frame_quality) return;
+      const int slot = (e.next + K - 1) % K;
+      for (int ch = 0; ch < 3; ++ch) e.rgbs[slot][ch] = c[ch];
+      e.frame_quality = quality;
+      return;
+    }
+    e.frame = frame_epoch_;
+    e.frame_quality = quality;
+    auto& r = e.rgbs[e.next];
+    r[0] = c[0]; r[1] = c[1]; r[2] = c[2];
+    e.next = static_cast<uint8_t>((e.next + 1) % K);
+    if (e.count < K) ++e.count;
+  }
+
+  /// 颜色冲突时：高梯度区域使用历史均值，其余区域使用历史中位数；
+  /// 当前色与历史一致时保留当前观测，避免整图被体素常色抹平。
+  bool adaptiveColorAt(const Eigen::Vector3f& pos, const Eigen::Vector3f& current,
+                       float image_grad, float high_grad,
+                       float disagree, Eigen::Vector3d& rgb) const {
+    if (!enabled_) return false;
+    const Key key{
+      static_cast<int32_t>(std::floor(pos.x() * inv_)),
+      static_cast<int32_t>(std::floor(pos.y() * inv_)),
+      static_cast<int32_t>(std::floor(pos.z() * inv_))
+    };
+    const auto it = map_.find(key);
+    if (it == map_.end() || it->second.count == 0) return false;
+    const Entry& e = it->second;
+    if (e.count < 2) {
+      rgb = Eigen::Vector3d(current.x(), current.y(), current.z());
+      return true;
+    }
+    Eigen::Vector3d med(median_ch(e, 0), median_ch(e, 1), median_ch(e, 2));
+    Eigen::Vector3d mean(mean_ch(e, 0), mean_ch(e, 1), mean_ch(e, 2));
+    const double d = (Eigen::Vector3d(current.x(), current.y(), current.z()) - med).norm();
+    // 不按低梯度无条件信任当前帧：黑色遮挡/错投影也常位于弱纹理区。
+    if (d < disagree) {
+      rgb = Eigen::Vector3d(current.x(), current.y(), current.z());
+    } else if (image_grad >= high_grad) {
+      rgb = mean;
+    } else {
+      rgb = med;
+    }
+    return true;
+  }
+
 private:
   struct Key {
     int32_t x, y, z;
@@ -113,8 +182,10 @@ private:
 
   struct Entry {
     uint8_t rgbs[K][3] = {};
-    uint8_t count     = 0;
-    uint8_t next      = 0;
+    uint64_t frame      = 0;
+    float frame_quality = -1.0F;
+    uint8_t count       = 0;
+    uint8_t next        = 0;
   };
 
   static uint8_t clamp_u8(float v) {
@@ -130,6 +201,14 @@ private:
     if (e.count & 1) return static_cast<double>(buf[mid]);
     return (static_cast<double>(buf[mid - 1]) + buf[mid]) * 0.5;
   }
+
+  double mean_ch(const Entry& e, int ch) const {
+    double sum = 0.0;
+    for (int i = 0; i < e.count; ++i) sum += e.rgbs[i][ch];
+    return sum / std::max<int>(1, e.count);
+  }
+
+  uint64_t frame_epoch_ = 0;
 
   float vs_      = 0.0f;
   float inv_     = 0.0f;

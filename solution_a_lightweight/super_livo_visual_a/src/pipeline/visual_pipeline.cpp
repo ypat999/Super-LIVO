@@ -788,7 +788,8 @@ void VisualPipeline::requestColoredMapSave() {
       };
       for (auto& p : seg.points) {
         Eigen::Vector3d rgb;
-        if (median_map_.colorAt(Eigen::Vector3f(p.x, p.y, p.z), rgb)) {
+        if (!opt_.adaptive_color_fusion &&
+            median_map_.colorAt(Eigen::Vector3f(p.x, p.y, p.z), rgb)) {
           p.r = c8(rgb.x());
           p.g = c8(rgb.y());
           p.b = c8(rgb.z());
@@ -857,7 +858,8 @@ void VisualPipeline::writeColoredSnapshot(std::deque<ColorSegment> segments) {
       }
       pcl::PointCloud<pcl::PointXYZRGB> cloud = std::move(seg.points);
       // color_resolved 的分片已在移交时刻回填过中位色，不再二次覆盖。
-      if (!seg.color_resolved && save_median_ && save_median_->enabled()) {
+      if (!seg.color_resolved && !opt_.adaptive_color_fusion && save_median_ &&
+          save_median_->enabled()) {
         for (auto& p : cloud.points) {
           Eigen::Vector3d rgb;
           if (save_median_->colorAt(Eigen::Vector3f(p.x, p.y, p.z), rgb)) {
@@ -916,7 +918,8 @@ void VisualPipeline::writeColoredSnapshot(std::deque<ColorSegment> segments) {
   }
 
   // 时间中位数：只回填颜色，几何/点数完全不动（避免体素化把点云变稀）。
-  if (save_median_ && save_median_->enabled()) {
+  // 自适应模式已在每帧累积时写入因果融合色，退出时不能再用全量中位数覆盖。
+  if (!opt_.adaptive_color_fusion && save_median_ && save_median_->enabled()) {
     const auto c8 = [](double v) {
       return static_cast<std::uint8_t>(std::clamp(v, 0.0, 255.0));
     };
@@ -935,9 +938,11 @@ void VisualPipeline::writeColoredSnapshot(std::deque<ColorSegment> segments) {
   if (pcl::io::savePCDFileBinary(path, save_buffer_) == 0) {
     log(LogLevel::kInfo, "彩色地图已保存: " + path + "（" +
                              std::to_string(save_buffer_.size()) + " 点，世界系" +
-                             ((save_median_ && save_median_->enabled())
-                                  ? "，时间中位数回填色"
-                                  : "") +
+                             ((opt_.adaptive_color_fusion && median_map_.enabled())
+                                  ? "，因果自适应融合色"
+                                  : ((save_median_ && save_median_->enabled())
+                                         ? "，时间中位数回填色"
+                                         : "")) +
                              "）");
   } else {
     logThrottled("pcd_save", 5000, LogLevel::kWarn, "保存 PCD 失败: " + path);
@@ -2336,7 +2341,7 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
     }
     map_points = &merged_highlight;
   }
-  accumulateColoredMap(*map_points, t_cloud, snap,
+  accumulateColoredMap(*map_points, t_cloud, snap, frame.image, T_wc_img,
                        (opt_.photo_refine &&
                         (opt_.photo_refine_geometry || opt_.photo_map_anchor))
                            ? &T_wl_use
@@ -2497,7 +2502,8 @@ void VisualPipeline::publishColoredCloud(
 
 void VisualPipeline::accumulateColoredMap(
     const std::vector<colorizer::ColoredPoint>& points, double stamp,
-    const ColorSnapshot& snap, const Eigen::Matrix4d* T_wl_override) {
+    const ColorSnapshot& snap, const cv::Mat& color_image,
+    const Eigen::Matrix4d& T_wc_img, const Eigen::Matrix4d* T_wl_override) {
   if (points.empty()) {
     return;
   }
@@ -2587,11 +2593,52 @@ void VisualPipeline::accumulateColoredMap(
   }
 
   // ---- 时间中位数：只统计颜色，几何仍按原逻辑全量 append ----
+  std::vector<Eigen::Vector3f> adaptive_rgb(points.size());
+  std::vector<std::uint8_t> adaptive_valid(points.size(), 0);
+  cv::Mat adaptive_gx, adaptive_gy;
+  Eigen::Matrix4d T_cw_adaptive = Eigen::Matrix4d::Identity();
+  const bool adaptive = opt_.adaptive_color_fusion && median_map_.enabled() &&
+                         !color_image.empty();
+  if (adaptive) {
+    cv::Mat gray;
+    cv::cvtColor(color_image, gray, cv::COLOR_BGR2GRAY);
+    cv::Sobel(gray, adaptive_gx, CV_32F, 1, 0, 3);
+    cv::Sobel(gray, adaptive_gy, CV_32F, 0, 1, 3);
+    T_cw_adaptive = T_wc_img.inverse();
+  }
   if (median_map_.enabled()) {
-    for (const auto& cp : points) {
+    median_map_.beginFrame();
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      const auto& cp = points[i];
       if (cp.quality <= 0.0F) continue;
       const Eigen::Vector3f pw = (R * cp.xyz.cast<double>() + t).cast<float>();
-      median_map_.insert(pw, cp.rgb);
+      if (adaptive) {
+        const Eigen::Vector4d pc =
+            T_cw_adaptive * pw.cast<double>().homogeneous();
+        if (pc.z() > 0.2) {
+          const double uf = opt_.colorizer.intrinsics.fx * pc.x() / pc.z() +
+                            opt_.colorizer.intrinsics.cx;
+          const double vf = opt_.colorizer.intrinsics.fy * pc.y() / pc.z() +
+                            opt_.colorizer.intrinsics.cy;
+          const int u = static_cast<int>(std::lround(uf));
+          const int v = static_cast<int>(std::lround(vf));
+          if (u >= 1 && v >= 1 && u < adaptive_gx.cols - 1 &&
+              v < adaptive_gx.rows - 1) {
+            const float grad = std::hypot(adaptive_gx.at<float>(v, u),
+                                          adaptive_gy.at<float>(v, u));
+            Eigen::Vector3d resolved;
+            // 必须在 insertFrame 之前查询：只允许使用此前帧的历史。
+            if (median_map_.adaptiveColorAt(
+                    pw, cp.rgb, grad, opt_.adaptive_high_grad,
+                    opt_.adaptive_disagree, resolved)) {
+              adaptive_rgb[i] = resolved.cast<float>();
+              adaptive_valid[i] = 1;
+            }
+          }
+        }
+      }
+      // 同帧同体素的多个点只更新一个历史 slot，避免单帧主导时间中位数。
+      median_map_.insertFrame(pw, cp.rgb, cp.quality);
     }
   }
 
@@ -2608,7 +2655,8 @@ void VisualPipeline::accumulateColoredMap(
   const float dedup_inv =
       opt_.map_dedup_voxel > 0.0F ? 1.0F / opt_.map_dedup_voxel : 0.0F;
   std::size_t added = 0;
-  for (const auto& cp : points) {
+  for (std::size_t cp_index = 0; cp_index < points.size(); ++cp_index) {
+    const auto& cp = points[cp_index];
     if (added >= room) {
       break;
     }
@@ -2632,9 +2680,9 @@ void VisualPipeline::accumulateColoredMap(
     q.x = pw.x();
     q.y = pw.y();
     q.z = pw.z();
-    q.r = clamp_u8(cp.rgb.x());
-    q.g = clamp_u8(cp.rgb.y());
-    q.b = clamp_u8(cp.rgb.z());
+    q.r = clamp_u8(adaptive_valid[cp_index] ? adaptive_rgb[cp_index].x() : cp.rgb.x());
+    q.g = clamp_u8(adaptive_valid[cp_index] ? adaptive_rgb[cp_index].y() : cp.rgb.y());
+    q.b = clamp_u8(adaptive_valid[cp_index] ? adaptive_rgb[cp_index].z() : cp.rgb.z());
     q.a = 255;
     colored_map_.push_back(q);
     ++added;
@@ -3023,7 +3071,8 @@ void VisualPipeline::saveColoredMap() {
     };
     for (auto& p : colored_map_.points) {
       Eigen::Vector3d rgb;
-      if (median_map_.colorAt(Eigen::Vector3f(p.x, p.y, p.z), rgb)) {
+      if (!opt_.adaptive_color_fusion &&
+          median_map_.colorAt(Eigen::Vector3f(p.x, p.y, p.z), rgb)) {
         p.r = c8(rgb.x());
         p.g = c8(rgb.y());
         p.b = c8(rgb.z());
@@ -3039,7 +3088,9 @@ void VisualPipeline::saveColoredMap() {
     pcd_saved_points_ = colored_map_.size();
     log(LogLevel::kInfo, "彩色地图已保存: " + path + "（" +
                              std::to_string(colored_map_.size()) + " 点，世界系" +
-                             (median_map_.enabled() ? "，时间中位数回填色" : "") +
+                             ((opt_.adaptive_color_fusion && median_map_.enabled())
+                                  ? "，因果自适应融合色"
+                                  : (median_map_.enabled() ? "，时间中位数回填色" : "")) +
                              (filtered > 0 ? ("，体素离群滤除 " + std::to_string(filtered) + " 点")
                                            : "") +
                              "）");
