@@ -1,9 +1,475 @@
-# solution_d_fastlivo2 — FAST-LIVO2 对照臂
+# solution_d_fastlivo2 — FAST-LIVO2 对照臂与 LIO/VIO 组合层
 
-把 `third_party/FAST-LIVO2-ROS2` 适配到本机（RK3588 + Livox MID360 + 海康 MV-CB013），
-作为与方案 A（`solution_a_lightweight`，Super-LIVO + 影子轨迹视觉修正）对照的官方
-FAST-LIVO2 紧耦合实现。目录结构仿照 A：只放「本机标定 / 启动方式 / 构建脚本」，
-算法源码仍留在 `third_party/FAST-LIVO2-ROS2`，不复制。
+算法源码和本机部署配置位于 `third_party/FAST-LIVO2-ROS2`；本目录保留拆分节点、
+消息/适配库、Super-LIO 桥、组合 launch 和对比实验入口。旧 `config/`、`launch/`、
+`scripts/` 路径以符号链接转发到 fork，原有命令仍可使用。
+
+## 拆分版快速开始
+
+```bash
+cd /home/ywj/git/Super-LIVO
+source /opt/ros/humble/setup.bash
+source "$HOME/fastlivo2_ws/install/setup.bash"  # 或包含 livox/vikit 的工作区
+
+# 先构建 fast_livo
+JOBS=2 bash third_party/FAST-LIVO2-ROS2/scripts/build_d.sh
+source solution_d_fastlivo2/ws/install/setup.bash
+
+# ws/src 不入库；为当前 clone 建立四个拆分包链接
+for p in fast_livo_split_msgs fast_livo_split visual_factor_adapters super_livo_split_bridge; do
+  ln -sfn "$PWD/solution_d_fastlivo2/ws_src/$p" \
+          "solution_d_fastlivo2/ws/src/$p"
+done
+
+# 构建 super_livo_split_bridge 前还需 source Super-LIO 及其依赖工作区；
+# 只构建 FL2/通用适配器时可从 --packages-select 中删除该包。
+# 例如：source third_party/Super-LIO/install/setup.bash
+cd solution_d_fastlivo2/ws
+colcon build --packages-select fast_livo_split_msgs fast_livo_split \
+  visual_factor_adapters super_livo_split_bridge \
+  --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release
+source install/setup.bash
+cd "$OLDPWD"
+
+# 真实 bag：必须按实际时钟域填写雷达钟-相机钟偏移
+BAG=/path/to/bag IMG_TIME_OFFSET=-205899321.184253 \
+  bash solution_d_fastlivo2/scripts/run_split_bag.sh 55
+```
+
+已验证（2026-12-06，banner4_one_ros2，2× 回放）：FL2 LIO 按原 LIVO 图像时刻
+切包并发布 `/lio/fl2/frame`；FL2 VIO 接收图像、LioFrame 和时间戳旁路，完成光度
+更新并创建视觉地图点。最后一次 35 s 回放（QoS override，输出目录
+`/tmp/fl2_split_review_final`）日志中 LIO 序列号至 350，VIO processed=92，
+no_points=0、bad_image=0、out_of_range=0；提前结束回放会截断计数，不应当作完整
+bag 的总帧数。这是**链路冒烟**，不是精度结论。当前代理 VIO 使用 `cloud-proxy`：
+消费逐帧点的世界坐标、法向和方差，但没有 FL2 完整八叉树平面
+`plane_var/radius`，因此不等价于原单体 VIO。`lio_source=ros` 的组合 launch 已验证
+参数读取与帧话题接线。Super-LIO 桥在同一 bag、相同 QoS override 下输出 694 个
+统一帧，FL2 VIO processed=565，no_pose=16、no_points=0、bad_image=0
+（`/tmp/fl2_super_vio_qos_check`）；这仍不是精度或视觉因子注入闭环验证。
+若手动 `ros2 bag play` 不加 `config/replay_qos.yaml`，本轮曾出现 Super-LIO 正常
+出帧而 VIO 收不到图像的情况；组合回放也应显式使用该 QoS 文件。
+
+2026-12-06 的本轮复测还观察到：同一 bag、同一 domain 下，播放器首条雷达/IMU 消息
+可能延迟约 40–90 s，IMU 初始化和首帧因此明显晚于播放器启动。短时间 `timeout`
+可能在首帧前终止，得到 `lio_last_frame=0`，不能据此判定节点不工作。判断时应
+同时看 `IMU Initials`、首个 `[split-lio] frame=` 和播放日志，并给足启动/回放
+时间。延长后的 `/tmp/fl2_split_full_after_fix16` 仍有 LIO/VIO 输出
+（最后 LIO frame=18、VIO processed=6，170 s 播放窗口结束），但这不是完整 bag
+统计，也不是精度结论。此延迟未归因到 QoS 深度：200000/200 的独立 Python
+IMU 订阅分别收到 3232/3239 条，Livox `CustomMsg` 订阅分别收到 361/375 帧
+（首包约 4.7 s），因此没有修改 fork 的订阅深度。
+
+故障隔离复测：真实 bag、VIO 从未启动时，LIO 在 30 s 内从 273 帧增至 456 帧；
+另一轮在 VIO 运行中 `SIGKILL`，随后 15 s 内 LIO 从 130 增至 208。真实 VIO
+重启后曾重新处理图像（`processed=1`），但样本很少。确定性合成测试使用
+`run_fault_probe.py --with-images --normal-points` 和缩小的帧历史，得到
+`stale=1`、`out_of_range=21`、`fresh_frame=1`、`recovered=1`，证明旧图不被
+钳制到最新位姿且新图可恢复处理；合成点/图像不用于精度结论。
+
+## 支持矩阵（第一版）
+
+| 组合 | 数据入口 | 因子/状态回注 | 当前状态 |
+| --- | --- | --- | --- |
+| 原 FL2 单体 | 原传感器同步 | 原 19 维 ESKF + 完整体素地图 | 保留为数值基线 |
+| FL2 LIO → FL2 VIO | `LioFrame` + 图像 | VIO 自身光度更新；LIO 状态由插值给定 | ROS 链路已跑通；cloud-proxy 降级 |
+| 外部 ROS LIO → FL2 VIO | `/lio/odom`、`/lio/cloud_world`、`/lio/degeneracy` | 无完整平面/协方差 | `ros_lio_frame_adapter`；cloud-proxy/none |
+| Super-LIO → 统一 LioFrame | `onLioOutput` 等进程内钩子 | 订阅统一 `VisualFactor`，按 sequence 去重并可选写入 ESKF | 实 bag 出帧并由 FL2 VIO 消费（694/565）；零/非零 6D 合成因子已实际注入且无 NaN；B 真实重投影因子本轮 `applied=205`、`rejected=11`、`stale=333`（trace 205/11/333），但新鲜度/时延和精度闭环仍需验证；默认关 |
+| A → 统一因子 | 推荐 `visual:=a_pipeline`：D 侧直接复用未修改的 A `VisualPipeline`、统一帧/图像和 `takeCorrection()`；兼容 `visual:=a` 仍配对 A app odom | 6 维位姿 delta，`body_frame=lidar` | 直接宿主不启动第二个 Super-LIO；只运行视觉定位，不运行彩色地图。真实 bag 的 published/applied 以本轮分组报告为准；不改 A 源码 |
+| B → 统一因子 | D 侧独立宿主复用未修改的 B `VisualPipeline`，订阅统一帧/图像/IMU/世界云 | m 维重投影因子，`body_frame=lidar` | 实 bag 曾产出并发布 507–665 个因子，桥收到 512/635；重复图像时间偏移已修复。B 异步处理落后于宿主当前时刻时会被 `stale` 拒绝；世界云输入和退化 QoS 已统一，不改 B app |
+| C → 统一因子 | D 侧独立宿主复用未修改的 C `VisualCPipeline` 与因子回调 | 默认用宿主 LIO 世界云按观测像素查询米制 camera-z 深度，再由各观测 `host_stamp` 的 `T_wi/T_ic` 生成固定世界点；`body_frame=imu`，由宿主按实际 `T_il` 转换 | 必须收到帧携带的显式 `T_il`；深度 miss/历史缺口/未来快照均计数并 fail-closed，不要求 C 自身 `scale_valid`，也不静默回退未验证 VIO rho。`c.depth_source=vio_unverified` 仅用于显式诊断；不改 C 主算法 |
+
+`pose_is` 只用于通用 ROS odom 适配器，必须按 `/lio/odom` 实际语义设置：
+`imu`=T_wi、`lidar`=T_wl、`robo`=T_wr（再由 `extrinsic.T_robo_imu` 还原 T_wi）。
+Super-LIO 进程内桥另用 `split.super_state_pose_is`。当前 Super-LIO 的 LIO
+残差、地图更新和 `world_cloud` 都直接执行 `T_state*p_lidar`，因此本接口默认
+`lidar`（即该状态在点云契约中按 `T_wl` 使用），并由公共转换生成
+`T_wi=T_wl*T_il^-1`。`/lio/odom` 额外应用 `odom_robo`，不能用来重新定义这个
+状态；`imu` 仅保留给确实输出 `T_wi` 且经过验证的 fork，并打印警告。
+`T_il` 定义为 LiDAR→IMU
+（`p_i=R_il p_l+t_il`），与 FL2 `extrinsic_R/extrinsic_T` 一致。
+Super-LIO 桥优先读取实际 `lio.extrinsic.lidar_imu=[t,R]`；`split.T_il` 仅在该
+参数不可用时作为后备。当前 `config/retail_lio.yaml` 的平移为
+`[0.04165,0.02326,-0.0284]`，与 Retail 官方 `avia.yaml` 一致；不要沿用其他序列
+或旧实验的外参副本。
+视觉因子 schema v2/v3 显式携带 `body_frame`；宿主可按实际 `T_il` 在
+imu/lidar 间等价转换。无法转换或外参无效时拒绝注入，不会静默施加错误杆臂。外部 LIO 的速度/bias/重力/19 维协方差默认不复制到 FL2，
+只有 `split.allow_external_full_state=true` 且字段确实匹配时才启用。
+外部 LIO 模式每帧以插值 `T_wi` 作为视觉线性化锚点，因此不等价于 FL2 的 IMU
+连续传播。诊断时可设 `split.vio_pose_update_en=false`：仍执行视觉跟踪、稀疏
+地图维护和 RGB 累积，但在 `processFrame()` 前后恢复同一 LIO 锚点，并停止发布
+VIO 位姿因子；该模式用于区分“几何/着色问题”和“视觉位姿更新问题”，不是新的
+定位算法。
+
+统一话题：默认 `/lio/fl2/frame`（`fast_livo_split_msgs/LioFrame`）、
+`/lio/visual_factor`（`VisualFactor`）。FL2 LIO 不再订阅第二份原始图像；
+独立的 `fl2_image_time_relay` 只转发图像 header + `img_time_offset`，不做解码，
+因此 VIO 停止不会中断 LIO 的图像切包。`fl2_vio_node` 仅在
+`split.publish_image_time:=true` 时才另行转发时间（默认 false，避免与中继重复）。
+`frame_topic`/`image_time_topic` 可通过 launch 参数配置。
+消息带 `schema_version`；`map_mode=none|cloud-proxy|point-vars|full-voxel`。
+跨 LIO 的 18/19 维状态不能直接复制。
+
+回放 6.4 GiB 图像 bag 时，脚本默认使用 `config/replay_qos.yaml`：
+LiDAR/IMU 保持 `reliable`（FL2 订阅请求 reliable），图像设为 `best_effort`、
+浅队列。可用 `QOS=/path/to/qos.yaml` 覆盖；设 `QOS=` 则不使用 override。
+不要把 LiDAR/IMU 改成 best-effort，否则 reliable 订阅会出现
+“incompatible QoS” 且收不到数据。
+
+组合入口（先按上文 source ROS、fastlivo2_ws 和 D 工作区）：
+
+```bash
+# FL2 LIO + FL2 降级 VIO
+ros2 launch "$PWD/solution_d_fastlivo2/launch/compose.launch.py" \
+  lio_source:=fl2 img_time_offset:=-205899321.184253
+
+# 外部已有 LIO：/lio/odom + 世界点云 -> 统一帧 -> FL2 VIO
+ros2 launch "$PWD/solution_d_fastlivo2/launch/compose.launch.py" \
+  lio_source:=ros frame_topic:=/lio/external/frame
+
+# Super-LIO 进程内桥（需 source Super-LIO 及其依赖工作区）
+# 注意：split_example.yaml 默认 frame_topic=/lio/fl2/frame；这里显式使用
+# /lio/superlio/frame，避免与其他 FL2 LIO 生产者同名。
+ros2 launch "$PWD/solution_d_fastlivo2/launch/compose.launch.py" \
+  lio_source:=superlio frame_topic:=/lio/superlio/frame \
+  super_lio_params_file:=/path/to/super_lio.yaml
+```
+
+`split.inject` 默认 `false`；打开前必须确认因子 `body_frame`、时间域、外参和
+信息矩阵口径。Super-LIO 与 FL2 通用宿主均支持 `inject:=true`（FL2 也接受
+`fl2_b_inject:=true`）；`lio_source=ros` 没有外部 ESKF 回注实现。桥按
+`(source, sequence)` 对已处理因子去重；schema/坐标系错误、
+过期和数值/更新拒绝只判定并记录一次，重复回调计入 `duplicate`。时间戳超前于
+宿主的因子暂不消费，等待 LIO 时间追上后重试。可用
+`split.only_source/min_sequence/max_sequence` 限制实验来源，并用
+`split.factor_trace_csv` 记录每次 `applied/rejected/stale/frame_mismatch/bad_schema/unsupported_kind`
+（`duplicate` 只进 stats，不重复写 trace）。
+B 导出器提交原始图像 header，因为 B pipeline 内部会加一次
+`super_livo_visual.img_time_offset`；重复相加会让位姿查询落到错误时刻。
+`compose.launch.py` 的 `visual:=a_pipeline|a|b|c` 可启动对应 D 侧导出器，但不会
+修改 A/B/C 主 app；`a_pipeline`/B/C 自身包含视觉 pipeline，只有兼容入口 `a`
+还需单独运行 A 主 app。`superlio` 组合默认用 `super_world_cloud:=true` 打开
+`lio.output.map`，否则 `onLioOutput` 没有世界云。当前不宣称跨宿主闭环精度等价
+于原方案。
+
+### Super-LIO × A/B/C 分组冒烟
+
+```bash
+BAG=/path/to/bag PLAY_SECONDS=55 RATE=2 CPUS=4-7 \
+ROS_DOMAIN_ID=171 GROUP_LIST='S0 SA SB SC' \
+  bash solution_d_fastlivo2/scripts/run_abc_groups.sh
+```
+
+S0 是无视觉注入基线；SA/SB/SC 分别启动 A 直接 correction、B 重投影、C host-ray
+导出并默认开启真实因子回注。`SEQ=banner4`（默认）使用 `lio_move`、move 相机标定和
+`-205899321.3040 s` 时钟偏移；`SEQ=retail` 使用 Retail 配置与 `+0.1 s`，并要求调用者
+提供真实 bag 路径。可用 `A_CFG/B_CFG/C_CFG/SUPER_CFG` 覆盖序列配置。`GROUP_LIST`
+选择要运行的组（不能用 Bash 保留变量 `GROUPS`）；各组 domain 为
+`ROS_DOMAIN_ID+1...`，CycloneDDS 下须全部不超过 232，脚本会在启动前检查。
+各组串行、独立 domain 和输出目录，生成 `manifest.txt`、`nodes.log`、
+`factor_trace.csv`、`export_trace.csv`（C 另兼容 `c_export_trace.csv`）、
+`pre_visual.tum`、`post_visual.tum`、`node_status.tsv`、`summary.json/md`。
+`INJECT=false` 可只测试导出；`EXTRA_SETUP='/path/a/setup.bash /path/b/setup.bash'`
+可在不修改共享 `solution_d_fastlivo2/ws/install` 的情况下叠加独立构建。脚本输出
+目录下的 `groups_summary.md` 汇总各组最后计数。
+
+2026-12-07 统一契约后的短窗证据（45 s 播放窗口、2×、独立 overlay）：
+SB `/tmp/unified_abcd_superfinalb_004444/SB` 为 published=268/applied=31/
+rejected=1/stale=165/duplicate=245；SC `/tmp/unified_abcd_superfinalc_004648/SC`
+为 published=0/rejected=6/depth_hit=2/depth_miss=184/future=19，失败原因在
+`export_trace.csv` 中明确为 `metric_depth_unavailable`/`future_snapshot`；
+S0 `/tmp/unified_abcd_superraw_004124/S0` 保存了独立 pre/post TUM。
+这些数字只证明适配、真实因子通路和可审计阻塞，**不证明注入安全、轨迹改善或
+精度提升**。更早的 2026-12-06 数值见
+`/home/ywj/slam_data/output/abc-combination/FINAL_GROUPS.md`，不能替代本轮验证。
+
+#### Retail_Street 全矩阵（2026-12-07）
+
+bag 为 `/home/ywj/slam_data/livo_bag/Retail_Street`。新增
+`config/retail_camera_intrinsic.yaml`（OpenCV FileStorage，1280×1024 全分辨率）
+和 `config/retail_fastcalib.txt`（官方 Rcl/Pcl）；A/B/C 的 `scale=0.5` 只应用
+一次。`START_OFFSET=20`、约 50–60 s 窗口、1× 回放；SC-start 单独从 0 s 起播
+100 s。计数取最后周期日志，trace 为实际落盘结果。
+
+| 组 | 宿主/视觉 | published | received | applied | rejected | stale | duplicate | 证据目录 `/tmp/...` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| S0 | Super / none | — | 0 | 0 | 0 | 0 | 0 | `unified_retail_super_022239/S0` |
+| SA-diag | Super / A | 236 | 236 | 217 | 0 | 0 | 169 | `unified_retail_super_sa_diag_032636/SA` |
+| SB | Super / B | 396 | 373 | 142 | 29 | 115 | 71 | `unified_retail_super_022239/SB` |
+| SC-start | Super / C | 11 | 11 | 2 | 5 | 4 | 396 | `unified_retail_super_sc_start_023702/SC` |
+| F0 | FL2 / none | — | 0 | 0 | 0 | 0 | 0 | `unified_retail_fl2_022913/F0` |
+| FV | FL2 / proxy VIO | — | 248 | 0 | 0 | 0 | 0 | `unified_retail_fl2_022913/FV` |
+| FA-diag | FL2 / A | 227 | 227 | 177 | 0 | 0 | 187 | `unified_retail_fl2_fa_closed2/FA` |
+| FB | FL2 / B | 445 | 395 | 91 | 7 | 125 | 145 | `unified_retail_fl2_023639/FB` |
+| FC | FL2 / C | 27 | 27 | 1 | 25 | 0 | 293 | `unified_retail_fl2_023639/FC` |
+| SV | Super / FL2 proxy VIO | — | 532 factors；543 frames | — | — | — | — | `unified_retail_super_vio_fixed` |
+
+`received` 是 LIO 宿主收到的视觉因子数；SV 的 frames 是 VIO 收到的 LioFrame 数，
+两者不是同一指标。SA/FA 使用**明确标记的诊断配置**：`visual.use_exposure_pose=false` 与
+`gate.assist_degeneracy=0.0`。前者避开当前 FL2/部分 Super 帧时间不能 bracket
+图像曝光时刻的问题；后者只在没有有效退化签名时允许视觉参与。其余跟踪、深度、
+重投影和更新门控未放宽，不能把这两组称为 A 默认配置结果。SC 从第 20 s 起播时
+只有 2 个地标、0 因子；从 bag 起点初始化后才得到上述 11 个发布。SC-start 的
+深度统计为 hit=160/miss=275、future=28；FC 为 hit=891/miss=502、future=185。
+C 的深度仍是最近扫描 + 像素半径的近似查询，不是完整遮挡重建。
+
+Super+FL2 proxy VIO 在修正话题覆盖后 received=543、processed=497、
+no_points=0，并写出 533 条 `vio_post.tum` 位姿；其轨迹与 Super LIO 差异明显，
+只证明独立 VIO 数据通路和基准输出存在，**不证明精度、尺度或紧耦合等价性**。
+无真值时所有 summary 均为 `no_groundtruth_poses`，不做 ATE 排名。
+
+本轮还修复了 `compose.launch.py` 的参数覆盖：未提供 `extra_params_file` 时用
+`config/empty_params.yaml` 占位，不再重复加载 `split_example.yaml` 并覆盖内联
+`frame_topic`；VIO 节点也加载最终额外参数。Super runner 通过最后写入的
+`final_overrides.yaml` 固定同一话题。多组复用同一 ROS domain 曾导致
+`Failed to find a free participant index`，后续每组使用独立 domain。
+
+### FL2 LIO + C 图像修正的彩色 PCD（2026-12-07）
+
+`lio_source:=fl2 visual:=c inject:=true enable_fl2_vio:=false` 已打通 C
+`c-host-rays` 因子到通用 FL2 pose6 宿主的通路。若还需要彩色地图，设置
+`rgb_pcd_path:=/path/to/FC_post_colored.pcd` 与
+`rgb_camera_intrinsic_yaml:=.../retail_camera_intrinsic.yaml`、
+`rgb_camera_scale:=0.5`。这会启动独立的 `fl2_lio_rgb_node`：只订阅 LioFrame、
+`/lio/fl2/post_visual_odom` 和原图，按 `image_cut_time` 匹配扫描、按
+`pose_time` 匹配 C 修正后的后验位姿，再将 `point_b` 投影并做 2 cm 体素平均。
+默认 `rgb_undistort:=true`，按同一份 OpenCV K/D 先去畸变再以针孔模型投影；
+`rgb_undistort:=false` 可复现 FL2 `camera.undistort_en=false` 的 raw 口径。
+它**不调用 VIO `processFrame()`、不发布 VIO pose factor**，因此不是
+superlio+FL2 proxy VIO，也不是原生 FL2 光度更新。`rgb_pcd_path` 非空时强制
+要求 `enable_fl2_vio:=false`。`lio_source:=superlio` 也可使用该入口：
+`rgb_pose_source:=auto` 会选择 `frame`，直接使用同一 `LioFrame` 的后验
+`T_wi`，不启动 FL2 VIO、不发布视觉因子；FL2 默认仍为 `odom`，读取
+`rgb_pose_topic` 的修正后轨迹。`rgb_pose_source:=frame|odom` 可显式覆盖。
+Super 图像偏移使用独立的 `visual_img_time_offset`（Retail 为 0.1 s），
+不会误用 FL2 跨时钟域的 `img_time_offset`。
+
+关键外参为 `T_ci=T_cl*T_il^-1`，其中 `T_cl` 是 fast-calib 的
+`p_c=Rcl*p_l+Pcl`，`T_il` 是 IMU←LiDAR。Retail 必须同时给 C exporter 正确的
+`split.T_il=[0.04165,0.02326,-0.0284]`；不能沿用 `split_example.yaml` 中
+其他序列的后备值。修正该配置后，raw `FC_c2` 的 seq=20 真实 applied（74 行，
+dp=0.000799 m、dr=8.88e-5 rad）；最终 undistorted `FC_c3` 有 seq=33/37 两个
+applied（40/332 行），dp 分别约 0.96/4.00 mm，dr 最大 3.10e-4 rad，pre/post
+TUM 同时间戳对账与之一致。其余 published 因子有 stale/观测不足。applied
+样本仍少且修正量为毫米级，**不能据此宣称 C 改善了最终着色精度**。
+
+复现脚本和逐组 PCD/trace/TUM 在
+`/home/ywj/slam_data/output/fl2_lio_c_rgb_20261207/`：
+
+```bash
+START=0 SECONDS=75 RATE=1 CPUS=4,5,6,7 \
+  bash /home/ywj/slam_data/output/fl2_lio_c_rgb_20261207/run_group.sh \
+  FC c3 195
+# 无 C 注入基线：
+START=0 SECONDS=75 RATE=1 CPUS=4,5,6,7 \
+  bash /home/ywj/slam_data/output/fl2_lio_c_rgb_20261207/run_group.sh \
+  F0 base3 196
+```
+
+PCD 为 `x y z rgb`（3×float32 + packed uint32 BGR）binary；退出 SIGINT 后
+保存。FL2 LIO 节点自身仍可能在退出段错误 `exit -11`，与 RGB 节点干净退出和
+PCD 写盘分开记录。当前严格扫描切刻匹配只覆盖部分图像，PCD 点数受回放速度、
+处理时延和覆盖窗口影响，不能跨运行直接作为颜色精度排名。
+
+`visual:=b` 时，`split.enable_body_color:=true` 会把统一帧的 `body_cloud` 送入
+B 的 `submitBodyCloud`；该点云是 FL2 已去畸变的 LiDAR 系扫描。默认仍为 false，
+普通因子组不累积彩色地图。`pcd.save_dir` 由组合 launch 显式设为 `output_dir`，
+`pcd.max_points` 必须大于 0；`pcd.save_interval_frames>0` 时每 N 个真正上色帧
+写一个增量 `colored_XXXXX.pcd`，节点退出时再写整图
+`super_livo_visual_b_colored.pcd`。D 导出器在 `rclcpp::spin` 返回后显式调用
+`shutdownAndSave()`，并报告 `color_frames/input/valid` 与 `cam_poses`；停止实验
+时应只向该次 `setsid` launch 的进程组发 SIGINT。旧日志若没有这些计数，不能用
+最终 PCD 点数反推逐帧上色率。
+
+可选 `split.cam_pose_topic`（launch 参数 `color_cam_pose_topic`）把独立 odom
+送入 B 的 **取色专用** `cam_pose_cache_`，不改变因子、定位轨迹或地图几何。
+`color_cam_pose_is_lidar:=false`（默认）时按最近统一帧的 `T_il` 将 T_wi 转为
+T_wl；为 true 时按 T_wl 直接使用。该路径要求 `color.cam_pose_for_map=false`，
+否则 B 也会把参考位姿用于世界点累积。若同时运行代理 VIO 与 B，必须显式设置
+`enable_fl2_vio:=true allow_b_vio:=true`；默认仍禁止 B+VIO，避免额外负载。
+这是诊断接口，不代表代理 VIO 已等价于原生 FL2 光度更新。
+
+本轮同 bag、同标定、`img_time_offset=visual_img_time_offset=0.1`、不注入视觉
+因子的端到端结果（仅最终 PCD 渲染代理，不是 GT 精度）：
+
+- 45 s 窗（bag 20–65 s）成功写出 PCD。基线 323 个着色帧，累计输入/有效点约
+  7.06M/4.35M；单帧约 1.37–1.43 万有效点，占输入约 61%。`patch_radius=1`、
+  `check_depth_edges=false`、`rotation_refine_enable=false`、相对
+  `depth_tolerance=0.02` 均未产生稳定的全图净收益；0.02 还降低覆盖。
+  `depth_tolerance` 的实现语义是 `point_depth <= visible_depth*(1+tol)`，
+  不是固定的 0.1 m。
+- 全序列回放实际覆盖到约 572.9 s（起点 437.9 s），但只完成 998 个着色帧，
+  少于 bag 的 1355 张图像，因此是“全时间跨度、非逐帧完整”的地图。在旧
+  t558.3–568.3 五视角，完整历史使 B 覆盖率达到 FL2 的约 98–99%（全图中位数
+  0.953 vs 0.966）；t558–565 的曝光匹配 MAE 与 FL2 接近，t568 是明显离群帧，
+  不能用中位数掩盖。短窗地图的地面/边缘覆盖差距主要受历史长度影响，不能直接
+  归因于单帧着色器。
+- `calib.zero_distortion:=true` 是 D/B 专用的图像口径诊断：强制 `cam_d=0`，
+  但 K 不变；默认 false。结果仅为中性或局部改善，不能据此宣称修复。
+- 代理 VIO 取色组有 `gap_too_large/no_pose`，且指标未优于 LIO 取色；不能作为
+  “FL2 原生 VIO 位姿已复现”的证据。相机时刻 ±40 ms 扫描没有统一最优偏移，
+  不支持全局修改 0.1 s。
+- 既有同扫描多视角评价中，FB pre/post 未固定图像位姿源时 RGB MAD 为
+  8.25/7.80；固定同一 `post_visual` 相机位姿源后，25 个 LIO scan 的 raw/LOV
+  平均差约 `+1.0e-5`（tilfix LOV mean delta=+9.57e-6），95% CI 为
+  `[0,+2.87e-5]`，0/25 scan 改善。此前“改善”来自 pre 缺帧造成的图像时刻插值支持不对称，不能解释
+  为视觉因子提高了着色精度。跨窗口、跨点集的 F0/FB 原始 MAD 不可直接排名。
+- **Review R1 外参修复后的唯一有效结果在 `evidence/tilfix/`。** 此前 scan
+  评价把已转到 IMU 的点与 `T_il=I` 的相机链组合，遗漏非零杆臂；所有 R1 前
+  的 F0/FB/FV/banner4 scan 数值作废，不能继续引用。现在每帧读取
+  `entry.extrinsic_il`，并用 recorded `T_wi` 与 world/body 点重建对账。
+- F0 离线同点集实验支持“图像时刻使用高频 IMU 传播位姿”：Retail 真正后段
+  （bag 65–98 s）42 scans、550.0 万共同观测的 LOV 为 28.239→21.651，平均
+  scan 差 −6.506，iid bootstrap 95% CI [−6.671,−6.339]、5-scan 时间块 CI
+  [−6.733,−6.268]，42/42 改善；后段过滤后的总观测 post/IMU 为 571.2 万/
+  570.5 万（约 −0.11%），不是增加。调参窗实际只有 29 个 scans、118 个共同
+  图像（早期缓存未覆盖完整 48 scans），LOV 21.167→17.241，29/29 改善。
+- banner4_one 同点集 36 scans、335.0 万共同观测的 LOV 为 29.472→28.608，
+  平均差 −0.740，iid CI [−0.906,−0.573]、5-scan 块 CI [−1.057,−0.419]，
+  32/36 改善；高纹理前 10% 平均 LOV 仍上升 0.343，不能外推为各层/各序列
+  同等收益。原生 FL2 VIO 的轨迹修正统计有效，但旧 native scan 索引缺少
+  `point_frame/extrinsic_il`，其颜色重算只能作为未证实坐标假设，不作验收证据。
+  全新 85 s 起播段和一次长跑后段出现轨迹发散，已作废；这些指标都是多视角
+  自一致性，不是绝对精度/ATE。
+- 在线 B 取色候选未通过覆盖守门：正常基线与 `imupose_090004` 的最终 PCD 为
+  357936/298619 点（−16.6%），后者有多个 `0/N` 上色帧；不得默认开启。
+  `cam_pose_for_map=false` 只保证地图累积走宿主 LIO，并不保证在线覆盖不变。
+
+#### 多视角评价器口径
+
+`scripts/color_accuracy.py` 评价世界点在原 bag 图像中的投影一致性，不读取
+PCD 中存储的 RGB 作为颜色真值。`color_accuracy_scan_multiview.py` 使用同一
+LioFrame 的 `(sequence, local_point_index, image_index)` 精确配对不同轨迹；
+扫描点世界坐标仍由各自 scan pose 重建，图像时刻位姿只决定投影。主要指标：
+
+- `raw_rgb_mean_abs/mad`：相对该点在所有视角中的平均 BGR 的误差，含自视角项；
+- `lov_rgb_mean_abs/mad`：留一视角误差，按 `(point, image)` **整组排除**该图像
+  的所有重复观测，再与其他图像的均值比较，避免自参考把投影改善写成收益；
+- `observation_points/images/observations_per_point_*`：实际有效覆盖；
+- `rejection_counts`：`pose_unavailable/behind_camera/outside_image/occluded`，
+  独立计数且不作为零误差进入均值；
+- 配对统计以 LIO scan 为重采样单位，输出方向一致率与 bootstrap 95% CI；不能把
+  数百万像素观测当作独立样本。
+
+常用参数：`--image-pose-name post_visual|imu_propagate|image_state`、
+`--image-pose-mode interpolate|nearest|exact`、`--pose-time-offset`（只影响位姿
+查询）、`--only-lio-cut-images`、`--max-image-dt`、`--max-pose-gap`、
+`--max-points-per-scan`、`--recompute`。`--image-cache` 必须覆盖所声称的完整
+时间窗；复用缓存前会按 `start/end` 过滤，但不会自动发现“缓存结束过早”，因此
+必须核对输出 `inputs` 和实际 `images` 数。大间隔 TUM 需显式放宽
+`--max-pose-gap 3.0`，不能把该值用于通常 10 Hz 的在线位姿安全门限。
+
+真实 PCD sanity 示例（需 source ROS 环境）：
+
+```bash
+python3 solution_d_fastlivo2/scripts/color_accuracy.py \
+  --pcd /path/to/map.pcd --tum /path/to/poses.txt \
+  --calib solution_d_fastlivo2/config/retail_camera_intrinsic.yaml \
+  --fast-calib solution_d_fastlivo2/config/retail_fastcalib.txt \
+  --bag /home/ywj/slam_data/livo_bag/Retail_Street \
+  --start-time 946685457.8 --end-time 946685465.8 \
+  --image-step 10 --max-images 8 --max-points 150000 --seed 7 \
+  --image-model raw --image-offset 0.1 --pose-max-gap 0.15 \
+  --t-il 0.04165 0.02326 -0.0284 \
+  --out /tmp/official_sanity.json
+python3 solution_d_fastlivo2/scripts/test_color_accuracy.py
+```
+
+`--image-model raw` 对原图施加 OpenCV 畸变投影；`undistorted` 先按同一 K/D
+去畸变再用针孔投影。`scale=0.5` 只应用一次。scan 评价从每帧
+`extrinsic_il` 取 IMU←LiDAR；独立 PCD CLI 需用 `--t-il` 显式指定已包含在
+世界点中的同一杆臂（Retail 为 `0.04165 0.02326 -0.0284`，banner4 为
+`0.011 0.02329 -0.04412`），未知时默认零杆臂只适用于确证重合的坐标系。
+按上述 Retail `T_il`，官方 PCD 在 offset 0.1 s 的 8 视角 sanity 结果为：raw
+288,899 条观测、276,396 条多视角观测，RGB MAD 6.0、mean abs 10.552830；
+undistorted 为 286,080/273,617，MAD 5.8333、mean abs 10.101585。offset
+0.0/0.2 s 的 raw MAD 为 14.5714/14.0，因此 0.1 s 仍是该短窗最优；重复运行
+JSON 的 SHA256 一致。官方地图/轨迹只作参考 sanity，不是独立真值，不做跨
+世界系 ATE 或跨窗口原始 MAD 排名。
+
+旧 native scan 索引若没有 `extrinsic_il/point_frame`，评价器默认拒绝猜测点所在
+坐标系；只有另行审计确认 NPZ 确为 IMU 系点后，才能显式使用
+`--legacy-body-is-imu`。旧 `FV_native6` 颜色数值未通过该审计，不能作为验收证据。
+
+复现配置、评测脚本和汇总位于
+`/home/ywj/slam_data/output/trae-debug/fl2-color-opt/repro/`；逐帧渲染和 JSON
+在该目录上一级的 `base002/`、`variants_own/`、`full_base_t558/`、
+`nodistort_own/`、`vio_own/`。机器可读汇总见 `summary.json`。
+FL2 LIO 节点在部分 SIGINT 回收中出现 exit -11，B 已正常保存；该退出段错误与
+着色指标分开记录，不能当作运行成功或数据完整的证明。
+
+`visual_img_time_offset` 与 FL2 的 `img_time_offset` 是两个参数：Super-LIO 与
+相机同钟时 A/B/C 通常用 `+0.1 s` 的采集补偿；FL2 跨时钟域回放时应使用与
+`frame.image_time` 一致的大偏移。A/B 在 pipeline 内加一次偏移，C 在提交图像前
+加一次，均不得重复相加。`enable_fl2_vio:=false` 可在 A/B/C 分组中关闭不必要的
+FL2 VIO。
+
+统一消息 schema v3 显式携带 `pose_time/image_cut_time`、图像原始/修正时刻、
+`host_pose_time`、`lio_sequence`、`update_level` 与 `depth_source`。宿主按
+`(source, sequence)` 去重，未来因子等待，stale/rejected/applied 终态只消费一次。
+更新等级必须按实填写：A/B/C 的重投影为 `iterative-reproj-6`，A 6D delta 与
+通用 FL2 pose6 为 `post-update-pose6`，代理 VIO 为 `proxy-photo19d`，原 FL2
+同进程光度更新为 `native-photo19d`。pose6 是更新后的位姿修正，不等价于完整
+19 维光度紧耦合，也不保证地图、IMU 前向链和下一帧锚点全部一致。
+
+FL2 与 Super-LIO 分别发布独立轨迹：`/lio/fl2/pre_visual_odom`、
+`/lio/fl2/post_visual_odom`（别名 `/lio/fl2/b_odom`）以及
+`/lio/superlio/pre_visual_odom`、`/lio/superlio/post_visual_odom`，child 均为
+`imu`。FL2 LIO 分拆节点另发 `/lio/fl2/image_state_odom`：时间戳为
+`measures.back().vio_time`，即 LIVO 图像切刻；但 split 模式跳过 `handleVIO()`，
+该状态只来自 `processImu()` 的 LIO 传播，**不包含原生 VIO 光度更新**。当
+VIO 分支的 `MeasureGroup.imu` 为空时，也不能把它当作已经完整积分到曝光时刻的
+高频位姿；未处理图像上的同名样本只是旧状态。它用于审计时间切刻，不等价于
+`/vio/odom_lidar` 或 `/LIVO2/imu_propagate`。Super-LIO 的 `pre` 在首次 `ExternalObserve`（LIO Observe 之后、视觉
+更新之前）发布；`post` 来自 `onLioOutput`，位于两次视觉更新、
+`ApplyDeltaCorrection` 和地图更新之后。FL2 代理 VIO 改发
+`/lio/fl2/visual_post_odom`，不再与 LIO 共用 `/aft_mapped_to_init`。FL2 pose6
+只写旋转/平移槽 0..5；曝光槽 6、速度、bias、重力保持原值，19×19 协方差更新
+保留。接受修正后会同步 `latest_ekf_state/latest_ekf_time/state_update_flg`，
+避免 IMU 前向链从修正前状态重锚。录制时应显式选择上述 topic，避免混合
+raw/post/VIO 轨迹。
+
+`lio_source=fl2` 可用 `inject:=true`（或兼容参数 `fl2_b_inject:=true`）启动通用
+因子宿主；它接受 A/B/C 的 pose6/m 维因子。`lio_source=ros` 仍只提供统一帧，
+不宣称支持外部 ESKF 回注。FL2 手工启动时必须同时设置 `img_time_offset`
+（图像时间中继与 LIO）和 `visual_img_time_offset`（A/B/C 提交图像）；只设置
+后者会导致 Data Cut 丢图、迟迟不出首帧。正确设置后，本轮
+`/tmp/unified_abcd_fl2_005255` 已出帧并 actual-applied B 因子 seq=1/2。
+FA/FC/VIO 与退出阶段信号仍需逐项验证，不能由 FB 单点结果外推全矩阵。
+
+## 对比统计
+
+```bash
+python3 solution_d_fastlivo2/scripts/record_trajectory.py \
+  --topic /aft_mapped_to_init --output /tmp/run/trajectory.tum
+python3 solution_d_fastlivo2/scripts/summarize_run.py /tmp/run \
+  --trajectory /tmp/run/trajectory.tum \
+  --groundtruth /path/to/groundtruth.tum   # 可选
+```
+
+汇总脚本解析 ANSI 污染日志、最后一帧序列号、VIO/桥/导出器计数与错误行。
+ATE 只做最近时间戳匹配，不插值、不做 SE3/Sim3 对齐；没有真值时明确报告
+`no_groundtruth_poses`，不把轨迹自一致性当作精度。
+
+## 目录
+
+```text
+solution_d_fastlivo2/
+├── config/split_example.yaml       # 外部 LIO/因子/外参/时间配置
+├── launch/compose.launch.py        # fl2 | ros | superlio 组合
+├── scripts/run_split_bag.sh        # 可复现 bag 冒烟 + manifest
+├── scripts/run_fault_probe.py      # 合成 LioFrame/图像故障探针（非精度输入）
+├── ws_src/
+│   ├── fast_livo_split_msgs/       # 版本化消息
+│   ├── fast_livo_split/            # 坐标/时间/因子、FL2/ROS 节点
+│   ├── super_livo_split_bridge/    # C++20 Super-LIO 桥
+│   └── visual_factor_adapters/     # A/B/C 快照转换
+└── ws/                             # colcon 产物（不入库）
+```
+
+---
+
+## 以下为原对照臂部署说明（路径已迁移）
 
 ## 目录
 
