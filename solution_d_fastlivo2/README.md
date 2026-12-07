@@ -93,8 +93,38 @@ Super-LIO 桥优先读取实际 `lio.extrinsic.lidar_imu=[t,R]`；`split.T_il` �
 `[0.04165,0.02326,-0.0284]`，与 Retail 官方 `avia.yaml` 一致；不要沿用其他序列
 或旧实验的外参副本。
 视觉因子 schema v2/v3 显式携带 `body_frame`；宿主可按实际 `T_il` 在
-imu/lidar 间等价转换。无法转换或外参无效时拒绝注入，不会静默施加错误杆臂。外部 LIO 的速度/bias/重力/19 维协方差默认不复制到 FL2，
+imu/lidar 间等价转换。无法转换或外参无效时拒绝注入，不会静默施加错误杆臂。
+`split.factor_time_mode=image`（默认）在因子曝光时刻的历史位姿上线性化，并用
+`imageErrorFromHostPerturbation()` 将残差/Jacobian 传输到当前扫描尾宿主状态；
+`host` 仅用于旧的“直接套到当前时刻”对照。当前 Super 的 `NavState.timestamp`
+已与校正后的图像/扫描时刻同域（Retail 实测 `438.794` 对 raw image `438.699`
++0.1 s），不得再次扣除 `img_time_offset`。Super 桥与 C 桥使用同一规则；
+`max_pose_gap_s` 限制插值空洞，查不到位姿时 fail-closed，不夹到最新帧。
+彩色累积默认优先使用宿主的 dense body 点云：`lio_source:=superlio` 时
+`rgb_dense_cloud_topic=auto` 展开为 `/lio/cloud_body_dense`。Super 的
+`pc_full` 不经过 `lio.sensor.filter_rate` 抽样（Retail 配置为 3），而
+`LioFrame.world_cloud` 来自抽样后的 `pc`；后者还受
+`lio.sensor.enable_downsample=true`、`voxel_fliter_size=0.1` 的配准体素滤波
+影响。dense 云只做输入距离/强度过滤，因此后者只作为 dense 未匹配时的回退。
+dense 云按 `NavState.timestamp` 在 20 ms 内匹配；独立 RGB 节点会短暂
+等待晚到的 dense 云，超时后回退，VIO 节点不阻塞视觉位姿更新。
+`rgb_dense_cloud_topic:=` 可关闭 dense 订阅。`split.rgb_voxel_size>0` 时按
+世界体素合并；设为 `0` 会保留每次成功投影（包括跨帧重复观测），不再去重。
+`split.rgb_max_depth_m<=0` 取消远距离上限，但仍要求相机坐标 `z>0` 且像素
+在图像内。Super 输入的 `lio.sensor.blind/maxrange/intensity_filter_en`
+决定 `pc_full` 本身，若要连近距离/超远/低反射率点也保留，必须在回放参数中
+另行覆盖；它们与 RGB 深度门限不是同一层过滤。
+
+外部 LIO 的速度/bias/重力默认不复制到 FL2，
 只有 `split.allow_external_full_state=true` 且字段确实匹配时才启用。
+`split.use_external_covariance=true` 时，FL2 自身 19×19 P 可直接采用；
+Super 的 18×18 P 或其降级 6×6 形式只取前 6×6 位姿块，经
+`T_wi=T_wl*T_il^-1` 的误差状态 Jacobian 变换后写入 FL2。位姿与其余状态的
+未知互协方差置零，但 FL2 自己的速度/曝光/bias/重力子块保留。P 缺失、非有限、
+严重不对称或位姿块非正定时不采用；此时位姿 6×6 回退到 `0.01I` 先验，
+有限的非位姿子块仍保留，不会把整份 19×19 P 重置成 `0.01I`。
+Super/C 桥按 `NavState.timestamp` 与雷达观测结束时间共同索引同一帧 P，
+允许 20 ms 内的有界最近匹配；运行日志会报告可用/缺失计数。
 外部 LIO 模式每帧以插值 `T_wi` 作为视觉线性化锚点，因此不等价于 FL2 的 IMU
 连续传播。诊断时可设 `split.vio_pose_update_en=false`：仍执行视觉跟踪、稀疏
 地图维护和 RGB 累积，但在 `processFrame()` 前后恢复同一 LIO 锚点，并停止发布

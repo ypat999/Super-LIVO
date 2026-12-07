@@ -1,0 +1,103 @@
+/**:
+  ros__parameters:
+    split:
+      # fl2: original LIO state; ros-lio: generic /lio/odom adapter;
+      # super-lio: in-process Super-LIO bridge.
+      lio_source: "fl2"
+      interface: "ros"
+      frame_topic: "/lio/fl2/frame"
+      image_time_topic: "/lio/fl2/image_time"
+      factor_topic: "/lio/visual_factor"
+      max_factor_age_s: 0.20
+      # FL2 reprojection factors were observed ~100-200 ms late. "image"
+      # linearizes at the interpolated image-time T_wi and transports H/b to
+      # the current host state; "host" reproduces the legacy behavior.
+      # Shared by FL2, Super and C hosts. image=linearize at the exposure-time
+      # pose and transport to the scan/host state; host=legacy direct update.
+      factor_time_mode: "image"
+      max_pose_gap_s: 0.25
+      # Independent D-side information multiplier; 1.0 preserves measurement
+      # noise/quality. B's est.visual_info_ratio is a cap, not a gain.
+      factor_info_scale: 1.0
+      # Optional per-factor correction rejection thresholds. 0 disables.
+      max_dx_rot_rad: 0.0
+      max_dx_pos_m: 0.0
+      # A/B/C use the image capture correction in the LIO clock domain. For
+      # Super-LIO + a camera on the same clock this is normally +0.1 s; FL2's
+      # cross-clock-domain value is supplied separately by launch/script.
+      visual_img_time_offset: 0.1
+      visual_auto_clock_align: false
+      body_cloud_topic: "/lio/cloud_body_dense"
+      # RGB dense matching tolerance/wait. compose.launch.py supplies the
+      # actual topic in its parameter override; do not pin it to empty here,
+      # because this file is loaded before the node's generated parameters.
+      rgb_dense_match_tol_s: 0.02
+      rgb_dense_wait_s: 1.0
+      # Only FL2's own 19D velocity/bias/gravity/covariance are copied by
+      # default. Enable only after verifying an external state has the exact
+      # same ordering and units; otherwise a diagonal prior is used.
+      allow_external_full_state: false
+      # FL2 19x19 is used directly when finite. For Super 18x18, or its degraded
+      # 6x6 form, only the pose block is transported through the lidar->IMU
+      # lever arm. Pose/non-pose cross terms are zeroed; VIO's own non-pose
+      # covariance and all velocity/bias/gravity nominal values are preserved.
+      # Missing/invalid/non-positive pose P falls back to the legacy 0.01 pose
+      # prior; the VIO non-pose block is retained when finite.
+      use_external_covariance: true
+      # false keeps the external/LIO pose anchor while still running visual
+      # tracking and map-point generation. Use for controlled RGB baselines;
+      # it also suppresses FL2 VIO pose-factor publication.
+      vio_pose_update_en: true
+      inject: false
+      # Current Super-LIO's observation/update and world_cloud use
+      # T_state*p_lidar, so NavState is the scan's T_wl for this interface.
+      # The bridge derives T_wi=T_wl*T_il^-1. Use imu only for a verified T_wi
+      # fork; /lio/odom separately applies odom_robo and is not this state.
+      super_state_pose_is: "lidar"
+      # Fallback only. The bridge prefers actual lio.extrinsic.lidar_imu when
+      # available; current Super-LIO Retail value is [-0.011,-0.02329,+0.04412].
+      T_il: [1.0, 0.0, 0.0, -0.011,
+             0.0, 1.0, 0.0, -0.02329,
+             0.0, 0.0, 1.0, 0.04412,
+             0.0, 0.0, 0.0, 1.0]
+
+    # The generic ROS adapter reads these at the node root.
+    # Current Super-LIO /lio/odom applies lio.extrinsic.odom_robo and is T_wr.
+    # Use "imu" for a verified T_wi, "lidar" for T_wl, "robo" for T_wr.
+    pose_is: "robo"
+    extrinsic:
+      T_robo_imu: [1.0, 0.0, 0.0, 0.0,
+                   0.0, 1.0, 0.0, 0.0,
+                   0.0, 0.0, 1.0, 0.0,
+                   0.0, 0.0, 0.0, 1.0]
+      T_il: [1.0, 0.0, 0.0, -0.011,
+             0.0, 1.0, 0.0, -0.02329,
+             0.0, 0.0, 1.0, 0.04412,
+             0.0, 0.0, 0.0, 1.0]
+    topics:
+      odom: "/lio/odom"
+      world_cloud: "/lio/cloud_world"
+      body_cloud: "/lio/cloud_body_dense"
+      degeneracy: "/lio/degeneracy"
+
+    # D-side A odom-delta exporter. /lio/imu/odom is T_wi; set a.pose_is=imu.
+    # The legacy lidar setting is only for an explicitly T_wl odometry source.
+    a:
+      reference_odom: "/lio/imu/odom"
+      corrected_odom: "/super_livo_visual_a/odom"
+      pose_is: "imu"
+      max_pair_gap_s: 0.03
+      sigma_rot_rad: 0.0017
+      sigma_pos_m: 0.005
+
+    # D-hosted A pipeline direct correction exporter.
+    a_pipeline:
+      sigma_rot_rad: 0.0017
+      sigma_pos_m: 0.005
+      quality: 1.0
+
+    # Shared by A/B/C independent pipeline exporters. Their algorithm parameters
+    # are loaded from the unchanged A/B/C YAML via compose.launch.py.
+    calib:
+      camera_intrinsic_yaml: "/home/ywj/git/Super-LIVO/config/camera_intrinsic.yaml"
+      fast_calib_result: "/home/ywj/git/Super-LIVO/third_party/FAST-Calib-ROS2/output/calib_result.txt"

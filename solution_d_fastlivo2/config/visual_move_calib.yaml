@@ -1,0 +1,35 @@
+%YAML:1.0
+---
+# D-side A/B/C calibration source for banner4/test20261118 move sequences.
+# Values mirror config/camera_move.yaml and the holefix Rcl/Pcl in
+# visual_a_move.yaml. OpenCV FileStorage requires the mapping/node structure.
+image_width: 1280
+image_height: 1024
+camera_matrix: !!opencv-matrix
+  rows: 3
+  cols: 3
+  dt: d
+  data: [708.63125924497740, 0.0, 644.49372682521789,
+         0.0, 708.71513587278127, 495.88359175254533,
+         0.0, 0.0, 1.0]
+dist_coeffs: !!opencv-matrix
+  rows: 1
+  cols: 4
+  dt: d
+  data: [0.054466418090825280, -0.045147373415016401,
+         0.0000085461102120314711, 0.0010486594840736336]
+fx: 708.63125924497740
+fy: 708.71513587278127
+cx: 644.49372682521789
+cy: 495.88359175254533
+k1: 0.054466418090825280
+k2: -0.045147373415016401
+p1: 0.0000085461102120314711
+p2: 0.0010486594840736336
+
+# T_cl: p_cam=Rcl*p_lidar+Pcl. These fields document the same extrinsic;
+# loadFastCalib reads visual_move_fastcalib.txt instead.
+Rcl: [-0.017100, -0.999833, -0.006427,
+      0.482159, -0.002615, -0.876080,
+      0.875917, -0.018080,  0.482123]
+Pcl: [0.027840, -0.172288, -0.047550]

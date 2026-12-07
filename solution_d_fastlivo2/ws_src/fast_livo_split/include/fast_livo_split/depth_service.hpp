@@ -1,0 +1,426 @@
+#pragma once
+
+// Independent, header-only metric-depth geometry for host LIO world clouds.
+//
+// Conventions:
+//   * T_wc maps points from the camera frame c to the world frame w.
+//   * T_wb * T_bc = T_wc.
+//   * A camera point is p_c = (x, y, z), where z is the optical-axis depth
+//     in metres. z is NOT the Euclidean distance from the camera centre.
+//   * The pinhole projection is u = fx*x/z + cx, v = fy*y/z + cy.
+//
+// The lookup is deliberately simple: every world point is scanned once and
+// the nearest z among projections inside the requested pixel radius wins.
+// It is a local nearest-neighbour/z-buffer approximation, not a full
+// occlusion-aware reconstruction.
+
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <Eigen/Geometry>
+
+namespace fast_livo_split {
+
+struct DepthSample {
+  bool valid = false;
+  double z = 0.0;
+  double variance = 0.0;
+  double stamp = 0.0;
+  double host_stamp = 0.0;
+  std::string source;
+  std::string reason;
+};
+
+struct CameraIntrinsics {
+  double fx = 0.0;
+  double fy = 0.0;
+  double cx = 0.0;
+  double cy = 0.0;
+};
+
+struct DepthOptions {
+  // Maximum Euclidean distance in pixels between the query pixel and a
+  // projected cloud point. Zero permits only the exact projection.
+  double max_pixel_radius = 2.0;
+
+  // Inclusive optical-axis depth limits in metres. max_depth may be infinity.
+  double min_depth = 0.0;
+  double max_depth = std::numeric_limits<double>::infinity();
+
+  // Optional image bounds. When set, a projected point must be inside
+  // [0, width - 1] x [0, height - 1] before it can be considered.
+  std::optional<int> image_width;
+  std::optional<int> image_height;
+};
+
+// Provenance copied into successful and unsuccessful samples.
+struct DepthMetadata {
+  double variance = 0.0;
+  double stamp = 0.0;
+  double host_stamp = 0.0;
+  std::string source = "lio_scan";
+};
+
+namespace depth_service_detail {
+
+inline bool allFinite(const Eigen::Isometry3d& T) {
+  return T.matrix().allFinite();
+}
+
+inline DepthSample makeSample(bool valid, const std::string& reason,
+                              const DepthMetadata& metadata, double z = 0.0) {
+  DepthSample sample;
+  sample.valid = valid;
+  sample.z = z;
+  sample.variance = metadata.variance;
+  sample.stamp = metadata.stamp;
+  sample.host_stamp = metadata.host_stamp;
+  sample.source = metadata.source;
+  sample.reason = reason;
+  return sample;
+}
+
+inline DepthSample failure(const std::string& reason,
+                           const DepthMetadata& metadata) {
+  return makeSample(false, reason, metadata);
+}
+
+inline bool validateIntrinsics(const CameraIntrinsics& K,
+                               const DepthMetadata& metadata,
+                               DepthSample& error) {
+  if (!std::isfinite(K.fx) || !std::isfinite(K.fy) ||
+      !std::isfinite(K.cx) || !std::isfinite(K.cy)) {
+    error = failure("non_finite", metadata);
+    return false;
+  }
+  if (!(K.fx > 0.0) || !(K.fy > 0.0)) {
+    error = failure("invalid_input", metadata);
+    return false;
+  }
+  return true;
+}
+
+inline bool validateOptions(const DepthOptions& options,
+                            const DepthMetadata& metadata,
+                            DepthSample& error) {
+  if (!std::isfinite(options.max_pixel_radius) ||
+      !std::isfinite(options.min_depth) || std::isnan(options.max_depth)) {
+    error = failure("non_finite", metadata);
+    return false;
+  }
+  if (options.max_pixel_radius < 0.0 || options.min_depth < 0.0 ||
+      options.max_depth < options.min_depth ||
+      (options.image_width && *options.image_width <= 0) ||
+      (options.image_height && *options.image_height <= 0)) {
+    error = failure("invalid_input", metadata);
+    return false;
+  }
+  return true;
+}
+
+inline bool insideImage(double u, double v, const DepthOptions& options) {
+  if (options.image_width &&
+      (u < 0.0 || u > static_cast<double>(*options.image_width - 1))) {
+    return false;
+  }
+  if (options.image_height &&
+      (v < 0.0 || v > static_cast<double>(*options.image_height - 1))) {
+    return false;
+  }
+  return true;
+}
+
+}  // namespace depth_service_detail
+
+// Look up metric optical-axis depth at a measured pixel.
+//
+// world_points are fixed world-frame LIO points. Non-finite individual points
+// are skipped. If there is no winner, reason is one of:
+// non_finite, no_points, behind_camera, out_of_range, no_projection_hit.
+inline DepthSample depthFromWorldCloud(
+    const std::vector<Eigen::Vector3d>& world_points,
+    const Eigen::Isometry3d& T_wc, const Eigen::Vector2d& pixel,
+    const CameraIntrinsics& K, const DepthOptions& options = DepthOptions(),
+    const DepthMetadata& metadata = DepthMetadata()) {
+  using namespace depth_service_detail;
+
+  if (!allFinite(T_wc) || !pixel.allFinite()) {
+    return failure("non_finite", metadata);
+  }
+  DepthSample error;
+  if (!validateIntrinsics(K, metadata, error) ||
+      !validateOptions(options, metadata, error)) {
+    return error;
+  }
+  if (world_points.empty()) return failure("no_points", metadata);
+  if (!insideImage(pixel.x(), pixel.y(), options)) {
+    return failure("no_projection_hit", metadata);
+  }
+
+  const Eigen::Isometry3d T_cw = T_wc.inverse();
+
+  std::size_t finite_camera_points = 0;
+  std::size_t behind_points = 0;
+  std::size_t range_rejected_points = 0;
+  std::size_t depth_candidates = 0;
+  double best_z = std::numeric_limits<double>::infinity();
+
+  for (const Eigen::Vector3d& p_w : world_points) {
+    if (!p_w.allFinite()) continue;
+    const Eigen::Vector3d p_c = T_cw * p_w;
+    if (!p_c.allFinite()) continue;
+    ++finite_camera_points;
+
+    const double z = p_c.z();
+    if (!(z > 0.0)) {
+      ++behind_points;
+      continue;
+    }
+    if (z < options.min_depth || z > options.max_depth) {
+      ++range_rejected_points;
+      continue;
+    }
+    ++depth_candidates;
+
+    const double u = K.fx * p_c.x() / z + K.cx;
+    const double v = K.fy * p_c.y() / z + K.cy;
+    if (!std::isfinite(u) || !std::isfinite(v) ||
+        !insideImage(u, v, options)) {
+      continue;
+    }
+    if (std::hypot(u - pixel.x(), v - pixel.y()) <=
+            options.max_pixel_radius &&
+        z < best_z) {
+      best_z = z;
+    }
+  }
+
+  if (std::isfinite(best_z)) return makeSample(true, "", metadata, best_z);
+  if (finite_camera_points == 0) return failure("non_finite", metadata);
+  if (depth_candidates == 0) {
+    if (range_rejected_points > 0) return failure("out_of_range", metadata);
+    if (behind_points > 0) return failure("behind_camera", metadata);
+    return failure("no_projection_hit", metadata);
+  }
+  return failure("no_projection_hit", metadata);
+}
+
+// Scalar-intrinsics convenience overload.
+inline DepthSample depthFromWorldCloud(
+    const std::vector<Eigen::Vector3d>& world_points,
+    const Eigen::Isometry3d& T_wc, const Eigen::Vector2d& pixel, double fx,
+    double fy, double cx, double cy,
+    const DepthOptions& options = DepthOptions(),
+    const DepthMetadata& metadata = DepthMetadata()) {
+  return depthFromWorldCloud(world_points, T_wc, pixel,
+                             CameraIntrinsics{fx, fy, cx, cy}, options,
+                             metadata);
+}
+
+// Camera-ray query. The ray may be a unit bearing, a z=1 plane ray, or any
+// finite pinhole ray with positive z; only x/z and y/z are used for projection.
+inline DepthSample depthFromWorldCloud(
+    const std::vector<Eigen::Vector3d>& world_points,
+    const Eigen::Isometry3d& T_wc, const Eigen::Vector3d& ray_camera,
+    const CameraIntrinsics& K, const DepthOptions& options = DepthOptions(),
+    const DepthMetadata& metadata = DepthMetadata()) {
+  using namespace depth_service_detail;
+  DepthSample error;
+  if (!allFinite(T_wc) || !ray_camera.allFinite()) {
+    return failure("non_finite", metadata);
+  }
+  if (!validateIntrinsics(K, metadata, error) ||
+      !validateOptions(options, metadata, error)) {
+    return error;
+  }
+  if (!(ray_camera.z() > 0.0)) {
+    return failure("behind_camera", metadata);
+  }
+  const double u = K.fx * ray_camera.x() / ray_camera.z() + K.cx;
+  const double v = K.fy * ray_camera.y() / ray_camera.z() + K.cy;
+  if (!std::isfinite(u) || !std::isfinite(v)) {
+    return depth_service_detail::failure("non_finite", metadata);
+  }
+  return depthFromWorldCloud(world_points, T_wc, Eigen::Vector2d(u, v), K,
+                             options, metadata);
+}
+
+inline DepthSample depthFromWorldCloud(
+    const std::vector<Eigen::Vector3d>& world_points,
+    const Eigen::Isometry3d& T_wc, const Eigen::Vector3d& ray_camera, double fx,
+    double fy, double cx, double cy,
+    const DepthOptions& options = DepthOptions(),
+    const DepthMetadata& metadata = DepthMetadata()) {
+  return depthFromWorldCloud(world_points, T_wc, ray_camera,
+                             CameraIntrinsics{fx, fy, cx, cy}, options,
+                             metadata);
+}
+
+// T_wb/T_bc convenience forms: T_wc = T_wb * T_bc.
+inline DepthSample depthFromWorldCloud(
+    const std::vector<Eigen::Vector3d>& world_points,
+    const Eigen::Isometry3d& T_wb, const Eigen::Isometry3d& T_bc,
+    const Eigen::Vector2d& pixel, const CameraIntrinsics& K,
+    const DepthOptions& options = DepthOptions(),
+    const DepthMetadata& metadata = DepthMetadata()) {
+  return depthFromWorldCloud(world_points, T_wb * T_bc, pixel, K, options,
+                             metadata);
+}
+
+inline DepthSample depthFromWorldCloud(
+    const std::vector<Eigen::Vector3d>& world_points,
+    const Eigen::Isometry3d& T_wb, const Eigen::Isometry3d& T_bc,
+    const Eigen::Vector2d& pixel, double fx, double fy, double cx, double cy,
+    const DepthOptions& options = DepthOptions(),
+    const DepthMetadata& metadata = DepthMetadata()) {
+  return depthFromWorldCloud(world_points, T_wb, T_bc, pixel,
+                             CameraIntrinsics{fx, fy, cx, cy}, options,
+                             metadata);
+}
+
+inline DepthSample depthFromWorldCloud(
+    const std::vector<Eigen::Vector3d>& world_points,
+    const Eigen::Isometry3d& T_wb, const Eigen::Isometry3d& T_bc,
+    const Eigen::Vector3d& ray_camera, const CameraIntrinsics& K,
+    const DepthOptions& options = DepthOptions(),
+    const DepthMetadata& metadata = DepthMetadata()) {
+  return depthFromWorldCloud(world_points, T_wb * T_bc, ray_camera, K, options,
+                             metadata);
+}
+
+inline DepthSample depthFromWorldCloud(
+    const std::vector<Eigen::Vector3d>& world_points,
+    const Eigen::Isometry3d& T_wb, const Eigen::Isometry3d& T_bc,
+    const Eigen::Vector3d& ray_camera, double fx, double fy, double cx,
+    double cy, const DepthOptions& options = DepthOptions(),
+    const DepthMetadata& metadata = DepthMetadata()) {
+  return depthFromWorldCloud(world_points, T_wb, T_bc, ray_camera,
+                             CameraIntrinsics{fx, fy, cx, cy}, options,
+                             metadata);
+}
+
+// Convert a camera ray and optical-axis depth z to a fixed world point.
+//
+// For ANY ray with nonzero positive z (including a unit bearing), the camera
+// point is:
+//     p_c = ray * (z / ray.z())
+// so p_c.z() == z. In particular, do NOT use bearing.normalized() * z here:
+// for a unit bearing that would make the optical-axis depth z*bearing.z().
+// Returns false with reason non_finite/behind_camera/out_of_range on invalid
+// input. On failure p_w is set to NaN.
+inline bool worldPointFromBearingAndCameraZ(
+    const Eigen::Isometry3d& T_wc, const Eigen::Vector3d& ray_camera,
+    double depth_z, Eigen::Vector3d& p_w, std::string* reason = nullptr) {
+  const auto fail = [&](const char* why) {
+    p_w.setConstant(std::numeric_limits<double>::quiet_NaN());
+    if (reason) *reason = why;
+    return false;
+  };
+  if (!depth_service_detail::allFinite(T_wc) || !ray_camera.allFinite() ||
+      !std::isfinite(depth_z)) {
+    return fail("non_finite");
+  }
+  if (!(ray_camera.z() > 0.0)) return fail("behind_camera");
+  if (!(depth_z > 0.0)) return fail("out_of_range");
+
+  const Eigen::Vector3d p_c = ray_camera * (depth_z / ray_camera.z());
+  p_w = T_wc * p_c;
+  if (!p_w.allFinite()) return fail("non_finite");
+  if (reason) reason->clear();
+  return true;
+}
+
+// Value-returning convenience overload. Invalid inputs yield an all-NaN p_w.
+inline Eigen::Vector3d worldPointFromBearingAndCameraZ(
+    const Eigen::Isometry3d& T_wc, const Eigen::Vector3d& ray_camera,
+    double depth_z) {
+  Eigen::Vector3d p_w;
+  std::string reason;
+  if (!worldPointFromBearingAndCameraZ(T_wc, ray_camera, depth_z, p_w,
+                                        &reason)) {
+    p_w.setConstant(std::numeric_limits<double>::quiet_NaN());
+  }
+  return p_w;
+}
+
+// Direct conversion for a ray already expressed on the normalized z=1 image
+// plane, e.g. ray=((u-cx)/fx, (v-cy)/fy, 1). Here p_c=ray*depth_z exactly.
+// Rays whose z is not 1 are rejected to prevent accidentally mixing this
+// convention with a unit bearing.
+inline bool worldPointFromZ1RayAndCameraZ(
+    const Eigen::Isometry3d& T_wc, const Eigen::Vector3d& ray_z1,
+    double depth_z, Eigen::Vector3d& p_w, std::string* reason = nullptr) {
+  const auto fail = [&](const char* why) {
+    p_w.setConstant(std::numeric_limits<double>::quiet_NaN());
+    if (reason) *reason = why;
+    return false;
+  };
+  if (!depth_service_detail::allFinite(T_wc) || !ray_z1.allFinite() ||
+      !std::isfinite(depth_z)) {
+    return fail("non_finite");
+  }
+  if (!(depth_z > 0.0)) return fail("out_of_range");
+  if (std::abs(ray_z1.z() - 1.0) > 1e-12) return fail("invalid_input");
+
+  p_w = T_wc * (ray_z1 * depth_z);
+  if (!p_w.allFinite()) return fail("non_finite");
+  if (reason) reason->clear();
+  return true;
+}
+
+// Radial-range convention: range_m is Euclidean distance along the bearing,
+// not optical-axis z. Therefore p_c=bearing.normalized()*range_m. Use this
+// only when the supplied depth truly is ray length/range.
+inline bool worldPointFromBearingAndRange(
+    const Eigen::Isometry3d& T_wc, const Eigen::Vector3d& bearing,
+    double range_m, Eigen::Vector3d& p_w, std::string* reason = nullptr) {
+  const auto fail = [&](const char* why) {
+    p_w.setConstant(std::numeric_limits<double>::quiet_NaN());
+    if (reason) *reason = why;
+    return false;
+  };
+  if (!depth_service_detail::allFinite(T_wc) || !bearing.allFinite() ||
+      !std::isfinite(range_m)) {
+    return fail("non_finite");
+  }
+  if (!(bearing.z() > 0.0) || !(bearing.norm() > 0.0) ||
+      !std::isfinite(bearing.norm())) {
+    return fail("behind_camera");
+  }
+  if (!(range_m > 0.0)) return fail("out_of_range");
+
+  p_w = T_wc * (bearing.normalized() * range_m);
+  if (!p_w.allFinite()) return fail("non_finite");
+  if (reason) reason->clear();
+  return true;
+}
+
+inline bool worldPointFromBearingAndCameraZ(
+    const Eigen::Isometry3d& T_wb, const Eigen::Isometry3d& T_bc,
+    const Eigen::Vector3d& ray_camera, double depth_z,
+    Eigen::Vector3d& p_w, std::string* reason = nullptr) {
+  return worldPointFromBearingAndCameraZ(T_wb * T_bc, ray_camera, depth_z,
+                                         p_w, reason);
+}
+
+inline bool worldPointFromZ1RayAndCameraZ(
+    const Eigen::Isometry3d& T_wb, const Eigen::Isometry3d& T_bc,
+    const Eigen::Vector3d& ray_z1, double depth_z, Eigen::Vector3d& p_w,
+    std::string* reason = nullptr) {
+  return worldPointFromZ1RayAndCameraZ(T_wb * T_bc, ray_z1, depth_z, p_w,
+                                       reason);
+}
+
+inline bool worldPointFromBearingAndRange(
+    const Eigen::Isometry3d& T_wb, const Eigen::Isometry3d& T_bc,
+    const Eigen::Vector3d& bearing, double range_m, Eigen::Vector3d& p_w,
+    std::string* reason = nullptr) {
+  return worldPointFromBearingAndRange(T_wb * T_bc, bearing, range_m, p_w,
+                                       reason);
+}
+
+}  // namespace fast_livo_split

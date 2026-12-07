@@ -1,0 +1,17 @@
+# ros2 bag play --qos-profile-overrides-path.
+# FL2 LiDAR/IMU subscriptions request RELIABLE, so these two must remain
+# reliable unless the source code QoS is deliberately changed. The split LIO
+# does not subscribe to images; only the VIO consumes the image stream with a
+# shallow best-effort queue, avoiding reliable large-image backpressure.
+/livox/lidar:
+  reliability: reliable
+  history: keep_last
+  depth: 20
+/livox/imu:
+  reliability: reliable
+  history: keep_last
+  depth: 200
+/left_camera/image:
+  reliability: best_effort
+  history: keep_last
+  depth: 5
