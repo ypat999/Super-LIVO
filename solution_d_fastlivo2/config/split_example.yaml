@@ -48,6 +48,11 @@
       # tracking and map-point generation. Use for controlled RGB baselines;
       # it also suppresses FL2 VIO pose-factor publication.
       vio_pose_update_en: true
+      # lio: colored scan geometry stays at each scan's own LIO world pose,
+      # matching native FL2's pcl_w_wait_pub. VIO still supplies the camera
+      # pose for projection. vio: experimental rigid application of the
+      # image-time VIO correction to each whole scan (can create double walls).
+      rgb_geometry_pose: "lio"
       inject: false
       # Current Super-LIO's observation/update and world_cloud use
       # T_state*p_lidar, so NavState is the scan's T_wl for this interface.

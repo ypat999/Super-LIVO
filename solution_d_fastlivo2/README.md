@@ -114,6 +114,13 @@ dense 云按 `NavState.timestamp` 在 20 ms 内匹配；独立 RGB 节点会短�
 在图像内。Super 输入的 `lio.sensor.blind/maxrange/intensity_filter_en`
 决定 `pc_full` 本身，若要连近距离/超远/低反射率点也保留，必须在回放参数中
 另行覆盖；它们与 RGB 深度门限不是同一层过滤。
+Super/FL2 proxy VIO 的 `split.rgb_geometry_pose` 默认 `lio`：每帧彩色点使用
+该扫描自己的 LIO 世界位姿，VIO 只提供相机投影位姿，与原版 FL2 保留
+`pcl_w_wait_pub` 的 LIO 世界坐标一致。`vio` 是实验模式，会把图像时刻的 VIO
+修正刚性应用到整圈扫描；修正随帧变化时可能产生双表面。
+Super/C 的 `GetCov()` 返回临时 float 矩阵，必须经
+`materializeCovarianceDouble()` 立即转成拥有数据的 `MatrixXd`；不要用
+`auto P = GetCov().cast<double>()` 保存引用已销毁临时对象的惰性表达式。
 
 外部 LIO 的速度/bias/重力默认不复制到 FL2，
 只有 `split.allow_external_full_state=true` 且字段确实匹配时才启用。

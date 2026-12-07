@@ -93,6 +93,11 @@ class ProxyVioNode {
     pcd_min_observations_ = static_cast<size_t>(
         node_->declare_parameter<int>("split.vio_pcd_min_observations", 1));
     rgb_pcd_path_ = node_->declare_parameter<std::string>("split.rgb_pcd_path", "");
+    rgb_geometry_pose_ = node_->declare_parameter<std::string>(
+        "split.rgb_geometry_pose", "lio");
+    if (rgb_geometry_pose_ != "lio" && rgb_geometry_pose_ != "vio") {
+      throw std::runtime_error("split.rgb_geometry_pose must be lio or vio");
+    }
     const std::string rgb_dense_topic = node_->declare_parameter<std::string>(
         "split.rgb_dense_cloud_topic", "");
     rgb_dense_tol_ = node_->declare_parameter<double>(
@@ -668,14 +673,17 @@ class ProxyVioNode {
       if (scan_dt <= 0.05) {
         // processFrame() converts its in-place input to grayscale. FL2 keeps
         // the pre-conversion BGR image in img_rgb; use it for projection.
-        // T_ref is the image-time LIO anchor, whereas world_cloud was built
-        // at THIS scan's pose. Carry the VIO delta into the scan frame:
-        // T_out = T_vio * T_ref^-1 * T_scan_lio. With zero VIO correction,
-        // original world points remain exactly in their LIO map locations.
         const Eigen::Isometry3d T_scan_lio =
             fast_livo_split::frameImuPose(scan->msg);
+        // Native FL2 keeps pcl_w_wait_pub in the LIO world frame; VIO changes
+        // the camera pose used for projection/color, not the geometry of every
+        // accumulated scan. Applying the image-time VIO delta to a whole scan
+        // creates moving double surfaces as that delta changes. `vio` remains
+        // available only as an experimental reprojection mode.
         const Eigen::Isometry3d T_scan_out =
-            T_vio * T_ref.inverse() * T_scan_lio;
+            rgb_geometry_pose_ == "vio"
+                ? T_vio * T_ref.inverse() * T_scan_lio
+                : T_scan_lio;
         accumulateRgb(scan->msg, T_scan_out, mapper_->vio_manager->img_rgb);
       } else {
         ++rgb_scan_miss_;
@@ -868,10 +876,11 @@ class ProxyVioNode {
         return;
       }
       RCLCPP_INFO(node_->get_logger(),
-                  "[rgb-map] saved %s points=%zu frames=%lu projected=%lu frame=T_wi_vio voxel=%.4f",
+                  "[rgb-map] saved %s points=%zu frames=%lu projected=%lu geometry_pose=%s voxel=%.4f",
                   rgb_pcd_path_.c_str(), cloud->size(),
                   static_cast<unsigned long>(rgb_frames_),
-                  static_cast<unsigned long>(rgb_projected_), rgb_voxel_size_);
+                  static_cast<unsigned long>(rgb_projected_),
+                  rgb_geometry_pose_.c_str(), rgb_voxel_size_);
     } catch (const std::exception& e) {
       RCLCPP_ERROR(node_->get_logger(), "[rgb-map] save exception: %s", e.what());
     }
@@ -901,6 +910,7 @@ class ProxyVioNode {
   std::string pcd_output_path_;
   size_t pcd_min_observations_{1};
   std::string rgb_pcd_path_;
+  std::string rgb_geometry_pose_{"lio"};
   double rgb_voxel_size_{0.02};
   std::unique_ptr<fast_livo_split::RgbMapAccumulator> rgb_map_;
   uint64_t rgb_frames_{0}, rgb_projected_{0}, rgb_scan_miss_{0};

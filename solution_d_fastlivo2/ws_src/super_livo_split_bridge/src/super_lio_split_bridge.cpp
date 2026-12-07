@@ -238,7 +238,8 @@ class BridgeLIO : public LI2Sup::SuperLIO {
                              ? measures_.lidar.end_time : eskf_time;
     const Eigen::Isometry3d T_state = currentPose(state);
     {
-      const auto P = eskf()->GetCov().cast<double>();
+      const Eigen::MatrixXd P =
+          fast_livo_split::materializeCovarianceDouble(eskf()->GetCov());
       covariance_cache_.put(stamp, eskf_time, P);
     }
     const Eigen::Isometry3d T_pre_visual_wl =

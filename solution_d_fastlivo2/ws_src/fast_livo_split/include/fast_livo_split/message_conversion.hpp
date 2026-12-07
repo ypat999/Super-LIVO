@@ -20,6 +20,14 @@ namespace fast_livo_split {
 
 using CloudI = pcl::PointCloud<pcl::PointXYZI>;
 
+// GetCov() returns a temporary float matrix. Materialize the double result
+// before that temporary dies; `auto P = GetCov().cast<double>()` may otherwise
+// retain a lazy Eigen expression referencing dead storage.
+inline Eigen::MatrixXd materializeCovarianceDouble(
+    const Eigen::MatrixXf& covariance) {
+  return covariance.cast<double>();
+}
+
 builtin_interfaces::msg::Time stampSeconds(double seconds);
 double secondsFromStamp(const builtin_interfaces::msg::Time& stamp);
 

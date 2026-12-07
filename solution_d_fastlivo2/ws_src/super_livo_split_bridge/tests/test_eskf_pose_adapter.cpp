@@ -1,7 +1,9 @@
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 
 #include "fast_livo_split/factor_adapter.hpp"
+#include "fast_livo_split/message_conversion.hpp"
 #include "lio/ESKF.h"
 // The test target receives the same Super-LIO include root as the bridge.
 
@@ -27,6 +29,32 @@ int main() {
     std::cerr << "new ESKF unexpectedly initialized\n";
     return EXIT_FAILURE;
   }
-  std::cout << "ESKF pose adapter checks passed\n";
+
+  LI2Sup::ESKF::COV expected = LI2Sup::ESKF::COV::Zero();
+  for (int r = 0; r < 18; ++r) {
+    for (int c = 0; c < 18; ++c) {
+      expected(r, c) = static_cast<float>(1e-6 * (1 + r) + 1e-8 * c);
+    }
+  }
+  eskf.SetCov(expected);
+  const Eigen::MatrixXd actual =
+      materializeCovarianceDouble(eskf.GetCov());
+  if (actual.rows() != 18 || actual.cols() != 18) {
+    std::cerr << "covariance dimensions changed\n";
+    return EXIT_FAILURE;
+  }
+  for (int r = 0; r < 18; ++r) {
+    for (int c = 0; c < 18; ++c) {
+      const double tolerance = 1e-12 + std::abs(expected(r, c)) * 1e-6;
+      if (!std::isfinite(actual(r, c)) ||
+          std::abs(actual(r, c) - expected(r, c)) > tolerance) {
+        std::cerr << "covariance materialization mismatch at " << r << "," << c
+                  << " expected=" << expected(r, c)
+                  << " actual=" << actual(r, c) << "\n";
+        return EXIT_FAILURE;
+      }
+    }
+  }
+  std::cout << "ESKF pose adapter and covariance materialization checks passed\n";
   return EXIT_SUCCESS;
 }
