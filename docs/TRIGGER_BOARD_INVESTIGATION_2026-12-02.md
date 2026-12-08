@@ -722,6 +722,15 @@ NS=3: frames=88  errs=36 holes=2 payload=1310720/1310720 urbs=390 err_per_10k=92
 | `tools/fast_livo.service` | `LimitRTPRIO=50`、`LimitMEMLOCK=infinity` |
 | 板端 `/etc/security/limits.d/90-hik-rt.conf` | `ztl - rtprio 50`、`ztl - memlock unlimited`（免 sudo 即可 chrt，已验证 `chrt -f 50 true` 成功） |
 
+**前置条件（重要）**：节点数与 `usbfs_memory_mb` 强耦合。每帧 payload 1,310,720 B，
+100 节点需约 131 MB USB 相干内存；内核默认 `usbfs_memory_mb=16` 时
+`MV_CC_SetImageNodeNum(100)` 直接返回失败，本节点只告警不中断、会静默退回 10 节点。
+本机该值由第③轮落地的 `mvs-tune.service` 置为 2000（本轮复核 `cat
+/sys/module/usbcore/parameters/usbfs_memory_mb` = 2000、服务 `enabled`），
+且 `/tmp/cam_prod4.log` 中无 `SetImageNodeNum 失败` 告警 ⇒ 100 节点确实生效。
+SDK 默认 10 节点 ≈ 13.1 MB 与 16 MB 内核默认值吻合，可解释该默认值的来历（**推测，未向海康确认**）。
+本轮全部 nodeNum A/B 与此前 17 轮均在 `usbfs_memory_mb=2000` 下取得，条件一致、组间可比。
+
 ### 剩余风险与下一步
 
 1. **未在全栈下实测**：上表是"相机+雷达+录包"。生产 live 模式（SHM-only、不发布 DDS 大图）开销更小，

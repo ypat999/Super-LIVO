@@ -255,13 +255,24 @@ source /home/ztl/git/sl_ws/Super-LIVO/install/setup.bash
 完整证据链、排除项（存储/USB 带宽/深度 idle/去抖/触发延时/曝光/软件 AE）与对
 此前"USB3 PHY"结论的修正见 [TRIGGER_BOARD_INVESTIGATION_2026-12-02.md](TRIGGER_BOARD_INVESTIGATION_2026-12-02.md) 第⑱轮。
 
-部署时必须同时满足以下三项（缺任一项丢帧回到 4–6%）：
+部署时必须同时满足以下四项（缺任一项丢帧回到 4–6%）：
 
 | 项 | 位置 | 内容 |
 |---|---|---|
 | 节点池 | `hik_camera_cpp/src/hik_camera_publisher.cpp` | `MV_CC_StartGrabbing` 前 `MV_CC_SetImageNodeNum(cam_, 100)` |
+| usbfs 内存 | `mvs-tune.service`（enabled） | `usbfs_memory_mb=2000`，**这是节点数的前置条件**，见下 |
 | RT 权限 | `/etc/security/limits.d/90-hik-rt.conf`；`fast_livo.service` | `ztl - rtprio 50`；`LimitRTPRIO=50` + `LimitMEMLOCK=infinity` |
 | RT 优先级 | `visual_a_live.sh` | 相机启动包 `chrt -f 50`（无权限时自动降级为普通优先级并告警） |
+
+**节点数与 usbfs_memory_mb 强耦合**：每帧 payload 1,310,720 B，100 节点需要约 131 MB
+USB 相干内存；内核默认 `usbfs_memory_mb=16` 时 `MV_CC_SetImageNodeNum(100)` 会直接返回失败
+（本节点只告警不中断，于是静默退回 10 节点）。SDK 默认节点数 10 ≈ 13.1 MB，与 16 MB 默认值
+吻合，可解释该默认值的来历。新板部署后必须核对：
+
+```bash
+cat /sys/module/usbcore/parameters/usbfs_memory_mb   # 需 ≥ ~140，本机 2000
+grep SetImageNodeNum /tmp/hik_camera.log             # 无输出 = 100 节点已生效
+```
 
 120 s 真机录包（域 93、eMMC 落盘）实测：
 
