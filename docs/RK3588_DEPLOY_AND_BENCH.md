@@ -244,6 +244,38 @@ source /home/ztl/git/sl_ws/Super-LIVO/install/setup.bash
 （残差应≈LIO 处理延迟 0.1~0.2 s，持续增大说明又退化成 FIFO 积压）、
 `[ClockCalib]`（自动标定结果）、`[Lidar Drop]`（积压丢帧累计）。
 
+### 6.5 相机端整周期丢帧：SDK 图像节点池（2026-12-08）
+
+6.4 处理的是**算法侧积压**；还有一类丢帧发生在**相机出帧侧**，特征完全不同：
+缺口恒为整触发周期（10 Hz 下主要是 700 ms = 7 帧），且**录制越久越密**。
+
+根因是 MVS SDK 的图像节点数默认只有 10（`MV_CC_SetImageNodeNum`）。板上 rk3568 实测：
+同一裸 MVS 取帧探针、同一 10 Hz 外部硬触发、1280×1024 满帧 payload，仅改节点数
+→ 默认 22.25% 丢失、32 节点 10.50%、**100 节点 0 丢失且零 USB 错误帧**。
+完整证据链、排除项（存储/USB 带宽/深度 idle/去抖/触发延时/曝光/软件 AE）与对
+此前"USB3 PHY"结论的修正见 [TRIGGER_BOARD_INVESTIGATION_2026-12-02.md](TRIGGER_BOARD_INVESTIGATION_2026-12-02.md) 第⑱轮。
+
+部署时必须同时满足以下三项（缺任一项丢帧回到 4–6%）：
+
+| 项 | 位置 | 内容 |
+|---|---|---|
+| 节点池 | `hik_camera_cpp/src/hik_camera_publisher.cpp` | `MV_CC_StartGrabbing` 前 `MV_CC_SetImageNodeNum(cam_, 100)` |
+| RT 权限 | `/etc/security/limits.d/90-hik-rt.conf`；`fast_livo.service` | `ztl - rtprio 50`；`LimitRTPRIO=50` + `LimitMEMLOCK=infinity` |
+| RT 优先级 | `visual_a_live.sh` | 相机启动包 `chrt -f 50`（无权限时自动降级为普通优先级并告警） |
+
+120 s 真机录包（域 93、eMMC 落盘）实测：
+
+| 配置 | 丢帧 |
+|---|---|
+| 修复前 | 5.97%（10 次缺口） |
+| 仅 nodeNum=100 | 3.96% |
+| nodeNum=100 + `chrt -f 50` | **2.48%**（3 次缺口，均匀散布、无随时间累积） |
+
+复查方法：`/home/ztl/bag_gap_check.sh <bag目录> [阈值ms]` 看相机段缺口是否仍为 700 ms 整数倍；
+`grep 'dev 间隔' /tmp/hik_camera.log` 应恒为 100.0 ms。
+残留 2.48% 来自节点每帧的 `cvtColor`/LUT/SHM/发布开销挤占 SDK 缓冲回收，
+下一步方向是降节点开销（SHM-only），不是回到 PHY/内核路线。
+
 ## 7. 待做：CycloneDDS 对比（第 2/3 轮）
 
 ```bash

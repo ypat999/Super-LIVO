@@ -1810,3 +1810,35 @@ OUTROOT=/home/ywj/slam_data/pcd_time_20261119_timing RATE=1.0 \
   注意目录内 `b/` 已被最后一次「恢复全局中位」重跑覆盖，变体②' 的 PCD 未单独留存。
 - 基线对照：`/home/ywj/slam_data/pcd_time_20261119_timing/test4/{a,b}/pcd/*.pcd`。
 
+## 45. 相机"越录越丢"根因 = MVS SDK 图像节点数（2026-12-08）
+
+详细证据链：[docs/TRIGGER_BOARD_INVESTIGATION_2026-12-02.md](../docs/TRIGGER_BOARD_INVESTIGATION_2026-12-02.md) 第⑱轮；
+部署要点：[docs/RK3588_DEPLOY_AND_BENCH.md](../docs/RK3588_DEPLOY_AND_BENCH.md) §6.5。
+
+**现象**：10 Hz 外部硬触发下，录制时间越长相机丢帧越密；缺口恒为**整触发周期**
+（众数 7 帧 = 700 ms，偶发 12/13/19，从无 2–6 帧小缺口）。
+
+**决定性证据**（裸 MVS 探针，无 ROS/无转换/无发布，同一紧取帧循环、1280×1024 满帧 payload）：
+仅改 `MV_CC_SetImageNodeNum` → 默认(10) 丢 22.25%、32 丢 10.50%、**100 丢 0%（401/400 帧，USB 错误帧 0、取帧超时 0）**；
+反向对照"默认节点数 + 每帧 usleep(20ms)"反而降到 3.00%，符合"缓冲回收被拖住 → 相机按整周期丢弃"。
+
+**生产链路 120 s 录包**（域 93、eMMC）：修复前 5.97%（10 次缺口）→ nodeNum=100 3.96% →
+nodeNum=100 + `chrt -f 50` **2.48%**（3 次缺口，均匀散布，"越录越密"消失）。
+残留丢失来自节点每帧 `cvtColor`/LUT/SHM/发布开销，不是相机侧。
+
+**已排除（各有实测）**：eMMC/存储（tmpfs 仍丢 8.97%）、DDS/recorder、USB 带宽（free-run 45 fps 零丢）、
+USB autosuspend、深度 CPU idle（`/dev/cpu_dma_latency=0` 无效）、`LineDebouncerTime`（50→0 更差）、
+`TriggerDelay` 5 ms、曝光 3 ms、软件 AE、外部触发信号（软件触发同样丢 5.2%）。
+
+**作废的前序结论**：第⑰轮"满帧条件下 host 软件路线已到边界、必须消除 stall 本身"——
+节点数这个变量此前 17 轮从未扫描；第⑥轮 `sdkgap.py` 的"SDK 也每 ~10 s 一次 700 ms 空洞"用的正是默认节点数。
+**前提更正**：本板 device-tree 为 `rockchip,rk3568`（4 核、kernel 5.10.226），此前文档统称"3566"。
+
+**不可用手段**（无示波器时的替代尝试）：相机事件通道不能计数（415 帧仅上报 351 个 Line2 上升沿，
+且沿计数会冻结数秒）；相机 Counter 只有 Counter0 且 `CounterReset`=0x80000106、
+`CounterEventActivation/Duration`=0x80000109，无法复位或配置。
+
+**落地**：`hik_camera_publisher.cpp` 加 `SetImageNodeNum(100)`；`visual_a_live.sh` 相机包 `chrt -f 50`
+（无权限自动降级）；`fast_livo.service` 加 `LimitRTPRIO=50`/`LimitMEMLOCK=infinity`；
+板端新建 `/etc/security/limits.d/90-hik-rt.conf`。**未在全栈（含 visual_a_app）实测**。
+

@@ -610,3 +610,135 @@ NS=3: frames=88  errs=36 holes=2 payload=1310720/1310720 urbs=390 err_per_10k=92
 3. **恢复耗时 ~550~620ms（rc=0 成功）**，NS=3 偶发 ~1.1s 长尾；与第⑮/⑯轮一致。
 4. 结合第⑰轮前提：**"单块阻塞低错误率"是低吞吐假象**（1 URB 在途只收 72KB/帧）。因此 1280×1024 满帧条件下，**不存在"更优的采集形态"**——错误由设备/链路/触发条件主导，host 侧提交方式改变不了错误率。
 5. 要把空洞从 ~6 帧压到 ~1 帧，**必须消除 stall 本身**（链路/固件/LPM/线材/供电层），或改由应用层容忍；host 软件路线已到边界。
+
+> **本条已被第⑱轮推翻**：host 软件路线没有到边界，`MV_CC_SetImageNodeNum` 是此前 17 轮从未扫描过的变量。
+
+## 第⑱轮：板上 MVS 直读 + `MV_CC_SetImageNodeNum` 决定性实验（2026-12-08）
+
+### 前提更正
+
+本轮重新核对了设备树：`compatible = rockchip,rk3568-evb8-lp4-v10 / rockchip,rk3568`，
+`model = ztl, A568`，4 核，kernel `5.10.226 #169`。前文统称的"3566"实为 **rk3568** 平台，
+不影响此前各项观测，但后续引用请以 rk3568 为准。相机仍在 `Bus 006 Device 002 (2bdf:0001)`、
+`6-1 speed=5000M`。
+
+### 方法（无示波器，全部用板上 `/opt/MVS` 读取）
+
+1. 读 GenICam 节点值；从 SDK XML 缓存
+   （`/opt/MVS/MVFG/GenICam/xml/cache/...Hikrobot#U3V#MV-CB013-A0UC-S#V2.0.21....zip`
+   解出 `Hikrobot_U3V_Vision_1_V2_0_21.xml`）枚举相机支持的全部节点。
+2. `MV_CC_GetAllMatchInfo(MV_MATCH_TYPE_USB_DETECT)` 读 host 侧
+   `nReceivedFrameCount` / `nErrorFrameCount`。
+3. `MV_CC_RegisterEventCallBackEx` 订阅 `Line2RisingEdge / FrameStart /
+   FrameStartOverTrigger / OverRun / StreamTransferOverflow` 等事件。
+4. 裸 MVS 取帧探针（**不接 ROS、不做颜色转换、不发布**），做参数 A/B。
+
+### 相机侧静态读数
+
+| 节点 | 值 |
+|---|---|
+| `TriggerMode` / `TriggerSource` / `TriggerActivation` | 1(On) / 13(Line2) / 0(RisingEdge) |
+| `TriggerDelay` | 0 |
+| `LineDebouncerTime`（Line2、Line5） | 50 µs |
+| `ResultingFrameRate` / `AcquisitionFrameRate` | 61.76 / 88.5 fps |
+| `Width×Height` / `PayloadSize` | 1280×1024 / 1,310,720 B |
+| `TransferCurrentTransferQueueCount` / `MaxTransferQueueCount` | 20 / 20，block 1,310,720 |
+| `U3VSIPayloadTransferCount` / `TransferQueueOverFlowCount` | 0 / 0 |
+| `DeviceTimestampIncrement` | 10（100 MHz，1 tick = 10 ns，印证第①条 dev_ts 换算） |
+
+### 关键观测
+
+1. **相机→USB→SDK→应用这一段不丢帧**：`nReceivedFrameCount` 与应用 `MV_CC_GetImageBuffer`
+   实际拿到的帧数逐次完全相等（534=534、569=569、401=401），`nErrorFrameCount` 仅 9–12。
+2. **与触发信号无关**：`TriggerSource=Software`、主机按 100 ms 绝对周期发 600 次
+   `TriggerSoftware`，仍收 569 帧（丢 5.2%）→ 再次确认第⑥轮"触发板无罪"。
+3. **缺口恒为整触发周期**：间隔直方图众数为 1 个周期，缺失集中在 7（700 ms），
+   偶发 12/13/19；**从未出现 2–6 个周期的小缺口**。这与第⑬/⑮轮"恢复耗时 ~600 ms"吻合。
+4. **事件通道不能当计数器用**：一次 60 s 运行收到 415 帧，却只上报 351 个 Line2 上升沿
+   （帧数 > 沿数，物理不可能），且 28–31 s 期间帧仍按 10/s 到达而沿计数冻结在 181。
+   事件流自身会停摆数秒，放弃该方案。
+5. **相机 Counter 不可用**：只有 Counter0；`CounterReset` 返回 0x80000106（GC_ACCESS）、
+   `CounterEventActivation` / `CounterDuration` 返回 0x80000109（节点不存在）、
+   `EventSource` 选 `Counter1/Counter2` 返回 0x80000003。无法用相机计数器做"软示波器"。
+6. **排除项**（40–45 s 裸探针，10 Hz 外触发）：
+
+| 变量 | 取值 | 丢帧 |
+|---|---|---|
+| 基线 exp=9900 µs / debounce=50 µs | — | 35.92% |
+| `LineDebouncerTime` | 0 | 41.11%（更差） |
+| `TriggerDelay` | 5000 µs | 30.67% |
+| 曝光 | 3000 µs | 28.44% |
+| `/dev/cpu_dma_latency=0`（禁深度 idle） | 板上仅有 WFI 1 µs 与 cpu-sleep 220 µs | 500/600，未改善 |
+| USB 电源 | `6-1 power/control=on`、`runtime_status=active` | 本来就没挂起 |
+| 软件 AE | 关闭 | 无改善 |
+
+### 决定性实验：只改 SDK 图像节点数
+
+同一紧取帧循环、同一外部 10 Hz 硬触发、9.9 ms 曝光、1280×1024 满帧 payload（1,310,720 B）：
+
+| `MV_CC_SetImageNodeNum` | 40 s 结果 | USB 错误帧 | 取帧超时 |
+|---|---|---|---|
+| 默认（10） | 丢 **22.25%** | 有 | 有 |
+| 32 | 丢 10.50% | 少量 | 少量 |
+| **100** | **401 / 400 帧，丢 0%，0 缺口** | **0** | **0** |
+| 默认节点数 + 每帧 `usleep(20ms)` | 丢 3.00% | — | — |
+
+反向对照组说明这不是"取帧太快"造成的假象：放慢取帧反而更好，符合
+"缓冲回收被拖住 → 相机在无可用缓冲时按整触发周期丢弃"的形态。
+
+### 对前几轮结论的修正
+
+1. **第⑰轮结论 4 作废**："1280×1024 满帧条件下不存在更优的采集形态、host 软件路线已到边界"
+   —— 本轮在同一满帧 payload、同一触发条件下，仅改 SDK 图像节点数就做到 40 s 零丢失、零 USB 错误帧。
+2. **第⑥轮（sdkgap）基线条件缺失变量**：`/tmp/sdkgap.py` 测到"原厂 SDK 也每 ~10 s 一次 ~700 ms 空洞"，
+   用的是 SDK 默认节点数 10；该变量此前从未进入扫描空间。
+3. **第⑰轮"队列深度不是杠杆"需限定范围**：NS=8 vs NS=12 确实无差异，但 10 → 100 是强杠杆，
+   原结论只在 8–12 这个过窄的区间成立。
+4. **仍然成立**：设备进入 stall 后 0.5–1 s 才完成 `CLEAR_FEATURE`（第⑮/⑯轮）。本轮的意义是
+   **把触发该恢复路径的概率从"每 6–14 s 一次"降到"裸探针下未观测到"**，即空洞频率是 host 侧可控的，
+   而不必先去动 PHY/内核/固件。
+
+### 生产链路验证（域 93，同话题/同 QoS/eMMC 落盘，120 s bag）
+
+| 配置 | 帧数/时长 | 丢失 | 缺口时刻 |
+|---|---|---|---|
+| 修复前（默认 10 节点，普通优先级） | 1086 / 115.39 s | **5.97%** | 10 次 |
+| nodeNum=100 | 1141 / 118.69 s | **3.96%** | 14.8 / 73.6 / 75.0 / 92.9 / 99.3 / 108.2 s |
+| nodeNum=100 + `chrt -f 50` | 1141 / 116.89 s | **2.48%** | 34.2 / 63.4 / 92.1 s |
+| nodeNum=100 + RT + 关软件 AE | 1130 / 117.09 s | 3.58% | 5 次 |
+
+- 关 AE 无改善（2.48% vs 3.58% 在轮间噪声内）→ AE 控制写不是残留原因。
+- **残留丢失归因于节点自身**：每帧 `cvtColor`/LUT/SHM 写/DDS 发布挤占 SDK 缓冲回收，
+  与"默认节点数 + 每帧睡 20 ms 反而更好"方向一致。
+- **关键现象已消除**：修复前"越录越密"，修复后缺口在 34/63/92 s 均匀散布，无随时长累积的形态。
+- 同期对照：雷达 `CustomMsg` 各次运行均 0 缺口；IMU 仍有 1.87–2.38% 的 12–35 ms 抖动（独立、量级更小的问题）。
+
+### 已落地改动
+
+| 位置 | 改动 |
+|---|---|
+| `tools/hik_camera_cpp/src/hik_camera_publisher.cpp` | `MV_CC_StartGrabbing` 前 `MV_CC_SetImageNodeNum(cam_, 100)`，失败仅告警降级 |
+| `tools/visual_a_live.sh` | 相机启动改为 `nohup ${CAM_RT} "$HIK_CPP" ...`，`CAM_RT="chrt -f 50"`；无 RT 权限时自动降级并打 warn |
+| `tools/fast_livo.service` | `LimitRTPRIO=50`、`LimitMEMLOCK=infinity` |
+| 板端 `/etc/security/limits.d/90-hik-rt.conf` | `ztl - rtprio 50`、`ztl - memlock unlimited`（免 sudo 即可 chrt，已验证 `chrt -f 50 true` 成功） |
+
+### 剩余风险与下一步
+
+1. **未在全栈下实测**：上表是"相机+雷达+录包"。生产 live 模式（SHM-only、不发布 DDS 大图）开销更小，
+   预计丢帧低于 2.48%，但 FIFO 50 抢占 `visual_a_app`（SCHED_OTHER）的组合未验证。
+   若算法吞吐受影响，把 `CAM_RT` 降到 `-f 10` 即可，只需压过普通线程。
+2. 裸探针已 0 丢失，生产仍有 2.48% → 若要继续压，方向是**降低节点每帧开销**
+   （把 cvtColor/LUT 移到独立线程、或干脆 SHM-only），而不是回到 PHY/内核路线。
+3. 值得向海康确认：MVS aarch64 默认 `ImageNodeNum=10` 的依据、推荐值，以及节点耗尽时
+   相机侧是否有可查询的丢弃计数（本轮 `OverRun` / `StreamTransferOverflow` 事件均不可靠）。
+
+### 数据文件（第⑱轮）
+
+- 探针源码：`/tmp/probe.cpp`（模式 `nodes | run <sec> | sw <sec>`）、`/tmp/probe2.cpp`（事件订阅）、
+  `/tmp/probe3.cpp`（参数 A/B：`probe3 <sec> <exposure_us> <trigger_delay_us> <debounce_us> [nodeNum] [sleepUs]`）
+- 编译：`g++ -O2 -o /tmp/probe /tmp/probe.cpp -I/opt/MVS/include -L/opt/MVS/lib/aarch64 -lMvCameraControl -Wl,-rpath,/opt/MVS/lib/aarch64 -lpthread`
+- 日志：`/tmp/probe_ext.log`、`/tmp/probe2_ext.log`、`/tmp/e_*.csv`、`/tmp/cam_prod3.log`、`/tmp/cam_noae.log`、`/tmp/cam_prod4.log`
+- 分析：`/home/ztl/bag_gap_check.sh <bag> [阈值ms]`（bag 缺口分析）；录制模板 `/tmp/rec120b.sh`
+- bag：仅保留修复前基线 `/home/ztl/PointPanoramaTex/lidar_cam_extr_calib/FAST-Calib/calib_data/prod_120s_img`（4.5 G）；
+  `prod_120s_fix` / `prod_120s_rt` / `prod_120s_noae` 三个验证 bag 已于 2026-12-08 删除（释放 12.6 G）
+- 相机 GenICam XML 缓存：`/opt/MVS/MVFG/GenICam/xml/cache/SchemaVersion.1.0@Hikrobot#U3V#MV-CB013-A0UC-S#V2.0.21 250415 1521238@XMLVersion.1.0.0.zip`

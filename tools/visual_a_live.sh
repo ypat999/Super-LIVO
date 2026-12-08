@@ -49,6 +49,16 @@ source "$ROOT/third_party/Super-LIO/install/setup.bash"
 source "$LIVOX/install/setup.bash"
 source "$ROOT/install/setup.bash"
 
+# 相机节点跑 SCHED_FIFO 50：SDK 图像节点数提到 100 之后，120 s 录制丢帧
+# 3.96% → 2.48%（残留丢失来自每帧 cvtColor/LUT/发布开销抢占 SDK 缓冲回收线程）。
+# 前提是本用户有 RLIMIT_RTPRIO≥50：见 /etc/security/limits.d/90-hik-rt.conf
+# 与 fast_livo.service 的 LimitRTPRIO=50。拿不到权限就自动降级为普通优先级，不影响启动。
+CAM_RT="chrt -f 50"
+if ! chrt -f 50 true >/dev/null 2>&1; then
+  echo "[warn ] 无 RT 权限（ulimit -r=$(ulimit -r)），相机以普通优先级启动"
+  CAM_RT=""
+fi
+
 # ---- 传感器（已在跑就复用；不在则后台拉起） ----
 # 判活用节点级进程名：`pgrep -f livox_ros_driver2` 会命中 launch 脚本乃至外部 shell
 # 命令行，实测把"驱动正在退出"误判成"已在运行"，结果算法空等话题、无任何数据。
@@ -65,7 +75,7 @@ start_hik() {
     # 触发模式下限速必须关（max_fps=0）：软件限速按"距上次发布"判断，触发时刻
     # 有毫秒级抖动，恰好卡在 100 ms 边界上会被误丢，实测把 10 Hz 压到 6.8 Hz。
     echo "[start] 海康相机（C++ 节点，硬触发 Line2 10 Hz） -> /tmp/hik_camera.log"
-    ( nohup "$HIK_CPP" --ros-args -p max_fps:=0.0 -p trigger:=true \
+    ( nohup ${CAM_RT} "$HIK_CPP" --ros-args -p max_fps:=0.0 -p trigger:=true \
         > /tmp/hik_camera.log 2>&1 & )
   else
     echo "[start] 海康相机（python 回退） -> /tmp/hik_camera.log"

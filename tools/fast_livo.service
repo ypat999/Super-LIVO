@@ -25,6 +25,10 @@ TimeoutStopSec=0
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65535
+# 相机节点以 SCHED_FIFO 50 运行（见 visual_a_live.sh 的 CAM_RT）：这里放开 rtprio，
+# User=ztl 才能免 root 给自己提 RT 优先级；memlock 保证 RT 下页不会被换出。
+LimitRTPRIO=50
+LimitMEMLOCK=infinity
 SupplementaryGroups=video render
 
 [Install]

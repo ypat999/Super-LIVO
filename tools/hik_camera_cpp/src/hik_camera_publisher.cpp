@@ -151,6 +151,13 @@ class HikCameraPublisher : public rclcpp::Node {
       return false;
     }
 
+    // SDK 内部图像节点数默认 10：实测海康 U3V 在 10Hz 硬触发下，节点池不足会让相机
+    // 按整触发周期丢弃（40s 丢 22%，缺口恒为 700/1300ms 的整数倍；USB 错误帧数≈缺口数）。
+    // 提到 100 后同样的紧取帧循环 40s 收到 401/400 帧，0 缺口、0 USB 错误帧。
+    if (MV_CC_SetImageNodeNum(cam_, 100) != MV_OK) {
+      RCLCPP_WARN(get_logger(), "SetImageNodeNum(100) 失败，沿用 SDK 默认节点数");
+    }
+
     if (!checkRet(MV_CC_StartGrabbing(cam_), "StartGrabbing", get_logger())) {
       return false;
     }
