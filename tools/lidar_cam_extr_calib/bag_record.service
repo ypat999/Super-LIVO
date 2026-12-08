@@ -1,0 +1,31 @@
+# === bag_record.service 模板 ===
+# 不要手动改这个文件，由 install.sh 部署时生成
+# 手动部署示例：
+#   USER=$(whoami); DIR=$(pwd); sed "s|{{USER}}|$USER|g; s|{{DIR}}|$DIR|g" bag_record.service.template | sudo tee /etc/systemd/system/bag_record.service
+#
+# 一键部署: ./install.sh [DURATION]
+
+# ---- 下面是 install.sh 生成后的最终内容示例 ----
+#
+# [Unit]
+# Description=ROS2 Bag Record Service (120s, timestamped)
+# After=network-online.target
+# Wants=network-online.target
+#
+# [Service]
+# Type=simple
+# User={{USER}}
+# WorkingDirectory={{DIR}}
+# Environment=HOME=/home/{{USER}}
+# Environment=ROS_DOMAIN_ID=13
+#
+# ExecStart={{DIR}}/bag_record_service.sh 120
+#
+# Restart=on-failure
+# RestartSec=5
+#
+# StandardOutput=journal
+# StandardError=journal
+#
+# [Install]
+# WantedBy=multi-user.target
