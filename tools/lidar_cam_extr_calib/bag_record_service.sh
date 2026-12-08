@@ -55,7 +55,7 @@ set +e
 "$RECORD_SCRIPT" "$NAME" -d "$DURATION"
 REC_EXIT=$?
 # 130 = Ctrl+C / systemctl stop 有意中断，不算失败
-[[ "$REC_EXIT" == "130" ]] && REC_EXIT=0
+[[ "$REC_EXIT" == "130" || "$REC_EXIT" == "143" ]] && REC_EXIT=0
 set -e
 
 cleanup_led
