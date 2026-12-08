@@ -42,9 +42,8 @@ echo "[3/4] 生成 $SERVICE"
 cat << EOF | sudo tee "$SERVICE" > /dev/null
 [Unit]
 Description=ROS2 Bag Record Service (${DURATION}s, timestamped)
-After=network-online.target
-Wants=network-online.target
-
+# 注意：不要依赖 network-online.target —— 若系统里 networkd-wait-online
+# 与 NM 并存且 networkd 无接口，会把整条启动链卡死几分钟
 [Service]
 Type=simple
 User=${RUN_USER}

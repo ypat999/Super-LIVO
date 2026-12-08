@@ -9,6 +9,7 @@
 #
 # [Unit]
 # Description=ROS2 Bag Record Service (120s, timestamped)
+# 注意：不要依赖 network-online.target（networkd-wait-online 无接口时会卡死启动链）
 # After=network-online.target
 # Wants=network-online.target
 #
