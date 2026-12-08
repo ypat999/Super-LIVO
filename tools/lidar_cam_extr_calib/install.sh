@@ -56,6 +56,8 @@ ExecStart=${SCRIPT_DIR}/bag_record_service.sh ${DURATION}
 
 Restart=on-failure
 RestartSec=5
+# record_flow 优雅收尾（刷5GB缓存）最长需240s，默认90s会被SIGKILL导致metadata丢失
+TimeoutStopSec=300
 
 StandardOutput=journal
 StandardError=journal

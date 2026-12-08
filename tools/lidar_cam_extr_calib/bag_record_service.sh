@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # bag_record 服务包装脚本
-# 1) 后台 watch record log，等 ros2 bag 真正进入 Recording 才亮 work LED
-# 2) 结束后恢复 heartbeat
+# 1) flock 防止并发实例（手动跑 + service 跑会互相 pkill 对方的 recorder）
+# 2) 启动时先复位 LED 为 heartbeat（清除上次被 SIGKILL 留下的常亮残留）
+# 3) 后台 watchdog 等 ros2 bag 真正进入 Recording 才亮 work LED
+# 4) 结束后恢复 heartbeat
 set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -10,10 +12,17 @@ LOG_DIR="${SCRIPT_DIR}/FAST-Calib/output/logs"
 mkdir -p "$LOG_DIR"
 
 NAME="$(date +%Y%m%d_%H%M%S)"
-DURATION="${1:-120}"       # 可从命令行传入，默认 120s
+DURATION="${1:-120}"
 REC_LOG="${LOG_DIR}/record_${NAME}.log"
 
-# cleanup: 杀 watchdog + 恢复 LED
+# 防并发：同一时间只允许一个录制实例
+exec 9>"${LOG_DIR}/.bag_record.lock"
+if ! flock -n 9; then
+  echo "[错误] 已有 bag_record 实例在运行（service 或手动），退出"
+  exit 1
+fi
+
+# 清理：杀 watchdog + 恢复 LED
 cleanup_led() {
   [[ -n "${WATCHDOG_PID:-}" ]] && kill "$WATCHDOG_PID" 2>/dev/null || true
   sudo /usr/local/bin/led-ctl work heartbeat 2>/dev/null || true
@@ -24,9 +33,10 @@ echo "=================================================="
 echo "  bag_record 启动 $(date +%Y-%m-%d_%H-%M-%S)  dir=$NAME  ${DURATION}s"
 echo "=================================================="
 
-# ---- watchdog: 等 ros2 bag 真正进入 Recording 才亮灯 ----
-# record_flow.sh 会把 ros2 bag record 的输出写到 $REC_LOG
-# 一旦 grep 到 "Recording..." 说明 mcap 已经开始写文件了
+# ---- 复位 LED：清除上次异常退出残留的常亮 ----
+sudo /usr/local/bin/led-ctl work heartbeat 2>/dev/null || true
+
+# ---- watchdog：等 ros2 bag 真正进入 Recording 才亮灯 ----
 (
   for _ in $(seq 1 120); do
     if grep -q "Recording\.\.\." "$REC_LOG" 2>/dev/null; then
@@ -34,8 +44,6 @@ echo "=================================================="
       echo "  [LED] work ON — bag 已开始 Recording"
       exit 0
     fi
-    # record_flow.sh 在启动话题阶段就失败的话，REC_LOG 可能没生成
-    # 此时主进程会提前退出，watchdog 被 trap 干掉
     sleep 1
   done
   echo "  [LED] watchdog 超时（120s 内未进入 Recording），放弃亮灯"
