@@ -80,7 +80,7 @@ class HikCameraPublisher : public rclcpp::Node {
     const uint64_t mh = static_cast<uint64_t>(shm_max_h < 1 ? 1 : shm_max_h);
     shm_max_image_bytes_ = mw * mh * 3ull;
 
-    rclcpp::QoS qos(rclcpp::KeepLast(5));
+    rclcpp::QoS qos(rclcpp::KeepLast(100));
     qos.reliability(rclcpp::ReliabilityPolicy::Reliable);
     pub_ = create_publisher<sensor_msgs::msg::Image>(topic_, qos);
 

@@ -13,7 +13,16 @@
 #   ./record_flow.sh test --no-camera            # 不启相机，只录雷达
 #   ./record_flow.sh test --no-livox             # 不启雷达，只录相机
 #   ./record_flow.sh test --trigger              # 相机用硬件触发（默认）
+#   ./record_flow.sh test --host-ts              # 雷达改用宿主收包时间（默认保留GPS设备时间）
+#   ./record_flow.sh test --exposure-us 9900     # 曝光显示初值（ae=off 时不改设备值）
 #   ./record_flow.sh test1 -d 0                  # 不限时，自己按 Ctrl+C 结束（会优雅收尾）
+#
+# 同步/帧内分析默认行为：
+#   * 只录 /left_camera/image /livox/lidar /livox/imu（-a 恢复全部话题）
+#   * LIVOX_HOST_TS=0，保留模拟 GPS 的 2020 纪元，保证 offset_time 是设备采样时间轴
+#   * 相机 ae_mode=off，避免录制中曝光变化；实际快门以启动日志为准
+#   * bag 目录只保留 metadata.yaml + .mcap/.db3；PCD/图片等附加产物自动迁到
+#     FAST-Calib/output/<name>_extras/，标定结果由 calib_single/multi 写到 output/
 
 set -eo pipefail
 
@@ -29,37 +38,57 @@ mkdir -p "$LOG_DIR" "$BAG_DIR"
 NAME=""
 DURATION=30
 TOPICS=()
-RECORD_ALL=true
+# 同步分析默认只录关键话题；-a/--all-topics 可恢复全量录制
+RECORD_ALL=false
 USE_TRIGGER=true
 CAMERA=true
 LIVOX=true
+# 真实设备时间：默认 0 = 保留雷达 GPS/PPS 时间戳（模拟 GPS 的 2020 纪元）。
+# 只有需要“雷达/相机统一到宿主墙钟”时才用 --host-ts（=1）。
+LIVOX_HOST_TS=0
+# 固定曝光：ae_mode=off 时节点不会改 ExposureTime，实际值沿用相机当前配置；
+# exposure_us 仅用于初始化内部显示值，不会写入设备。录制后从相机日志核验快门。
+CAM_EXPOSURE_US=9900.0
+CAM_AE_MODE=off
 REC_PID=""
 INTERRUPTED=false
 
 # ========== 环境 ==========
 source /opt/ros/humble/setup.bash
+export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+export CYCLONEDDS_URI=file:///home/ztl/cyclonedds.xml
 source "$LIVOX_DIR/install/local_setup.bash"
 export ROS_DOMAIN_ID=13
+export LIVOX_HOST_TS
 
 # ========== 参数解析 ==========
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -d|--duration) DURATION="$2"; shift 2 ;;
     -t|--topic)
-      # 收集多个 -t 参数作为话题列表；一旦显式指定任何 -t，就不再用 -a
+      # 收集多个 -t 参数作为话题列表；一旦显式指定任何 -t，就不再用默认话题
       RECORD_ALL=false
       TOPICS+=("$2"); shift 2 ;;
+    -a|--all-topics) RECORD_ALL=true; shift ;;
+    --host-ts)    LIVOX_HOST_TS=1; export LIVOX_HOST_TS; shift ;;
+    --device-ts)  LIVOX_HOST_TS=0; export LIVOX_HOST_TS; shift ;;
+    --exposure-us) CAM_EXPOSURE_US="$2"; shift 2 ;;
     --trigger)   USE_TRIGGER=true;  shift ;;
     --free-run)  USE_TRIGGER=false; shift ;;
     --no-camera) CAMERA=false;      shift ;;
     --no-livox)  LIVOX=false;       shift ;;
     -h|--help)
-      sed -n '8,16p' "$0"
+      sed -n '8,22p' "$0"
       exit 0 ;;
     -*) echo "未知参数: $1（-h 查看帮助）"; exit 1 ;;
     *)  NAME="$1"; shift ;;
   esac
 done
+
+# 未显式 -t 时的默认话题（同步/帧内分析所需最小集合）
+if [[ "$RECORD_ALL" == "false" && ${#TOPICS[@]} -eq 0 ]]; then
+  TOPICS=(/left_camera/image /livox/lidar /livox/imu)
+fi
 
 [[ -z "$NAME" ]] && { echo "缺少录制名，例如: ./record_flow.sh test"; exit 1; }
 
@@ -87,6 +116,8 @@ cleanup() {
   pkill -f msg_MID360_launch     2>/dev/null || true
   pkill -f livox_ros_driver2     2>/dev/null || true
   pkill -f "ros2 bag record"     2>/dev/null || true
+  # 删除本次生成的临时 launch（若已生成）
+  [[ -n "${LAUNCH_TMP:-}" && -f "${LAUNCH_TMP:-}" ]] && rm -f "$LAUNCH_TMP" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -106,8 +137,8 @@ else
   echo "  时长     : 不限时（Ctrl+C 结束）"
 fi
 echo "  输出     : $OUT_BAG (ros2 bag 目录)"
-echo "  相机     : $([[ $CAMERA == true ]] && echo 启 || echo 不启) $([[ $CAMERA == true ]] && [[ $USE_TRIGGER == true ]] && echo "(硬件触发)" || echo "")"
-echo "  雷达     : $([[ $LIVOX == true ]] && echo 启 || echo 不启)"
+echo "  相机     : $([[ $CAMERA == true ]] && echo 启 || echo 不启) $([[ $CAMERA == true ]] && [[ $USE_TRIGGER == true ]] && echo "(硬件触发)" || echo "") 曝光=${CAM_EXPOSURE_US}us AE=${CAM_AE_MODE}"
+echo "  雷达     : $([[ $LIVOX == true ]] && echo 启 || echo 不启) LIVOX_HOST_TS=${LIVOX_HOST_TS} $([[ $LIVOX_HOST_TS == 0 ]] && echo "(保留GPS设备时间)" || echo "(宿主收包时间)")"
 if [[ "$RECORD_ALL" == "true" ]]; then
   echo "  录制范围 : 全部话题 (-a)"
 else
@@ -127,49 +158,154 @@ LIVOX_PID=""
 if [[ "$CAMERA" == "true" ]]; then
   TRIGGER_ARG="$USE_TRIGGER"
   "$CAM_BIN" \
-    --ros-args -p trigger:="$TRIGGER_ARG" -p max_fps:=0.0 -p publish_image:=true \
+    --ros-args \
+    -p trigger:="$TRIGGER_ARG" \
+    -p max_fps:=0.0 \
+    -p publish_image:=true \
+    -p stamp_from_device:=true \
+    -p "ae_mode:='$CAM_AE_MODE'" \
+    -p exposure_us:="$CAM_EXPOSURE_US" \
     > "$LOG_DIR/camera_${NAME}.log" 2>&1 &
   CAM_PID=$!
 fi
 
 if [[ "$LIVOX" == "true" ]]; then
-  ( cd "$LIVOX_DIR" && ./start.sh ) > "$LOG_DIR/livox_${NAME}.log" 2>&1 &
+  # start.sh 里写死 export LIVOX_HOST_TS=1，且 install launch 的 additional_env
+  # 会覆盖外部环境变量。这里基于 **install share** 里的 launch 生成临时副本：
+  #   1) 删除 additional_env 覆盖，使 LIVOX_HOST_TS 生效；
+  #   2) 显式把 user_config_path 指向 install share 的 config。
+  # 不能用 src/ 下的 launch：它通过 __file__/../config 读到旧的 169.152 配置，
+  # 而实机正确 IP 192.168.144.201 只在 install 副本中。
+  LAUNCH_SRC="$LIVOX_DIR/install/livox_ros_driver2/share/livox_ros_driver2/launch_ROS2/msg_MID360_launch.py"
+  CONFIG_INSTALL="$LIVOX_DIR/install/livox_ros_driver2/share/livox_ros_driver2/config/MID360_config.json"
+  LAUNCH_TMP="$LOG_DIR/msg_MID360_launch_${NAME}_hostts${LIVOX_HOST_TS}.py"
+  if [[ ! -f "$LAUNCH_SRC" || ! -f "$CONFIG_INSTALL" ]]; then
+    echo "错误: 找不到 install 版雷达 launch/config"
+    echo "  launch: $LAUNCH_SRC"
+    echo "  config: $CONFIG_INSTALL"
+    exit 1
+  fi
+  sed -e "/additional_env={'LIVOX_HOST_TS'/d" \
+      -e "s#\"user_config_path\"[[:space:]]*:[[:space:]]*user_config_path#\"user_config_path\": \"$CONFIG_INSTALL\"#" \
+      "$LAUNCH_SRC" > "$LAUNCH_TMP"
+  if ! grep -q "$CONFIG_INSTALL" "$LAUNCH_TMP"; then
+    echo "错误: 临时 launch 未能替换 user_config_path，请检查 launch 格式"
+    tail -5 "$LAUNCH_TMP"
+    exit 1
+  fi
+  # 完全复刻 start.sh 的运行环境：source install/setup.sh + taskset -c 1。
+  # 只把 launch 换成去掉 additional_env 覆盖的临时副本，使 LIVOX_HOST_TS 生效。
+  (
+    cd "$LIVOX_DIR"
+    export ROS_DOMAIN_ID=13
+    export LIVOX_HOST_TS="$LIVOX_HOST_TS"
+    source /opt/ros/humble/setup.bash
+    source install/setup.sh
+    ros2 launch "$LAUNCH_TMP"
+  ) > "$LOG_DIR/livox_${NAME}.log" 2>&1 &
   LIVOX_PID=$!
 fi
 
 # 等话题出现（最多 60s）
-# 注意：ros2 CLI 的 daemon 会缓存图，刚启停节点时偶发返回空列表/陈旧图，
-# 这里用 --no-daemon 直接走 DDS 发现，避免误判「话题未出现」。
+# 为什么不能只用 --no-daemon --spin-time 1.5：
+#   该模式每个 CLI 进程都新建临时 DDS participant，只发现 1.5s 就退出；
+#   系统忙/participant 多时经常拿不到完整图，于是「话题明明已发布却判为未出现」。
+# 这里：优先读 daemon 缓存（秒回，节点起来后很快更新），空结果再退回
+# --no-daemon 直接发现；输出统一去掉 ANSI 颜色码、行尾 \r 和首尾空白后再精确匹配。
 list_topics() {
-  ros2 topic list --no-daemon --spin-time 1.5 2>/dev/null
+  local out=""
+  out="$(ros2 topic list 2>/dev/null)" || true
+  if [[ -z "${out//[[:space:]]/}" ]]; then
+    out="$(ros2 topic list --no-daemon --spin-time 3.0 2>/dev/null)" || true
+  fi
+  printf '%s\n' "$out" \
+    | sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' -e 's/\r$//' \
+    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
+
+# 整行精确匹配（$TL 已做过规范化）
+topic_ready() {
+  printf '%s\n' "$TL" | grep -qxF -- "$1"
+}
+
 echo "  等待话题就绪 ..."
+START_FAIL=""
 for _ in $(seq 1 30); do
   [[ "$INTERRUPTED" == true ]] && break
+
+  # 快速失败：进程已退出，或日志已出现明确的初始化错误
+  if [[ "$CAMERA" == "true" && -n "$CAM_PID" ]] && ! kill -0 "$CAM_PID" 2>/dev/null; then
+    START_FAIL="相机进程已退出（参数错误/设备被占用？）"
+    break
+  fi
+  if [[ "$LIVOX" == "true" ]] && grep -aqE "bind failed|Init lds lidar fail|Failed to init livox lidar" \
+       "$LOG_DIR/livox_${NAME}.log" 2>/dev/null; then
+    START_FAIL="雷达 SDK 初始化失败（Livox Viewer/其他驱动是否仍占用设备？）"
+    break
+  fi
+
   ok=true
-  TL="$(list_topics)"
-  if [[ "$CAMERA" == "true" ]]; then
-    grep -qx "/left_camera/image" <<< "$TL" || ok=false
-  fi
-  if [[ "$LIVOX" == "true" ]]; then
-    grep -qx "/livox/lidar" <<< "$TL" || ok=false
-  fi
+  TL="$(list_topics)" || TL=""
+  if [[ "$CAMERA" == "true" ]] && ! topic_ready "/left_camera/image"; then ok=false; fi
+  if [[ "$LIVOX" == "true" ]] && ! topic_ready "/livox/lidar"; then ok=false; fi
   [[ "$ok" == "true" ]] && break
   sleep 1 || true
 done
+if [[ -n "$START_FAIL" ]]; then
+  echo "错误: $START_FAIL"
+  echo "----- camera 日志尾部 -----"
+  tail -15 "$LOG_DIR/camera_${NAME}.log" 2>/dev/null || true
+  echo "----- livox 日志尾部 -----"
+  tail -15 "$LOG_DIR/livox_${NAME}.log" 2>/dev/null || true
+  exit 1
+fi
 if [[ "$INTERRUPTED" == true ]]; then
   echo "  [Ctrl+C] 启动阶段取消录制"
   exit 130
 fi
 
-TL="$(list_topics)"
-if [[ "$CAMERA" == "true" ]]; then
-  grep -qx "/left_camera/image" <<< "$TL" \
-    || { echo "错误: 60s 内 /left_camera/image 未出现"; tail -20 "$LOG_DIR/camera_${NAME}.log"; exit 1; }
+TL="$(list_topics)" || TL=""
+if [[ "$CAMERA" == "true" ]] && ! topic_ready "/left_camera/image"; then
+  echo "错误: 60s 内 /left_camera/image 未出现"
+  echo "----- 当前可见话题 -----"
+  printf '%s\n' "$TL"
+  echo "----- 当前节点 -----"
+  ros2 node list 2>/dev/null || true
+  echo "----- camera 日志尾部 -----"
+  tail -20 "$LOG_DIR/camera_${NAME}.log" 2>/dev/null || true
+  exit 1
 fi
+if [[ "$LIVOX" == "true" ]] && ! topic_ready "/livox/lidar"; then
+  echo "错误: 60s 内 /livox/lidar 未出现"
+  echo "----- 当前可见话题 -----"
+  printf '%s\n' "$TL"
+  echo "----- 当前节点 -----"
+  ros2 node list 2>/dev/null || true
+  echo "----- livox 日志尾部 -----"
+  tail -20 "$LOG_DIR/livox_${NAME}.log" 2>/dev/null || true
+  exit 1
+fi
+
 if [[ "$LIVOX" == "true" ]]; then
-  grep -qx "/livox/lidar" <<< "$TL" \
-    || { echo "错误: 60s 内 /livox/lidar 未出现"; tail -20 "$LOG_DIR/livox_${NAME}.log"; exit 1; }
+  # 核验雷达时间戳纪元：LIVOX_HOST_TS=0 应为模拟 GPS 的 2020 纪元（~1.59e9），
+  # =1 或补丁未生效则为当前宿主纪元（~1.79e9）。
+  echo "  核验雷达 stamp ..."
+  LIDAR_STAMP=$(timeout 12 ros2 topic echo --once /livox/lidar \
+    --field header.stamp.sec 2>/dev/null | grep -E '^[0-9]+' | head -1 || true)
+  if [[ -n "$LIDAR_STAMP" ]]; then
+    echo "  雷达 header.stamp.sec = $LIDAR_STAMP"
+    if [[ "$LIVOX_HOST_TS" == "0" && "$LIDAR_STAMP" -gt 1700000000 ]]; then
+      echo "  [警告] 期望保留 GPS 设备时间，但 stamp 仍是宿主纪元！"
+      echo "         请检查驱动是否应用 host_timestamp.patch、launch 是否仍覆盖 LIVOX_HOST_TS。"
+      echo "         继续录制的话，帧内 offset 将不可用于真实采样相位分析。"
+    elif [[ "$LIVOX_HOST_TS" == "0" && "$LIDAR_STAMP" -lt 1700000000 ]]; then
+      echo "  [OK] 雷达使用 GPS 设备时间（模拟 GPS 纪元），offset_time 可用于帧内分析。"
+    fi
+  else
+    echo "  [警告] 未能在 12s 内读到雷达 stamp，跳过纪元核验。"
+  fi
+  # 相机实际曝光值（启动日志里有“曝光 xxxxxus”）
+  grep -a "相机已启动" "$LOG_DIR/camera_${NAME}.log" | tail -1 || true
 fi
 
 # ========== 2. 录制 ==========
@@ -178,14 +314,11 @@ REC_LOG="$LOG_DIR/record_${NAME}.log"
 
 # Humble 的 ros2 bag record 没有按时长自动停止的参数，用 sleep + SIGINT 结束
 # -s mcap：替代 sqlite3，顺序写入二进制文件，无事务/日志开销
-# --storage-preset-profile zstd_fast：MCAP 按 chunk 用 zstd 压缩
-#   （Humble 的 MCAP 插件不支持 --compression-mode message）
-# --max-cache-size 5GB：压缩前先缓存，绝不阻塞发布端
+# --max-cache-size 5GB：写入前先缓存，尽量避免阻塞发布端
 # --qos-profile-overrides-path：把 /left_camera/image 强制成 reliable，和发布端 QoS 对齐
 QOS_OVERRIDES="$ROOT/FAST-Calib/config/bag_qos_overrides.yaml"
 BAG_COMMON_ARGS=(
   -s mcap
-  --storage-preset-profile zstd_fast
   --max-cache-size 5000000000
   --qos-profile-overrides-path "$QOS_OVERRIDES"
 )
@@ -232,6 +365,28 @@ done
 
 SIZE=$(du -sh "$OUT_BAG" | cut -f1)
 echo "  bag 大小: $SIZE"
+
+# bag 目录只允许 metadata.yaml + 数据分片（.mcap/.db3）。
+# 若其他节点误把 PCD/图片/结果写进 bag 目录，统一迁移到上层 output/<name>_extras。
+OUT_EXTRAS="$ROOT/FAST-Calib/output/${NAME}_extras"
+shopt -s nullglob
+EXTRAS=()
+for f in "$OUT_BAG"/*; do
+  bn="$(basename "$f")"
+  case "$bn" in
+    metadata.yaml|*.mcap|*.db3) ;;
+    *) EXTRAS+=("$f") ;;
+  esac
+done
+shopt -u nullglob
+if [[ ${#EXTRAS[@]} -gt 0 ]]; then
+  mkdir -p "$OUT_EXTRAS"
+  for f in "${EXTRAS[@]}"; do
+    mv -f "$f" "$OUT_EXTRAS/"
+    echo "  [迁移] $(basename "$f") -> $OUT_EXTRAS/"
+  done
+fi
+
 echo "  话题统计:"
 ros2 bag info "$OUT_BAG" 2>/dev/null || true
 
@@ -245,7 +400,8 @@ echo
 echo "=================================================="
 echo "  录制完成"
 echo "=================================================="
-echo "  目录   : $OUT_BAG"
+echo "  目录   : $OUT_BAG（仅 bag 数据）"
 echo "  大小   : $SIZE"
+echo "  附加产物: $OUT_EXTRAS（如有）"
 echo "  logs   : $LOG_DIR/{camera,livox,record}_${NAME}.log"
 echo "=================================================="

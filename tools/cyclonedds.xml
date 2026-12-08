@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain Id="any">
+    <General>
+      <AllowMulticast>true</AllowMulticast>
+    </General>
+    <Internal>
+      <SocketReceiveBufferSize min="8MB"/>
+      <SocketSendBufferSize    min="8MB"/>
+    </Internal>
+  </Domain>
+</CycloneDDS>
