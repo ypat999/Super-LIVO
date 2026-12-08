@@ -116,6 +116,8 @@ cleanup() {
   pkill -f msg_MID360_launch     2>/dev/null || true
   pkill -f livox_ros_driver2     2>/dev/null || true
   pkill -f "ros2 bag record"     2>/dev/null || true
+  # ros2 CLI daemon 不杀会导致 systemd 停止服务时等满 TimeoutStopSec
+  pkill -f "ros2cli.daemon.daemonize" 2>/dev/null || true
   # 删除本次生成的临时 launch（若已生成）
   [[ -n "${LAUNCH_TMP:-}" && -f "${LAUNCH_TMP:-}" ]] && rm -f "$LAUNCH_TMP" 2>/dev/null || true
 }
@@ -126,7 +128,7 @@ trap cleanup EXIT
 on_int() {
   INTERRUPTED=true
 }
-trap on_int INT
+trap on_int INT TERM
 
 echo "=================================================="
 echo "  录制：$NAME"

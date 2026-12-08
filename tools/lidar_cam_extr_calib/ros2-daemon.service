@@ -1,0 +1,16 @@
+[Unit]
+Description=ROS2 CLI Daemon (resident, domain 13, cyclonedds)
+After=multi-user.target
+
+[Service]
+Type=simple
+User=ztl
+Environment=HOME=/home/ztl
+Environment=ROS_DOMAIN_ID=13
+Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+ExecStart=/bin/bash -c "source /opt/ros/humble/setup.bash && exec /usr/bin/python3 /usr/local/bin/ros2-daemon-fg.py"
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
