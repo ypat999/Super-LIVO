@@ -59,6 +59,9 @@ Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 ExecStart=/bin/bash -c "source /opt/ros/humble/setup.bash && exec /usr/bin/python3 ${DAEMON_FG}"
 Restart=on-failure
 RestartSec=3
+# ros2 CLI daemon 不处理 SIGTERM：不改的话每次关机/重启多等 90s
+TimeoutStopSec=2
+KillMode=mixed
 
 [Install]
 WantedBy=multi-user.target
