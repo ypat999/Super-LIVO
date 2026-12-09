@@ -28,6 +28,16 @@ set_target_properties(hik_camera_publisher PROPERTIES
   BUILD_RPATH "${MVS_ROOT}/lib/aarch64"
   INSTALL_RPATH "${MVS_ROOT}/lib/aarch64")
 
-install(TARGETS hik_camera_publisher DESTINATION lib/${PROJECT_NAME})
+add_executable(hik_raw_recorder src/hik_raw_recorder.cpp)
+target_include_directories(hik_raw_recorder PRIVATE ${MVS_ROOT}/include)
+target_link_libraries(hik_raw_recorder
+  ${MVS_ROOT}/lib/aarch64/libMvCameraControl.so
+  pthread)
+set_target_properties(hik_raw_recorder PROPERTIES
+  BUILD_RPATH "${MVS_ROOT}/lib/aarch64"
+  INSTALL_RPATH "${MVS_ROOT}/lib/aarch64")
+
+install(TARGETS hik_camera_publisher hik_raw_recorder
+  DESTINATION lib/${PROJECT_NAME})
 
 ament_package()

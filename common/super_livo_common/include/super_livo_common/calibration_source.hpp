@@ -278,6 +278,19 @@ inline CalibrationData mergeCalibration(const CalibrationData& preferred,
   return merged;
 }
 
+/// 图像整体缩放（例如 2x2 binning 后宽高减半）。针孔模型中 fx/fy/cx/cy 同比例
+/// 缩放；radtan 畸变只依赖归一化坐标，因此不变；Rcl/Pcl 是雷达到相机的外参，
+/// 与图像分辨率无关，也不在这里修改。
+inline void scaleIntrinsics(CalibrationData& calib, double scale) {
+  if (!calib.has_intrinsics || scale == 1.0) return;
+  calib.fx *= scale;
+  calib.fy *= scale;
+  calib.cx *= scale;
+  calib.cy *= scale;
+  if (calib.width > 0) calib.width = static_cast<int>(calib.width * scale + 0.5);
+  if (calib.height > 0) calib.height = static_cast<int>(calib.height * scale + 0.5);
+}
+
 }  // namespace superlivo_common
 
 #endif  // SUPER_LIVO_COMMON_CALIBRATION_SOURCE_HPP

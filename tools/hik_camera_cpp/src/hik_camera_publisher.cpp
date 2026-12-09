@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cinttypes>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,11 @@ class HikCameraPublisher : public rclcpp::Node {
     // 触发输入线：相机实测仅 Line2 / Line5 可作外部触发源（见 SDK 枚举探针）。
     // 默认 Line2 = 当前接线（触发板 10 Hz 接 Line2），保持原有行为不变。
     trigger_source_ = declare_parameter<std::string>("trigger_source", "Line2");
+    binning_ = declare_parameter<int>("binning", 1);  // 1=full, 2=2x2 same-color sum
+    if (binning_ != 1 && binning_ != 2 && binning_ != 4) {
+      RCLCPP_WARN(get_logger(), "不支持的 binning=%d，回退 1", binning_);
+      binning_ = 1;
+    }
     exposure_us_ = declare_parameter<double>("exposure_us", 12000.0);
     exposure_min_us_ = declare_parameter<double>("exposure_min_us", 100.0);
     exposure_max_us_ = declare_parameter<double>("exposure_max_us", 3000.0);
@@ -130,6 +136,35 @@ class HikCameraPublisher : public rclcpp::Node {
     }
     checkRet(MV_CC_SetEnumValue(cam_, "PixelFormat", kPixelTypeBayerGB8), "SetPixelFormat",
              get_logger());
+    // 先清除上一次 ROI/binning 的几何约束，再设置目标模式；否则从 720 行 ROI
+    // 直接切到 binning=2 时，旧 Height 可能超过新模式的上限。
+    MV_CC_SetIntValue(cam_, "OffsetX", 0);
+    MV_CC_SetIntValue(cam_, "OffsetY", 0);
+    MV_CC_SetEnumValue(cam_, "BinningHorizontal", 1);
+    MV_CC_SetEnumValue(cam_, "BinningVertical", 1);
+    MV_CC_SetIntValue(cam_, "Width", 1280);
+    MV_CC_SetIntValue(cam_, "Height", 1024);
+    if (!checkRet(MV_CC_SetEnumValue(cam_, "BinningHorizontal",
+                                     static_cast<unsigned>(binning_)),
+                  "SetBinningHorizontal", get_logger()) ||
+        !checkRet(MV_CC_SetEnumValue(cam_, "BinningVertical",
+                                     static_cast<unsigned>(binning_)),
+                  "SetBinningVertical", get_logger())) {
+      return false;
+    }
+    const unsigned expected_w = 1280U / static_cast<unsigned>(binning_);
+    const unsigned expected_h = 1024U / static_cast<unsigned>(binning_);
+    checkRet(MV_CC_SetIntValue(cam_, "Width", expected_w), "SetWidth", get_logger());
+    checkRet(MV_CC_SetIntValue(cam_, "Height", expected_h), "SetHeight", get_logger());
+    MVCC_INTVALUE actual_w{}, actual_h{};
+    MV_CC_GetIntValue(cam_, "Width", &actual_w);
+    MV_CC_GetIntValue(cam_, "Height", &actual_h);
+    RCLCPP_INFO(get_logger(), "Binning=%d，实际图像 %ux%u", binning_,
+                actual_w.nCurValue, actual_h.nCurValue);
+    if (actual_w.nCurValue != expected_w || actual_h.nCurValue != expected_h) {
+      RCLCPP_ERROR(get_logger(), "图像几何不符合预期 %ux%u，拒绝继续", expected_w, expected_h);
+      return false;
+    }
     if (auto_white_balance_) {
       MV_CC_SetEnumValue(cam_, "BalanceWhiteAuto", MV_BALANCEWHITE_AUTO_CONTINUOUS);
     } else {
@@ -380,16 +415,35 @@ class HikCameraPublisher : public rclcpp::Node {
   /// CPU 负载抖动的延迟，着色按它取位姿就会拖影。这里改用相机自己打的硬件
   /// 时间戳 dev_ts（100 MHz 计数，触发沿附近），只把"相机时钟 → 宿主钟"的固定差值补上：
   /// 启动阶段采样 (宿主到达 - dev)，取 10% 分位（≈最小传输延迟，延迟恒为正，
-  /// 最小值最接近真实偏移）作为固定偏移，之后**不再更新**，保证帧间隔恒定
-  /// （10 Hz 触发下严格 100 ms）。量级仍是宿主墙钟（>1e8），下游 max_age/文件命名口径不变。
+  /// 最小值最接近真实偏移）作为固定偏移，之后保持到设备时间戳复位，保证正常帧间隔恒定
+  /// （10 Hz 触发下严格 100 ms）。SDK 流恢复导致时间戳回退时重新标定。
+  /// 量级仍是宿主墙钟（>1e8），下游 max_age/文件命名口径不变。
   rclcpp::Time makeStamp(uint64_t dev_ts) {
-    if (!use_dev_stamp_ || dev_ts == 0) {
+    if (!use_dev_stamp_) {
       return now();
     }
+    // SDK 流恢复后设备时间戳会与帧号一起从 0 重新计数。若继续使用恢复前的
+    // 固定偏移，新图像会被映射到很久以前，随后被下游 max_age 当成过期帧丢弃。
+    // 该检测必须先于 dev_ts==0 的早退，因为恢复后的首帧可能正好为 0。
+    if (last_stamp_dev_ts_ != 0 && dev_ts < last_stamp_dev_ts_) {
+      ++stamp_reset_count_;
+      RCLCPP_WARN(get_logger(),
+                  "检测到设备时间戳回退（%" PRIu64 " -> %" PRIu64
+                  "），视为流恢复复位；重新标定时钟偏移，期间使用宿主时间",
+                  last_stamp_dev_ts_, dev_ts);
+      stamp_ready_ = false;
+      stamp_calib_buf_.clear();
+    }
+    last_stamp_dev_ts_ = dev_ts;
+    if (dev_ts == 0) {
+      return now();
+    }
+
     // nDevTimeStampHigh/Low 拼出来的设备戳是 100 MHz 计数（1 tick = 10 ns）：
     // 实测 10 Hz 触发下相邻帧差 ≈1e7 tick（=100 ms），不是 µs/ns
     const double dev_sec = static_cast<double>(dev_ts) * 1e-8;
-    const double host_off = now().seconds() - dev_sec;  // 含曝光+读出+USB 延迟
+    const rclcpp::Time host_now = now();
+    const double host_off = host_now.seconds() - dev_sec;  // 含曝光+读出+USB 延迟
     if (!stamp_ready_) {
       stamp_calib_buf_.push_back(host_off);
       if (static_cast<int>(stamp_calib_buf_.size()) >= stamp_calib_frames_) {
@@ -399,11 +453,11 @@ class HikCameraPublisher : public rclcpp::Node {
         stamp_host_offset_ = stamp_calib_buf_[k];
         stamp_ready_ = true;
         RCLCPP_INFO(get_logger(),
-                    "图像时间戳改用设备硬件曝光戳：宿主偏移=%.6f s（%zu 帧 10%% 分位），"
-                    "此后固定不再更新",
-                    stamp_host_offset_, stamp_calib_buf_.size());
+                    "图像时间戳改用设备硬件曝光戳：宿主偏移=%.6f s（%zu 帧 10%% 分位，"
+                    "累计复位 %" PRIu64 " 次），此后固定到下次设备钟复位",
+                    stamp_host_offset_, stamp_calib_buf_.size(), stamp_reset_count_);
       }
-      return now();
+      return host_now;
     }
     const double t = dev_sec + stamp_host_offset_;
     const int64_t sec = static_cast<int64_t>(std::floor(t));
@@ -517,6 +571,7 @@ class HikCameraPublisher : public rclcpp::Node {
   int log_every_{50};
   bool use_trigger_{false};
   std::string trigger_source_{"Line2"};
+  int binning_{1};
   bool auto_white_balance_{true};
   double exposure_us_{12000.0};
   double exposure_min_us_{100.0};
@@ -536,6 +591,8 @@ class HikCameraPublisher : public rclcpp::Node {
   int stamp_calib_frames_{40};
   bool stamp_ready_{false};
   double stamp_host_offset_{0.0};
+  uint64_t last_stamp_dev_ts_{0};
+  uint64_t stamp_reset_count_{0};
   std::vector<double> stamp_calib_buf_;
 
   void* cam_{nullptr};

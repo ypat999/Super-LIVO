@@ -461,7 +461,10 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
                     fast_path.c_str(), err.c_str());
       }
     }
-    const auto calib = superlivo_common::mergeCalibration(intr_data, fast_data);
+    const double intrinsic_scale =
+        getOrDeclare<double>(node, vp("calib.intrinsic_scale"), 1.0);
+    auto calib = superlivo_common::mergeCalibration(intr_data, fast_data);
+    superlivo_common::scaleIntrinsics(calib, intrinsic_scale);
     if (calib.has_intrinsics) {
       if (calib.width > 0) opt.intrinsics.width = calib.width;
       if (calib.height > 0) opt.intrinsics.height = calib.height;
@@ -475,6 +478,21 @@ superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
                   intr_data.has_intrinsics ? intr_path.c_str() : fast_path.c_str(),
                   opt.intrinsics.width, opt.intrinsics.height, opt.intrinsics.fx,
                   opt.intrinsics.fy, opt.intrinsics.cx, opt.intrinsics.cy);
+    } else if (intrinsic_scale != 1.0) {
+      // 外部标定文件不可用时，visual_a_move.yaml 的内参同样要随图像缩放；
+      // 上面的 scaleIntrinsics 只处理成功加载的 calib，不能覆盖此回退路径。
+      opt.intrinsics.fx *= intrinsic_scale;
+      opt.intrinsics.fy *= intrinsic_scale;
+      opt.intrinsics.cx *= intrinsic_scale;
+      opt.intrinsics.cy *= intrinsic_scale;
+      if (opt.intrinsics.width > 0)
+        opt.intrinsics.width = static_cast<int>(opt.intrinsics.width * intrinsic_scale + 0.5);
+      if (opt.intrinsics.height > 0)
+        opt.intrinsics.height = static_cast<int>(opt.intrinsics.height * intrinsic_scale + 0.5);
+      RCLCPP_INFO(node.get_logger(),
+                  "标定：YAML 回退内参按 %.6f 缩放为 %dx%d fx=%.2f fy=%.2f cx=%.2f cy=%.2f",
+                  intrinsic_scale, opt.intrinsics.width, opt.intrinsics.height,
+                  opt.intrinsics.fx, opt.intrinsics.fy, opt.intrinsics.cx, opt.intrinsics.cy);
     }
     if (calib.has_extrinsics) {
       opt.Rcl = calib.Rcl;

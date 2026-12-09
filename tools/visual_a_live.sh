@@ -33,6 +33,12 @@ export CYCLONEDDS_URI=file:///home/ztl/cyclonedds.xml
 FPS=${FPS:-10}                   # 相机发布上限（C++ 节点抓取 ~250 fps，按需限速；0=不限）
 DECIMATE=${DECIMATE:-10}         # VIO 抽帧：10 ≈ 1 Hz（前端 130ms/帧太重，降载防雷达积压丢帧）
 FILTER_RATE=${FILTER_RATE:-5}    # LIO 配准抽点，3→5 可把 LIO 提到约 9.6 Hz
+CAM_BIN=${CAM_BIN:-1}            # 1=1280x1024；2=640x512，内参同步缩放
+case "$CAM_BIN" in 1|2|4) ;; *) echo "[FAIL] CAM_BIN 仅支持 1/2/4"; exit 1 ;; esac
+if [ ! -x "$HIK_CPP" ] && [ "$CAM_BIN" != "1" ]; then
+  echo "[FAIL] CAM_BIN=$CAM_BIN 需要支持 binning 的 C++ 相机节点；Python 回退仅支持 CAM_BIN=1"
+  exit 1
+fi
 SHARD_SEC=${SHARD_SEC:-5.0}
 OUT=${1:-/home/ztl/slam_data/output/live_$(date +%m%d_%H%M%S)}
 
@@ -74,9 +80,9 @@ start_hik() {
     # 「10 Hz 硬件同步」名存实亡。TriggerSource=Line2 / 上升沿由节点内部设定。
     # 触发模式下限速必须关（max_fps=0）：软件限速按"距上次发布"判断，触发时刻
     # 有毫秒级抖动，恰好卡在 100 ms 边界上会被误丢，实测把 10 Hz 压到 6.8 Hz。
-    echo "[start] 海康相机（C++ 节点，硬触发 Line2 10 Hz） -> /tmp/hik_camera.log"
+    echo "[start] 海康相机（C++ 节点，硬触发 Line2 10 Hz，binning=$CAM_BIN） -> /tmp/hik_camera.log"
     ( nohup ${CAM_RT} "$HIK_CPP" --ros-args -p max_fps:=0.0 -p trigger:=true \
-        > /tmp/hik_camera.log 2>&1 & )
+        -p binning:="$CAM_BIN" > /tmp/hik_camera.log 2>&1 & )
   else
     echo "[start] 海康相机（python 回退） -> /tmp/hik_camera.log"
     ( cd "$HIK" && nohup python3 src/hik_camera_publisher.py \
@@ -90,15 +96,35 @@ else
   echo "[skip ] Livox 驱动已在运行"
 fi
 
+camera_binning_matches() {
+  local pid cmd expected
+  for pid in $(pgrep -f '^/[^ ]*/hik_camera_publisher' 2>/dev/null); do
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+    expected="binning:=$CAM_BIN"
+    if [[ "$cmd" == *"$expected"* ]]; then
+      return 0
+    fi
+    # 旧进程没有显式 binning 参数时，只有默认 1 才匹配。
+    if [ "$CAM_BIN" = "1" ] && [[ "$cmd" != *"binning:="* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 if ! pgrep -f '[h]ik_camera_publisher' >/dev/null; then
   # 清掉上一次遗留的共享内存段，确保「段存在」等价于「本次相机已就绪」。
   [ "$USE_SHM" = "true" ] && rm -f /dev/shm/superlivo_cam_image
   start_hik; sleep 3
+elif camera_binning_matches; then
+  echo "[skip ] 海康相机已在运行（binning=$CAM_BIN）"
 else
-  echo "[skip ] 海康相机已在运行"
+  echo "[FAIL ] 已有海康相机运行，但 binning 与 CAM_BIN=$CAM_BIN 不一致；请先停止旧相机再启动"
+  exit 1
 fi
 
-echo "[run  ] ROS_DOMAIN_ID=$ROS_DOMAIN_ID decimate=$DECIMATE filter_rate=$FILTER_RATE"
+INTRINSIC_SCALE=$(awk -v b="$CAM_BIN" 'BEGIN { printf "%.9f", 1.0/b }')
+echo "[run  ] ROS_DOMAIN_ID=$ROS_DOMAIN_ID decimate=$DECIMATE filter_rate=$FILTER_RATE binning=$CAM_BIN intrinsic_scale=$INTRINSIC_SCALE"
 echo "[run  ] 彩色分片每 ${SHARD_SEC}s 一片，输出：$OUT"
 echo "[stop ] Ctrl-C（勿 kill -9）"
 
@@ -191,6 +217,7 @@ ros2 run super_livo_visual_a visual_a_app --ros-args \
   -p super_livo_visual.pcd.shard_interval_sec:="$SHARD_SEC" \
   -p super_livo_visual.visual.decimate:="$DECIMATE" \
   -p super_livo_visual.image.shm_enable:="$USE_SHM" \
+  -p super_livo_visual.calib.intrinsic_scale:="$INTRINSIC_SCALE" \
   -p lio.sensor.filter_rate:="$FILTER_RATE" \
   -p lio.ros.max_lidar_backlog:=2 \
   -p lio.publish.imu_odom_hz:=50 \
