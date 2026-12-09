@@ -174,8 +174,17 @@ class HikCameraPublisher : public rclcpp::Node {
     MV_CC_SetEnumValue(cam_, "ExposureAuto", MV_EXPOSURE_AUTO_MODE_OFF);
     MV_CC_SetEnumValue(cam_, "GainAuto", MV_GAIN_MODE_OFF);
 
+    // 快门初值：software 模式沿用相机当前值作为闭环起点；其它模式把 exposure_us
+    // 真正写入设备（此前只读不写，参数形同虚设，户外会沿用上次的长曝光而过曝）。
     MVCC_FLOATVALUE fv;
     std::memset(&fv, 0, sizeof(fv));
+    if (ae_mode_ != "software") {
+      if (checkRet(MV_CC_SetFloatValue(cam_, "ExposureTime",
+                                       static_cast<float>(exposure_us_)),
+                   "SetExposureTime", get_logger())) {
+        RCLCPP_INFO(get_logger(), "固定曝光写入 %.0fus", exposure_us_);
+      }
+    }
     if (MV_CC_GetFloatValue(cam_, "ExposureTime", &fv) == MV_OK && fv.fCurValue > 0.0F) {
       shutter_us_ = static_cast<double>(fv.fCurValue);
     }
@@ -546,7 +555,10 @@ class HikCameraPublisher : public rclcpp::Node {
     double s = shutter_us_ * std::pow(err, 0.7);
     s = std::clamp(s, ae_shutter_min_, ae_shutter_max_);
     if (std::abs(s - shutter_us_) > shutter_us_ * 0.05) {
-      MV_CC_SetFloatValue(cam_, "ExposureTime", static_cast<float>(s));
+      const int ret = MV_CC_SetFloatValue(cam_, "ExposureTime", static_cast<float>(s));
+      RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000,
+                           "AE mean=%.1f target=%.1f 快门 %.0f->%.0fus ret=0x%x",
+                           mean, ae_target_, shutter_us_, s, ret);
       shutter_us_ = s;
       return;
     }
@@ -560,6 +572,9 @@ class HikCameraPublisher : public rclcpp::Node {
       MV_CC_SetFloatValue(cam_, "Gain", static_cast<float>(g));
       gain_db_ = g;
     }
+    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000,
+                         "AE 稳定 mean=%.1f target=%.1f 快门=%.0fus 增益=%.1fdB",
+                         mean, ae_target_, shutter_us_, gain_db_);
   }
 
   std::string topic_;

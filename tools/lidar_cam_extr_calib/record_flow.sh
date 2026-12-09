@@ -14,14 +14,16 @@
 #   ./record_flow.sh test --no-livox             # 不启雷达，只录相机
 #   ./record_flow.sh test --trigger              # 相机用硬件触发（默认）
 #   ./record_flow.sh test --host-ts              # 雷达改用宿主收包时间（默认保留GPS设备时间）
-#   ./record_flow.sh test --exposure-us 9900     # 曝光显示初值（ae=off 时不改设备值）
+#   ./record_flow.sh test --exposure-us 9900     # ae=off 时写入设备的固定快门（us）
+#   ./record_flow.sh test --ae-mode off          # 关闭软件AE（标定等需要固定亮度时）
+#   ./record_flow.sh test --ae-target 95         # 软件AE目标灰度（默认 95）
 #   ./record_flow.sh test --binning 1            # 临时恢复全幅；默认 2x2 -> 640x512
 #   ./record_flow.sh test1 -d 0                  # 不限时，自己按 Ctrl+C 结束（会优雅收尾）
 #
 # 同步/帧内分析默认行为：
 #   * 只录 /left_camera/image /livox/lidar /livox/imu（-a 恢复全部话题）
 #   * LIVOX_HOST_TS=0，保留模拟 GPS 的 2020 纪元，保证 offset_time 是设备采样时间轴
-#   * 相机 ae_mode=off，避免录制中曝光变化；实际快门以启动日志为准
+#   * 相机默认软件 AE（目标灰度 95）自适应明暗；标定可用 --ae-mode off 固定曝光
 #   * bag 目录只保留 metadata.yaml + .mcap/.db3；PCD/图片等附加产物自动迁到
 #     FAST-Calib/output/<name>_extras/，标定结果由 calib_single/multi 写到 output/
 
@@ -47,10 +49,11 @@ LIVOX=true
 # 真实设备时间：默认 0 = 保留雷达 GPS/PPS 时间戳（模拟 GPS 的 2020 纪元）。
 # 只有需要“雷达/相机统一到宿主墙钟”时才用 --host-ts（=1）。
 LIVOX_HOST_TS=0
-# 固定曝光：ae_mode=off 时节点不会改 ExposureTime，实际值沿用相机当前配置；
-# exposure_us 仅用于初始化内部显示值，不会写入设备。录制后从相机日志核验快门。
+# 默认开软件 AE：户外/室内亮度差很大，固定曝光必爆或必黑。
+# 标定需要色彩一致时显式传 --ae-mode off，此时 exposure_us 会真正写入设备。
 CAM_EXPOSURE_US=9900.0
-CAM_AE_MODE=off
+CAM_AE_MODE=software
+CAM_AE_TARGET=95.0
 CAM_BINNING=2
 REC_PID=""
 INTERRUPTED=false
@@ -82,6 +85,8 @@ while [[ $# -gt 0 ]]; do
     --host-ts)    LIVOX_HOST_TS=1; export LIVOX_HOST_TS; shift ;;
     --device-ts)  LIVOX_HOST_TS=0; export LIVOX_HOST_TS; shift ;;
     --exposure-us) CAM_EXPOSURE_US="$2"; shift 2 ;;
+    --ae-mode)   CAM_AE_MODE="$2"; shift 2 ;;
+    --ae-target) CAM_AE_TARGET="$2"; shift 2 ;;
     --binning)   CAM_BINNING="$2"; shift 2 ;;
     --trigger)   USE_TRIGGER=true;  shift ;;
     --free-run)  USE_TRIGGER=false; shift ;;
@@ -194,6 +199,7 @@ if [[ "$CAMERA" == "true" ]]; then
     -p shm_enable:=false \
     -p stamp_from_device:=true \
     -p "ae_mode:='$CAM_AE_MODE'" \
+    -p ae_target_mean:="$(printf '%.1f' "$CAM_AE_TARGET")" \
     -p exposure_us:="$CAM_EXPOSURE_US" \
     > "$LOG_DIR/camera_${NAME}.log" 2>&1 &
   CAM_PID=$!
