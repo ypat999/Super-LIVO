@@ -1,0 +1,10 @@
+ .gitignore             |   2 +
+ CMakeLists.txt         |  38 +++-
+ include/LIVMapper.h    |   2 +
+ include/feature.h      |   8 +-
+ include/frame.h        |   8 +
+ include/vio.h          |  58 ++++-
+ include/visual_point.h |   6 +
+ src/LIVMapper.cpp      | 138 +++++++++++-
+ src/vio.cpp            | 573 ++++++++++++++++++++++++++++++++++++++++++++-----
+ 9 files changed, 773 insertions(+), 60 deletions(-)

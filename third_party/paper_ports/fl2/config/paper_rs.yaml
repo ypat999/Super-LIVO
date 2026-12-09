@@ -1,0 +1,22 @@
+/**:
+  ros__parameters:
+    rs_trajectory:
+      # Default: preserve FAST-LIVO2 GS and existing rolling_shutter.* path.
+      enable: false
+      query_enable: false
+      residual_enable: false
+      map_create_enable: false
+      reference_warp_enable: false
+      color_enable: false
+      augmented: false
+      # No measured MV-CB013 readout time. Zero keeps all new row paths inactive.
+      readout_time_sec: 0.0
+      base_row_s: 0.5
+      kmax: 4
+      theta_tol_deg: 2.0
+      d_tol_m: 0.02
+      dt_min_sec: 0.002
+      projection_max_iterations: 5
+      projection_tol_px: 0.05
+      diagnostic_enable: true
+      diagnostic_dir: /tmp/paper_ports/runs/fl2_rs

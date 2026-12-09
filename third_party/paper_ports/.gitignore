@@ -1,0 +1,13 @@
+# Upstream experiment outputs are not part of the portable source snapshot.
+/superlio/exp/
+/fl2/Supplementary/
+
+# Local builds, logs and Python caches.
+**/build/
+**/install/
+**/log/
+**/Log/
+**/port_build/
+**/port_install/
+**/__pycache__/
+**/*.pyc
