@@ -56,10 +56,13 @@ class HikCameraPublisher : public rclcpp::Node {
     exposure_min_us_ = declare_parameter<double>("exposure_min_us", 100.0);
     exposure_max_us_ = declare_parameter<double>("exposure_max_us", 3000.0);
     ae_mode_ = declare_parameter<std::string>("ae_mode", "software");
-    ae_target_ = declare_parameter<double>("ae_target_mean", 88.0);
+    ae_target_ = declare_parameter<double>("ae_target_mean", 110.0);
     ae_shutter_min_ = declare_parameter<double>("ae_shutter_min_us", 30.0);
     ae_shutter_max_ = declare_parameter<double>("ae_shutter_max_us", 9900.0);
     ae_gain_max_ = declare_parameter<double>("ae_gain_max_db", 16.0);
+    ae_baseline_sec_ = declare_parameter<double>("ae_baseline_sec", 5.0);
+    ae_damp_k_ = declare_parameter<double>("ae_damp_k", 0.6);
+    ae_batch_frames_ = declare_parameter<int>("ae_batch_frames", 3);
     gamma_ = declare_parameter<double>("gamma", 1.5);
     wb_trim_ = declare_parameter<std::string>("wb_trim", "1.038,1.0,0.971");
     saturation_gain_ = declare_parameter<double>("saturation_gain", 1.6);
@@ -228,6 +231,7 @@ class HikCameraPublisher : public rclcpp::Node {
     uint64_t last_dev_ts = 0;
     double ae_sum = 0.0;
     int ae_n = 0;
+    spin_start_ = clock::now();
     auto t_last_frame = clock::now();
     auto t_last_pub = clock::time_point{};
 
@@ -271,12 +275,12 @@ class HikCameraPublisher : public rclcpp::Node {
       cv::cvtColor(raw, bgr, cv::COLOR_BayerGR2BGR);
       MV_CC_FreeImageBuffer(cam_, &frame);
 
-      // 软件 AE：用 LUT 前的灰度均值反馈，每 10 帧调一次
+      // 软件 AE：用 LUT 前的灰度均值反馈，每 ae_batch_frames_ 帧调一次
       if (ae_mode_ == "software") {
         cv::Mat gray;
         cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
         ae_sum += cv::mean(gray)[0];
-        if (++ae_n >= 10) {
+        if (++ae_n >= ae_batch_frames_) {
           tuneExposure(ae_sum / ae_n);
           ae_sum = 0.0;
           ae_n = 0;
@@ -549,11 +553,25 @@ class HikCameraPublisher : public rclcpp::Node {
   }
 
   /// 软件闭环：raw mean 反馈，先调快门、快门到限再调增益。
+  /// 前 ae_baseline_sec 秒自由收敛，之后把当时的快门/增益锁为基准；
+  /// 后续偏离基准越远，调节量按 1/(1+k*|log2(ratio)|) 阻尼，避免暗处提亮过头。
   void tuneExposure(double mean) {
     if (mean <= 1.0) return;
+    if (!baseline_set_) {
+      const double t = std::chrono::duration<double>(
+          std::chrono::steady_clock::now() - spin_start_).count();
+      if (t >= ae_baseline_sec_) {
+        baseline_set_ = true;
+        base_shutter_ = shutter_us_;
+        base_gain_ = gain_db_;
+        RCLCPP_INFO(get_logger(), "AE 基准锁定(%.1fs): 快门=%.1fus 增益=%.1fdB",
+                    t, base_shutter_, base_gain_);
+      }
+    }
     const double err = std::clamp(ae_target_ / mean, 0.4, 2.5);
     double s = shutter_us_ * std::pow(err, 0.7);
     s = std::clamp(s, ae_shutter_min_, ae_shutter_max_);
+    s = dampShutter(s);
     if (std::abs(s - shutter_us_) > shutter_us_ * 0.05) {
       const int ret = MV_CC_SetFloatValue(cam_, "ExposureTime", static_cast<float>(s));
       RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000,
@@ -568,6 +586,7 @@ class HikCameraPublisher : public rclcpp::Node {
     } else if (shutter_us_ <= ae_shutter_min_ * 1.05 && err < 0.87) {
       g = std::max(0.0, gain_db_ - 2.0);
     }
+    g = dampGain(g);
     if (std::abs(g - gain_db_) > 0.1) {
       MV_CC_SetFloatValue(cam_, "Gain", static_cast<float>(g));
       gain_db_ = g;
@@ -575,6 +594,22 @@ class HikCameraPublisher : public rclcpp::Node {
     RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000,
                          "AE 稳定 mean=%.1f target=%.1f 快门=%.0fus 增益=%.1fdB",
                          mean, ae_target_, shutter_us_, gain_db_);
+  }
+
+  /// 偏离基准越大阻尼越强：ratio -> ratio^(1/(1+k*|log2 ratio|))
+  double dampShutter(double s) const {
+    if (!baseline_set_ || base_shutter_ <= 0.0 || s <= 0.0) return s;
+    const double r = s / base_shutter_;
+    const double d = 1.0 / (1.0 + ae_damp_k_ * std::fabs(std::log2(r)));
+    return base_shutter_ * std::pow(r, d);
+  }
+
+  /// 增益同理：以 6 dB = 1 档换算偏离量后阻尼
+  double dampGain(double g) const {
+    if (!baseline_set_) return g;
+    const double stops = (g - base_gain_) / 6.0;
+    const double d = 1.0 / (1.0 + ae_damp_k_ * std::fabs(stops));
+    return base_gain_ + (g - base_gain_) * d;
   }
 
   std::string topic_;
@@ -591,10 +626,18 @@ class HikCameraPublisher : public rclcpp::Node {
   double exposure_us_{12000.0};
   double exposure_min_us_{100.0};
   double exposure_max_us_{3000.0};
-  double ae_target_{88.0};
+  double ae_target_{110.0};
   double ae_shutter_min_{30.0};
   double ae_shutter_max_{9900.0};
   double ae_gain_max_{16.0};
+  double ae_baseline_sec_{5.0};
+  double ae_damp_k_{0.6};
+  int ae_batch_frames_{3};
+  // 基准曝光：spin 开始后 ae_baseline_sec 秒锁定一次
+  bool baseline_set_{false};
+  double base_shutter_{0.0};
+  double base_gain_{0.0};
+  std::chrono::steady_clock::time_point spin_start_{};
   double gamma_{1.5};
   double saturation_gain_{1.6};
   double max_fps_{0.0};
