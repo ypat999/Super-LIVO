@@ -16,7 +16,7 @@
 #   ./record_flow.sh test --host-ts              # 雷达改用宿主收包时间（默认保留GPS设备时间）
 #   ./record_flow.sh test --exposure-us 9900     # ae=off 时写入设备的固定快门（us）
 #   ./record_flow.sh test --ae-mode off          # 关闭软件AE（标定等需要固定亮度时）
-#   ./record_flow.sh test --ae-target 95         # 软件AE目标灰度（默认 110）
+#   ./record_flow.sh test --ae-target 128        # 软件AE目标灰度（默认 128）
 #   ./record_flow.sh test --binning 1            # 临时恢复全幅；默认 2x2 -> 640x512
 #   ./record_flow.sh test1 -d 0                  # 不限时，自己按 Ctrl+C 结束（会优雅收尾）
 #
@@ -53,7 +53,7 @@ LIVOX_HOST_TS=0
 # 标定需要色彩一致时显式传 --ae-mode off，此时 exposure_us 会真正写入设备。
 CAM_EXPOSURE_US=9900.0
 CAM_AE_MODE=software
-CAM_AE_TARGET=110.0
+CAM_AE_TARGET=128.0
 CAM_BINNING=2
 REC_PID=""
 INTERRUPTED=false
