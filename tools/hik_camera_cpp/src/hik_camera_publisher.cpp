@@ -57,7 +57,7 @@ class HikCameraPublisher : public rclcpp::Node {
     exposure_max_us_ = declare_parameter<double>("exposure_max_us", 3000.0);
     ae_mode_ = declare_parameter<std::string>("ae_mode", "software");
     ae_target_ = declare_parameter<double>("ae_target_mean", 88.0);
-    ae_shutter_min_ = declare_parameter<double>("ae_shutter_min_us", 100.0);
+    ae_shutter_min_ = declare_parameter<double>("ae_shutter_min_us", 30.0);
     ae_shutter_max_ = declare_parameter<double>("ae_shutter_max_us", 9900.0);
     ae_gain_max_ = declare_parameter<double>("ae_gain_max_db", 16.0);
     gamma_ = declare_parameter<double>("gamma", 1.5);
@@ -592,7 +592,7 @@ class HikCameraPublisher : public rclcpp::Node {
   double exposure_min_us_{100.0};
   double exposure_max_us_{3000.0};
   double ae_target_{88.0};
-  double ae_shutter_min_{100.0};
+  double ae_shutter_min_{30.0};
   double ae_shutter_max_{9900.0};
   double ae_gain_max_{16.0};
   double gamma_{1.5};
