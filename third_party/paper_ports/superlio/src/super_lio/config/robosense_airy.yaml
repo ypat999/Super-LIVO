@@ -1,0 +1,111 @@
+/**:
+  ros__parameters:
+    lio.map.save_map: false
+    lio.map.if_filter: false
+    lio.map.save_map_dir: "/home/ywj/slam_data/pcd"
+    lio.map.map_name: "robosense_airy_map.pcd"
+    lio.map.ds_size: 0.25
+    lio.map.save_interval: 500
+    # 点云切片保存前缀，用于多雷达同时建图时区分不同雷达的切片
+    # 例如: "front_" -> 保存为 front_scans_0.pcd, front_scans_1.pcd
+    # 空字符串表示无前缀（默认）
+    lio.map.pcd_prefix: ""
+
+    lio.ros.lidar_topic: "/front_lidar"
+    lio.ros.imu_topic: "/front_lidar/imu"
+    lio.ros.map_save_service_topic: "/map_save"
+
+    lio.sensor.lidar_type: 9
+    lio.sensor.blind: 0.1
+    lio.sensor.maxrange: 150.0
+    lio.sensor.filter_rate: 4
+    lio.sensor.enable_filter_offset: false
+    lio.sensor.enable_downsample: true
+    lio.sensor.voxel_fliter_size: 0.25
+    lio.sensor.intensity_filter_en: false
+    lio.sensor.intensity_min: 0.0
+    # 多线雷达线数（如 Airy=96），full_column_interval 需要此参数
+    lio.sensor.lidar_channels: 96
+    # 每隔多少列保留完整一列（0=禁用），用于多线雷达保纵向信息
+    lio.sensor.full_column_interval: 0
+    lio.sensor.gravity_norm: 9.81
+    lio.sensor.imu_type: 1
+    lio.sensor.imu_na: 0.1
+    lio.sensor.imu_ng: 0.1
+    lio.sensor.imu_nba: 0.0001
+    lio.sensor.imu_nbg: 0.0001
+
+    lio.extrinsic.lidar_imu: [0.0, 0.0, 0.0,
+                              0.0, -1.0, 0.0,
+                              -1.0, 0.0, 0.0,
+                              0.0, 0.0, -1.0]
+    lio.extrinsic.odom_robo: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+    lio.hash_map.hash_capacity: 20000000
+    lio.hash_map.vox_resolution: 0.25
+
+    lio.kf.kf_type: 0
+    lio.kf.kf_max_iterations: 4
+    lio.kf.kf_align_gravity: true
+
+    # - 0 : 参考重力指向 +X轴
+    # - 1 : 参考重力指向 +Y轴
+    # - 2 : 参考重力指向 -Z轴 （默认值）
+    lio.kf.ref_gravity_axis: 0
+
+    lio.kf.kf_quit_eps: 0.001
+
+    lio.output.robot: false
+    lio.output.plan_env_world: false
+    lio.output.plan_env_body: false
+    lio.output.ml_map: false
+    lio.output.planner: false
+    lio.output.map: true
+    lio.output.dense: false
+    lio.output.map_body: true
+    lio.output.dense_body: true
+    lio.output.pub_step: 1
+    lio.output.footprint_pub_en: true
+    lio.output.tf_base_footprint_frame: "base_footprint"
+    lio.output.world_frame: "world"
+    lio.output.imu_frame: "imu"
+
+    lio.eva.timer: true
+
+    lio.dynamic_removal.enable: false
+    lio.dynamic_removal.method: 0
+    lio.dynamic_removal.grid_size: 0.2
+    lio.dynamic_removal.min_neighbors: 2
+    lio.dynamic_removal.frame_window: 1
+    lio.dynamic_removal.raycast_min_hits: 2
+    lio.dynamic_removal.isolated_removal: false
+
+    # 仅做点云去畸变和降采样模式，不计算LIO
+    # 启用后: 只进行IMU传播去畸变+降采样，跳过观测和地图更新
+    # 点云frame_id自动从原始点云消息中读取，通过外部LIO的TF变换到世界坐标系
+    # 默认: false（正常计算LIO）
+    lio.lio_only_undistort: false
+
+
+    # IMU订阅的QoS可靠性设置。true: reliable(可靠传输); false: best_effort(尽力传输)
+    # reliable: 保证数据完整性,适合关键数据; best_effort: 低延迟,适合高频传感器数据
+    lio.ros.imu_qos_reliable: true
+    # LiDAR订阅的QoS可靠性设置。true: reliable(可靠传输); false: best_effort(尽力传输)
+    # reliable: 保证数据完整性,适合关键数据; best_effort: 低延迟,适合高频传感器数据
+    lio.ros.lidar_qos_reliable: true
+
+    # ======================== SC-PGO 离线处理参数 ========================
+    # 是否启用 SC-PGO 兼容数据输出（输出 body-frame 扫描 + KITTI 位姿到 Scans/ 目录）
+    lio.sc_pgo.enable: false
+    # 关键帧平移距离阈值(米)，累计平移超过此值抽取一帧
+    lio.sc_pgo.keyframe_gap: 5.0
+    # 关键帧旋转角度阈值(度)，累计旋转超过此值抽取一帧
+    lio.sc_pgo.keyframe_deg_gap: 10.0
+
+    # ======================== 单核模式 ========================
+    # 是否启用单核运行模式。true: 关闭TBB并行，LIO主管线串行执行
+    lio.single_core: true
+
+    # ======================== 快速TF模式 ========================
+    # 是否在IMU频率下发布tf（world->imu, world->base_footprint），降低tf延迟
+    lio.fast_tf: false

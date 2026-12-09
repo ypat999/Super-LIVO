@@ -1,0 +1,23 @@
+/**:
+  ros__parameters:
+    # Row-consistent creation/current-frame query geometry.  This does NOT
+    # implement a full historical-knot reference patch warp; the VIO residual
+    # update is left on the legacy projection for staged validation.
+    rs_trajectory:
+      enable: true
+      query_enable: true
+      residual_enable: false
+      map_create_enable: true
+      reference_warp_enable: true
+      color_enable: true
+      augmented: false
+      readout_time_sec: 0.0
+      base_row_s: 0.5
+      kmax: 4
+      theta_tol_deg: 2.0
+      d_tol_m: 0.02
+      dt_min_sec: 0.002
+      projection_max_iterations: 5
+      projection_tol_px: 0.05
+      diagnostic_enable: true
+      diagnostic_dir: "Log/rs_trajectory"

@@ -1,0 +1,7 @@
+config/camera_hik_pinhole.yaml
+config/fastlivo2_mid360_hik.yaml
+launch/mapping_mid360_hik.launch.py
+patches/vikit-wait-for-service.patch
+scripts/build_d.sh
+scripts/calib_time_offset.py
+scripts/run_d_live.sh

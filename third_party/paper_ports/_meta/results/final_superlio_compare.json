@@ -1,0 +1,954 @@
+{
+  "schema": "paper-port-comparison-v1",
+  "runs": [
+    {
+      "path": "/tmp/paper_ports/runs/lio_base_20261209_083805",
+      "errors": {},
+      "node_health": {
+        "node_rc": null,
+        "abnormal_deaths": [],
+        "abnormal_death_count": 0
+      },
+      "fl2_rs": null,
+      "frames": 383,
+      "time_window": {
+        "start": 1792721228.43,
+        "end": 1792721266.64,
+        "span_s": 38.21000003814697
+      },
+      "valid_frames": 383,
+      "early_stop_frames": 0,
+      "suppression_frames": 0,
+      "shadow_ok_frames": 383,
+      "prior_rejected": 0.0,
+      "lambda_min": {
+        "n": 383,
+        "mean": 125124.12693294806,
+        "p50": 87351.6981691,
+        "p95": 242866.26774799998,
+        "max": 259775.1283
+      },
+      "processed_points": {
+        "n": 383,
+        "mean": 771.8067885117493,
+        "p50": 451.0,
+        "p95": 1362.8999999999999,
+        "max": 1403.0
+      },
+      "selected_points": {
+        "n": 383,
+        "mean": 735.2793733681463,
+        "p50": 444.0,
+        "p95": 1297.9,
+        "max": 1340.0
+      },
+      "observe_ms": {
+        "n": 383,
+        "mean": 3.4814434203655353,
+        "p50": 2.42407,
+        "p95": 6.589956999999999,
+        "max": 9.73995
+      },
+      "dx_raw_6d": {
+        "n": 383,
+        "mean": 0.0031682199899934673,
+        "p50": 0.00284191339238,
+        "p95": 0.006505317015856,
+        "max": 0.0130422468223
+      },
+      "dx_project_6d": {
+        "n": 383,
+        "mean": 0.0031682199899934673,
+        "p50": 0.00284191339238,
+        "p95": 0.006505317015856,
+        "max": 0.0130422468223
+      },
+      "dx_statistical_6d": {
+        "n": 383,
+        "mean": 0.0031682199899934673,
+        "p50": 0.00284191339238,
+        "p95": 0.006505317015856,
+        "max": 0.0130422468223
+      },
+      "weak_var_statistical_6d": {
+        "n": 383,
+        "mean": 0.0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "max": 0.0
+      },
+      "shadow_nonfinite_or_huge": 0,
+      "cov_trace6": {
+        "n": 383,
+        "mean": 8.321148825065275e-06,
+        "p50": 1e-05,
+        "p95": 1.2e-05,
+        "max": 3.9e-05
+      },
+      "batch_rows": 3064,
+      "batch_threshold_reached": 3064,
+      "map_rows": 383,
+      "map_nonempty_rows": 383,
+      "map_empty_rows": 0,
+      "map_input_points": {
+        "n": 383,
+        "mean": 771.8067885117493,
+        "p50": 451.0,
+        "p95": 1362.8999999999999,
+        "max": 1403.0
+      },
+      "map_update_ms": {
+        "n": 383,
+        "mean": 0.14169493472584857,
+        "p50": 0.08316,
+        "p95": 0.3012459999999999,
+        "max": 0.5434
+      },
+      "adaptive_last": {
+        "adaptive_nodes": 0.0,
+        "adaptive_roots": 0.0,
+        "adaptive_anchors": 0.0,
+        "adaptive_planar": 0.0,
+        "adaptive_nonplanar": 0.0,
+        "adaptive_subdivided": 0.0,
+        "adaptive_split_requests": 0.0,
+        "adaptive_depth_blocked": 0.0,
+        "adaptive_capacity_blocked": 0.0,
+        "adaptive_evictions": 0.0
+      },
+      "params_seen_in_csv": {
+        "epsilon_d": 20.0,
+        "rotation_length": 1.0
+      }
+    },
+    {
+      "path": "/tmp/paper_ports/runs/lio_batch_20261209_083847",
+      "errors": {},
+      "node_health": {
+        "node_rc": null,
+        "abnormal_deaths": [],
+        "abnormal_death_count": 0
+      },
+      "fl2_rs": null,
+      "frames": 383,
+      "time_window": {
+        "start": 1792721228.43,
+        "end": 1792721266.64,
+        "span_s": 38.21000003814697
+      },
+      "valid_frames": 383,
+      "early_stop_frames": 383,
+      "suppression_frames": 0,
+      "shadow_ok_frames": 383,
+      "prior_rejected": 0.0,
+      "lambda_min": {
+        "n": 383,
+        "mean": 9743.734046751544,
+        "p50": 6832.10019921,
+        "p95": 29152.233084179996,
+        "max": 38583.2102106
+      },
+      "processed_points": {
+        "n": 383,
+        "mean": 96.91644908616188,
+        "p50": 57.0,
+        "p95": 171.0,
+        "max": 176.0
+      },
+      "selected_points": {
+        "n": 383,
+        "mean": 92.68146214099217,
+        "p50": 55.0,
+        "p95": 166.89999999999998,
+        "max": 172.0
+      },
+      "observe_ms": {
+        "n": 383,
+        "mean": 0.6778467101827677,
+        "p50": 0.52228,
+        "p95": 1.177011,
+        "max": 1.80356
+      },
+      "dx_raw_6d": {
+        "n": 383,
+        "mean": 0.00693254956595081,
+        "p50": 0.00623557097466,
+        "p95": 0.013311245165679999,
+        "max": 0.0300226796646
+      },
+      "dx_project_6d": {
+        "n": 383,
+        "mean": 0.00693254956595081,
+        "p50": 0.00623557097466,
+        "p95": 0.013311245165679999,
+        "max": 0.0300226796646
+      },
+      "dx_statistical_6d": {
+        "n": 383,
+        "mean": 0.00693254956595081,
+        "p50": 0.00623557097466,
+        "p95": 0.013311245165679999,
+        "max": 0.0300226796646
+      },
+      "weak_var_statistical_6d": {
+        "n": 383,
+        "mean": 0.0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "max": 0.0
+      },
+      "shadow_nonfinite_or_huge": 0,
+      "cov_trace6": {
+        "n": 383,
+        "mean": 6.512532637075719e-05,
+        "p50": 6.3e-05,
+        "p95": 0.000137,
+        "max": 0.000325
+      },
+      "batch_rows": 383,
+      "batch_threshold_reached": 383,
+      "map_rows": 383,
+      "map_nonempty_rows": 383,
+      "map_empty_rows": 0,
+      "map_input_points": {
+        "n": 383,
+        "mean": 771.7624020887729,
+        "p50": 452.0,
+        "p95": 1363.0,
+        "max": 1403.0
+      },
+      "map_update_ms": {
+        "n": 383,
+        "mean": 0.21134503916449085,
+        "p50": 0.12144,
+        "p95": 0.43099099999999996,
+        "max": 0.72149
+      },
+      "adaptive_last": {
+        "adaptive_nodes": 0.0,
+        "adaptive_roots": 0.0,
+        "adaptive_anchors": 0.0,
+        "adaptive_planar": 0.0,
+        "adaptive_nonplanar": 0.0,
+        "adaptive_subdivided": 0.0,
+        "adaptive_split_requests": 0.0,
+        "adaptive_depth_blocked": 0.0,
+        "adaptive_capacity_blocked": 0.0,
+        "adaptive_evictions": 0.0
+      },
+      "params_seen_in_csv": {
+        "epsilon_d": 20.0,
+        "rotation_length": 1.0
+      }
+    },
+    {
+      "path": "/tmp/paper_ports/runs/lio_suppress_20261209_083931",
+      "errors": {},
+      "node_health": {
+        "node_rc": null,
+        "abnormal_deaths": [],
+        "abnormal_death_count": 0
+      },
+      "fl2_rs": null,
+      "frames": 383,
+      "time_window": {
+        "start": 1792721228.43,
+        "end": 1792721266.64,
+        "span_s": 38.21000003814697
+      },
+      "valid_frames": 383,
+      "early_stop_frames": 0,
+      "suppression_frames": 0,
+      "shadow_ok_frames": 383,
+      "prior_rejected": 0.0,
+      "lambda_min": {
+        "n": 383,
+        "mean": 125124.12693294806,
+        "p50": 87351.6981691,
+        "p95": 242866.26774799998,
+        "max": 259775.1283
+      },
+      "processed_points": {
+        "n": 383,
+        "mean": 771.8067885117493,
+        "p50": 451.0,
+        "p95": 1362.8999999999999,
+        "max": 1403.0
+      },
+      "selected_points": {
+        "n": 383,
+        "mean": 735.2793733681463,
+        "p50": 444.0,
+        "p95": 1297.9,
+        "max": 1340.0
+      },
+      "observe_ms": {
+        "n": 383,
+        "mean": 3.6853802610966055,
+        "p50": 2.29482,
+        "p95": 7.347141999999999,
+        "max": 21.615
+      },
+      "dx_raw_6d": {
+        "n": 383,
+        "mean": 0.0031682199899934673,
+        "p50": 0.00284191339238,
+        "p95": 0.006505317015856,
+        "max": 0.0130422468223
+      },
+      "dx_project_6d": {
+        "n": 383,
+        "mean": 0.0031682199899934673,
+        "p50": 0.00284191339238,
+        "p95": 0.006505317015856,
+        "max": 0.0130422468223
+      },
+      "dx_statistical_6d": {
+        "n": 383,
+        "mean": 0.0031682199899934673,
+        "p50": 0.00284191339238,
+        "p95": 0.006505317015856,
+        "max": 0.0130422468223
+      },
+      "weak_var_statistical_6d": {
+        "n": 383,
+        "mean": 0.0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "max": 0.0
+      },
+      "shadow_nonfinite_or_huge": 0,
+      "cov_trace6": {
+        "n": 383,
+        "mean": 8.321148825065275e-06,
+        "p50": 1e-05,
+        "p95": 1.2e-05,
+        "max": 3.9e-05
+      },
+      "batch_rows": 3064,
+      "batch_threshold_reached": 3064,
+      "map_rows": 383,
+      "map_nonempty_rows": 383,
+      "map_empty_rows": 0,
+      "map_input_points": {
+        "n": 383,
+        "mean": 771.8067885117493,
+        "p50": 451.0,
+        "p95": 1362.8999999999999,
+        "max": 1403.0
+      },
+      "map_update_ms": {
+        "n": 383,
+        "mean": 0.18226281984334203,
+        "p50": 0.07139,
+        "p95": 0.39363499999999974,
+        "max": 10.64162
+      },
+      "adaptive_last": {
+        "adaptive_nodes": 0.0,
+        "adaptive_roots": 0.0,
+        "adaptive_anchors": 0.0,
+        "adaptive_planar": 0.0,
+        "adaptive_nonplanar": 0.0,
+        "adaptive_subdivided": 0.0,
+        "adaptive_split_requests": 0.0,
+        "adaptive_depth_blocked": 0.0,
+        "adaptive_capacity_blocked": 0.0,
+        "adaptive_evictions": 0.0
+      },
+      "params_seen_in_csv": {
+        "epsilon_d": 20.0,
+        "rotation_length": 1.0
+      }
+    },
+    {
+      "path": "/tmp/paper_ports/runs/lio_multimap_20261209_084012",
+      "errors": {},
+      "node_health": {
+        "node_rc": null,
+        "abnormal_deaths": [],
+        "abnormal_death_count": 0
+      },
+      "fl2_rs": null,
+      "frames": 378,
+      "time_window": {
+        "start": 1792721228.43,
+        "end": 1792721266.14,
+        "span_s": 37.71000003814697
+      },
+      "valid_frames": 378,
+      "early_stop_frames": 0,
+      "suppression_frames": 0,
+      "shadow_ok_frames": 378,
+      "prior_rejected": 0.0,
+      "lambda_min": {
+        "n": 378,
+        "mean": 108276.53601160635,
+        "p50": 81728.88103789999,
+        "p95": 205210.73376295003,
+        "max": 217997.667409
+      },
+      "processed_points": {
+        "n": 378,
+        "mean": 766.4761904761905,
+        "p50": 450.5,
+        "p95": 1365.0,
+        "max": 1404.0
+      },
+      "selected_points": {
+        "n": 378,
+        "mean": 706.4153439153439,
+        "p50": 436.5,
+        "p95": 1264.15,
+        "max": 1303.0
+      },
+      "observe_ms": {
+        "n": 378,
+        "mean": 19.926806428571428,
+        "p50": 13.819795,
+        "p95": 45.374312499999995,
+        "max": 60.72374
+      },
+      "dx_raw_6d": {
+        "n": 378,
+        "mean": 0.0034712872820449737,
+        "p50": 0.00294438396326,
+        "p95": 0.007543517616548486,
+        "max": 0.0227500972574
+      },
+      "dx_project_6d": {
+        "n": 378,
+        "mean": 0.0034712872820449737,
+        "p50": 0.00294438396326,
+        "p95": 0.007543517616548486,
+        "max": 0.0227500972574
+      },
+      "dx_statistical_6d": {
+        "n": 378,
+        "mean": 0.0034712872820449737,
+        "p50": 0.00294438396326,
+        "p95": 0.007543517616548486,
+        "max": 0.0227500972574
+      },
+      "weak_var_statistical_6d": {
+        "n": 378,
+        "mean": 0.0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "max": 0.0
+      },
+      "shadow_nonfinite_or_huge": 0,
+      "cov_trace6": {
+        "n": 378,
+        "mean": 8.88888888888889e-06,
+        "p50": 1e-05,
+        "p95": 1.3000000000000001e-05,
+        "max": 4.9e-05
+      },
+      "batch_rows": 3024,
+      "batch_threshold_reached": 3023,
+      "map_rows": 378,
+      "map_nonempty_rows": 378,
+      "map_empty_rows": 0,
+      "map_input_points": {
+        "n": 378,
+        "mean": 766.4761904761905,
+        "p50": 450.5,
+        "p95": 1365.0,
+        "max": 1404.0
+      },
+      "map_update_ms": {
+        "n": 378,
+        "mean": 1.1514023015873016,
+        "p50": 0.676445,
+        "p95": 2.325223999999999,
+        "max": 12.32308
+      },
+      "adaptive_last": {
+        "adaptive_nodes": 41908.0,
+        "adaptive_roots": 35831.0,
+        "adaptive_anchors": 41908.0,
+        "adaptive_planar": 4313.0,
+        "adaptive_nonplanar": 1508.0,
+        "adaptive_subdivided": 1690.0,
+        "adaptive_split_requests": 1690.0,
+        "adaptive_depth_blocked": 0.0,
+        "adaptive_capacity_blocked": 0.0,
+        "adaptive_evictions": 0.0
+      },
+      "params_seen_in_csv": {
+        "epsilon_d": 20.0,
+        "rotation_length": 1.0
+      }
+    }
+  ],
+  "comparisons": [
+    {
+      "baseline": "/tmp/paper_ports/runs/lio_base_20261209_083805",
+      "variant": "/tmp/paper_ports/runs/lio_batch_20261209_083847",
+      "time_overlap": {
+        "start": 1792721228.43,
+        "end": 1792721266.64,
+        "span_s": 38.21000003814697,
+        "same_clock": true
+      },
+      "same_timestamp_pose_delta": {
+        "matched_frames": 383,
+        "translation_m": {
+          "n": 383,
+          "mean": 0.04360242975113493,
+          "p50": 0.036335987679585284,
+          "p95": 0.08945863446314913,
+          "max": 0.09885833632895104
+        },
+        "rotation_deg": {
+          "n": 383,
+          "mean": 0.37140364541309406,
+          "p50": 0.34312609280583234,
+          "p95": 0.6764442781103589,
+          "max": 1.0681306444801653
+        }
+      },
+      "warnings": [
+        "cross-run comparison; Super-LIO replay nondeterminism may exceed effect size",
+        "no ground truth: no absolute ATE or accuracy ranking is computed",
+        "6D shadow dx excludes bias/gravity/external factors and is not full-state ATE"
+      ],
+      "delta": {
+        "observe_ms": {
+          "mean": {
+            "baseline": 3.4814434203655353,
+            "variant": 0.6778467101827677,
+            "absolute": -2.8035967101827675,
+            "percent": -80.52972206247726
+          },
+          "p50": {
+            "baseline": 2.42407,
+            "variant": 0.52228,
+            "absolute": -1.90179,
+            "percent": -78.4544175704497
+          },
+          "p95": {
+            "baseline": 6.589956999999999,
+            "variant": 1.177011,
+            "absolute": -5.412945999999999,
+            "percent": -82.13932200164584
+          }
+        },
+        "map_update_ms": {
+          "mean": {
+            "baseline": 0.14169493472584857,
+            "variant": 0.21134503916449085,
+            "absolute": 0.06965010443864228,
+            "percent": 49.15497125807732
+          },
+          "p50": {
+            "baseline": 0.08316,
+            "variant": 0.12144,
+            "absolute": 0.03828000000000001,
+            "percent": 46.03174603174604
+          },
+          "p95": {
+            "baseline": 0.3012459999999999,
+            "variant": 0.43099099999999996,
+            "absolute": 0.12974500000000005,
+            "percent": 43.06945154458486
+          }
+        },
+        "processed_points": {
+          "mean": {
+            "baseline": 771.8067885117493,
+            "variant": 96.91644908616188,
+            "absolute": -674.8903394255875,
+            "percent": -87.44291310613595
+          },
+          "p50": {
+            "baseline": 451.0,
+            "variant": 57.0,
+            "absolute": -394.0,
+            "percent": -87.36141906873614
+          },
+          "p95": {
+            "baseline": 1362.8999999999999,
+            "variant": 171.0,
+            "absolute": -1191.8999999999999,
+            "percent": -87.45322474136033
+          }
+        },
+        "selected_points": {
+          "mean": {
+            "baseline": 735.2793733681463,
+            "variant": 92.68146214099217,
+            "absolute": -642.5979112271541,
+            "percent": -87.39506839197193
+          },
+          "p50": {
+            "baseline": 444.0,
+            "variant": 55.0,
+            "absolute": -389.0,
+            "percent": -87.61261261261261
+          },
+          "p95": {
+            "baseline": 1297.9,
+            "variant": 166.89999999999998,
+            "absolute": -1131.0,
+            "percent": -87.140765852531
+          }
+        },
+        "lambda_min": {
+          "mean": {
+            "baseline": 125124.12693294806,
+            "variant": 9743.734046751544,
+            "absolute": -115380.39288619651,
+            "percent": -92.2127456266104
+          },
+          "p50": {
+            "baseline": 87351.6981691,
+            "variant": 6832.10019921,
+            "absolute": -80519.59796988999,
+            "percent": -92.1786292168195
+          },
+          "p95": {
+            "baseline": 242866.26774799998,
+            "variant": 29152.233084179996,
+            "absolute": -213714.03466382,
+            "percent": -87.99659032335089
+          }
+        },
+        "dx_statistical_6d": {
+          "mean": {
+            "baseline": 0.0031682199899934673,
+            "variant": 0.00693254956595081,
+            "absolute": 0.003764329575957343,
+            "percent": 118.81528390852382
+          },
+          "p50": {
+            "baseline": 0.00284191339238,
+            "variant": 0.00623557097466,
+            "absolute": 0.0033936575822799994,
+            "percent": 119.414532173267
+          },
+          "p95": {
+            "baseline": 0.006505317015856,
+            "variant": 0.013311245165679999,
+            "absolute": 0.006805928149823999,
+            "percent": 104.62100668169272
+          }
+        }
+      }
+    },
+    {
+      "baseline": "/tmp/paper_ports/runs/lio_base_20261209_083805",
+      "variant": "/tmp/paper_ports/runs/lio_suppress_20261209_083931",
+      "time_overlap": {
+        "start": 1792721228.43,
+        "end": 1792721266.64,
+        "span_s": 38.21000003814697,
+        "same_clock": true
+      },
+      "same_timestamp_pose_delta": {
+        "matched_frames": 383,
+        "translation_m": {
+          "n": 383,
+          "mean": 0.0,
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 0.0
+        },
+        "rotation_deg": {
+          "n": 383,
+          "mean": 4.809222583350811e-07,
+          "p50": 0.0,
+          "p95": 1.7075472925031877e-06,
+          "max": 2.4148365394514667e-06
+        }
+      },
+      "warnings": [
+        "cross-run comparison; Super-LIO replay nondeterminism may exceed effect size",
+        "no ground truth: no absolute ATE or accuracy ranking is computed",
+        "6D shadow dx excludes bias/gravity/external factors and is not full-state ATE"
+      ],
+      "delta": {
+        "observe_ms": {
+          "mean": {
+            "baseline": 3.4814434203655353,
+            "variant": 3.6853802610966055,
+            "absolute": 0.2039368407310702,
+            "percent": 5.857824359232522
+          },
+          "p50": {
+            "baseline": 2.42407,
+            "variant": 2.29482,
+            "absolute": -0.12924999999999986,
+            "percent": -5.33194173435585
+          },
+          "p95": {
+            "baseline": 6.589956999999999,
+            "variant": 7.347141999999999,
+            "absolute": 0.7571849999999998,
+            "percent": 11.489983925540027
+          }
+        },
+        "map_update_ms": {
+          "mean": {
+            "baseline": 0.14169493472584857,
+            "variant": 0.18226281984334203,
+            "absolute": 0.04056788511749346,
+            "percent": 28.630441304048183
+          },
+          "p50": {
+            "baseline": 0.08316,
+            "variant": 0.07139,
+            "absolute": -0.011770000000000003,
+            "percent": -14.153439153439157
+          },
+          "p95": {
+            "baseline": 0.3012459999999999,
+            "variant": 0.39363499999999974,
+            "absolute": 0.09238899999999983,
+            "percent": 30.668954940480493
+          }
+        },
+        "processed_points": {
+          "mean": {
+            "baseline": 771.8067885117493,
+            "variant": 771.8067885117493,
+            "absolute": 0.0,
+            "percent": 0.0
+          },
+          "p50": {
+            "baseline": 451.0,
+            "variant": 451.0,
+            "absolute": 0.0,
+            "percent": 0.0
+          },
+          "p95": {
+            "baseline": 1362.8999999999999,
+            "variant": 1362.8999999999999,
+            "absolute": 0.0,
+            "percent": 0.0
+          }
+        },
+        "selected_points": {
+          "mean": {
+            "baseline": 735.2793733681463,
+            "variant": 735.2793733681463,
+            "absolute": 0.0,
+            "percent": 0.0
+          },
+          "p50": {
+            "baseline": 444.0,
+            "variant": 444.0,
+            "absolute": 0.0,
+            "percent": 0.0
+          },
+          "p95": {
+            "baseline": 1297.9,
+            "variant": 1297.9,
+            "absolute": 0.0,
+            "percent": 0.0
+          }
+        },
+        "lambda_min": {
+          "mean": {
+            "baseline": 125124.12693294806,
+            "variant": 125124.12693294806,
+            "absolute": 0.0,
+            "percent": 0.0
+          },
+          "p50": {
+            "baseline": 87351.6981691,
+            "variant": 87351.6981691,
+            "absolute": 0.0,
+            "percent": 0.0
+          },
+          "p95": {
+            "baseline": 242866.26774799998,
+            "variant": 242866.26774799998,
+            "absolute": 0.0,
+            "percent": 0.0
+          }
+        },
+        "dx_statistical_6d": {
+          "mean": {
+            "baseline": 0.0031682199899934673,
+            "variant": 0.0031682199899934673,
+            "absolute": 0.0,
+            "percent": 0.0
+          },
+          "p50": {
+            "baseline": 0.00284191339238,
+            "variant": 0.00284191339238,
+            "absolute": 0.0,
+            "percent": 0.0
+          },
+          "p95": {
+            "baseline": 0.006505317015856,
+            "variant": 0.006505317015856,
+            "absolute": 0.0,
+            "percent": 0.0
+          }
+        }
+      }
+    },
+    {
+      "baseline": "/tmp/paper_ports/runs/lio_base_20261209_083805",
+      "variant": "/tmp/paper_ports/runs/lio_multimap_20261209_084012",
+      "time_overlap": {
+        "start": 1792721228.43,
+        "end": 1792721266.14,
+        "span_s": 37.71000003814697,
+        "same_clock": true
+      },
+      "same_timestamp_pose_delta": {
+        "matched_frames": 378,
+        "translation_m": {
+          "n": 378,
+          "mean": 0.010096427375310956,
+          "p50": 0.009731285518381786,
+          "p95": 0.017957974550440303,
+          "max": 0.029007022390380714
+        },
+        "rotation_deg": {
+          "n": 378,
+          "mean": 0.0912037441530888,
+          "p50": 0.0881673600260616,
+          "p95": 0.1398494002544536,
+          "max": 0.9474681742107408
+        }
+      },
+      "warnings": [
+        "cross-run comparison; Super-LIO replay nondeterminism may exceed effect size",
+        "no ground truth: no absolute ATE or accuracy ranking is computed",
+        "6D shadow dx excludes bias/gravity/external factors and is not full-state ATE"
+      ],
+      "delta": {
+        "observe_ms": {
+          "mean": {
+            "baseline": 3.4814434203655353,
+            "variant": 19.926806428571428,
+            "absolute": 16.44536300820589,
+            "percent": 472.37197399230473
+          },
+          "p50": {
+            "baseline": 2.42407,
+            "variant": 13.819795,
+            "absolute": 11.395724999999999,
+            "percent": 470.1070926169623
+          },
+          "p95": {
+            "baseline": 6.589956999999999,
+            "variant": 45.374312499999995,
+            "absolute": 38.7843555,
+            "percent": 588.5373076030694
+          }
+        },
+        "map_update_ms": {
+          "mean": {
+            "baseline": 0.14169493472584857,
+            "variant": 1.1514023015873016,
+            "absolute": 1.0097073668614531,
+            "percent": 712.5924217510213
+          },
+          "p50": {
+            "baseline": 0.08316,
+            "variant": 0.676445,
+            "absolute": 0.593285,
+            "percent": 713.4259259259259
+          },
+          "p95": {
+            "baseline": 0.3012459999999999,
+            "variant": 2.325223999999999,
+            "absolute": 2.023977999999999,
+            "percent": 671.8688380924559
+          }
+        },
+        "processed_points": {
+          "mean": {
+            "baseline": 771.8067885117493,
+            "variant": 766.4761904761905,
+            "absolute": -5.3305980355588645,
+            "percent": -0.6906648289318222
+          },
+          "p50": {
+            "baseline": 451.0,
+            "variant": 450.5,
+            "absolute": -0.5,
+            "percent": -0.11086474501108648
+          },
+          "p95": {
+            "baseline": 1362.8999999999999,
+            "variant": 1365.0,
+            "absolute": 2.1000000000001364,
+            "percent": 0.1540832049306726
+          }
+        },
+        "selected_points": {
+          "mean": {
+            "baseline": 735.2793733681463,
+            "variant": 706.4153439153439,
+            "absolute": -28.864029452802356,
+            "percent": -3.92558672230704
+          },
+          "p50": {
+            "baseline": 444.0,
+            "variant": 436.5,
+            "absolute": -7.5,
+            "percent": -1.6891891891891893
+          },
+          "p95": {
+            "baseline": 1297.9,
+            "variant": 1264.15,
+            "absolute": -33.75,
+            "percent": -2.600354418676323
+          }
+        },
+        "lambda_min": {
+          "mean": {
+            "baseline": 125124.12693294806,
+            "variant": 108276.53601160635,
+            "absolute": -16847.590921341704,
+            "percent": -13.464702079695666
+          },
+          "p50": {
+            "baseline": 87351.6981691,
+            "variant": 81728.88103789999,
+            "absolute": -5622.817131200005,
+            "percent": -6.436986628828967
+          },
+          "p95": {
+            "baseline": 242866.26774799998,
+            "variant": 205210.73376295003,
+            "absolute": -37655.53398504996,
+            "percent": -15.504637319218677
+          }
+        },
+        "dx_statistical_6d": {
+          "mean": {
+            "baseline": 0.0031682199899934673,
+            "variant": 0.0034712872820449737,
+            "absolute": 0.0003030672920515064,
+            "percent": 9.56585379199414
+          },
+          "p50": {
+            "baseline": 0.00284191339238,
+            "variant": 0.00294438396326,
+            "absolute": 0.00010247057087999986,
+            "percent": 3.605689432857222
+          },
+          "p95": {
+            "baseline": 0.006505317015856,
+            "variant": 0.007543517616548486,
+            "absolute": 0.0010382006006924866,
+            "percent": 15.959262218305211
+          }
+        }
+      }
+    }
+  ],
+  "evidence_limits": [
+    "Unit/synthetic tests are reported separately from bag smoke tests.",
+    "A global-shutter bag cannot establish rolling-shutter accuracy gains.",
+    "Missing/truncated trajectories must not be compared as complete runs."
+  ]
+}

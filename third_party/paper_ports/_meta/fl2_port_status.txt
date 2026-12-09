@@ -1,0 +1,31 @@
+## HEAD (no branch)
+ M .gitignore
+ M CMakeLists.txt
+ M include/LIVMapper.h
+ M include/feature.h
+ M include/frame.h
+ M include/vio.h
+ M include/visual_point.h
+ M src/LIVMapper.cpp
+ M src/vio.cpp
+?? build_port.sh
+?? config/camera_hik_pinhole.yaml
+?? config/fastlivo2_mid360_hik.yaml
+?? config/paper_rs.yaml
+?? config/paper_rs_row_experimental.yaml
+?? config/rs_trajectory_augmented_blocked.yaml
+?? config/rs_trajectory_combo.yaml
+?? config/rs_trajectory_map.yaml
+?? config/rs_trajectory_row.yaml
+?? include/rs_augmented.h
+?? include/rs_diagnostics.h
+?? include/rs_trajectory.h
+?? launch/mapping_mid360_hik.launch.py
+?? patches/
+?? scripts/build_d.sh
+?? scripts/calib_time_offset.py
+?? scripts/run_d_live.sh
+?? src/rs_augmented.cpp
+?? src/rs_diagnostics.cpp
+?? src/rs_trajectory.cpp
+?? tests/

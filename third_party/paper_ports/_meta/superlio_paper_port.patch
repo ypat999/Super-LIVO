@@ -1,0 +1,877 @@
+diff --git a/src/super_lio/CMakeLists.txt b/src/super_lio/CMakeLists.txt
+index 5edb501..2c439c8 100644
+--- a/src/super_lio/CMakeLists.txt
++++ b/src/super_lio/CMakeLists.txt
+@@ -6,7 +6,9 @@ set(CMAKE_SUPPRESS_DEVELOPER_WARNINGS 1 CACHE STRING "Suppress developer warning
+ set(CMAKE_CXX_STANDARD 20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+-set(CMAKE_BUILD_TYPE "Release")
++if(NOT CMAKE_BUILD_TYPE)
++  set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
++endif()
+ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -pthread -fexceptions -flto=auto")
+ set(CMAKE_C_FLAGS_RELEASE "-O3 -Wall -fPIC")
+ add_definitions(-DROOT=\"${CMAKE_CURRENT_SOURCE_DIR}/\")
+@@ -62,7 +64,7 @@ include_directories(
+   ${Glog_INCLUDE_DIRS}
+ )
+ 
+-file(GLOB_RECURSE LIO_LIB_SRC "src/lio/*.cpp" "src/ros/*.cpp")
++file(GLOB_RECURSE LIO_LIB_SRC "src/lio/*.cpp" "src/ros/*.cpp" "src/octvox/*.cpp")
+ file(GLOB_RECURSE LIO_LIB_HEADERS "include/lio/*.hpp" "include/lio/*.h")
+ 
+ add_library(lio ${LIO_LIB_SRC} ${LIO_LIB_HEADERS})
+@@ -199,4 +201,25 @@ if(LIVOX_SUPPORT)
+   ament_export_dependencies(livox_ros_driver2)
+ endif()
+ 
++if(BUILD_TESTING)
++  find_package(ament_cmake_test REQUIRED)
++  add_executable(test_dalio_info tests/test_dalio_info.cpp)
++  target_link_libraries(test_dalio_info Eigen3::Eigen)
++  target_include_directories(test_dalio_info PRIVATE include)
++  add_test(NAME test_dalio_info COMMAND test_dalio_info)
++  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_adaptive_voxel.cpp")
++    add_executable(test_adaptive_voxel
++      tests/test_adaptive_voxel.cpp
++      src/octvox/adaptive_voxel.cpp)
++    target_link_libraries(test_adaptive_voxel Eigen3::Eigen)
++    target_include_directories(test_adaptive_voxel PRIVATE include)
++    add_test(NAME test_adaptive_voxel COMMAND test_adaptive_voxel)
++  endif()
++  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_octvox_fallback.cpp")
++    add_executable(test_octvox_fallback tests/test_octvox_fallback.cpp)
++    target_link_libraries(test_octvox_fallback lio)
++    add_test(NAME test_octvox_fallback COMMAND test_octvox_fallback)
++  endif()
++endif()
++
+ ament_package()
+diff --git a/src/super_lio/include/OctVoxMap/OctVoxMap.hpp b/src/super_lio/include/OctVoxMap/OctVoxMap.hpp
+index 4cb0054..28b8bbc 100644
+--- a/src/super_lio/include/OctVoxMap/OctVoxMap.hpp
++++ b/src/super_lio/include/OctVoxMap/OctVoxMap.hpp
+@@ -16,10 +16,12 @@
+ #include <unordered_set>
+ 
+ #include <Eigen/Core>
++#include <pcl/io/pcd_io.h>
+ 
+ #include "tsl/robin_map.h"
+ #include "HKNN_list60_gem.h"
+ #include "lio/params.h"
++#include "OctVoxMap/adaptive_voxel.hpp"
+ 
+ 
+ namespace LI2Sup{
+@@ -264,6 +266,7 @@ public:
+     std::size_t n_evict = 0;   // 本窗口因容量上限被淘汰的体素数
+   };
+   InsertStats takeStats() { InsertStats s = stats_; stats_ = InsertStats{}; return s; }
++  InsertStats cumulativeStats() const { return cumulative_stats_; }
+   std::size_t mapSize()     const { return data_.size(); }
+   std::size_t bucketCount() const { return grids_.bucket_count(); }
+ 
+@@ -282,6 +285,11 @@ public:
+ 
+   void getTopK_VN(const Point& point, KNNHeapType& top_K) const;
+ 
++  octvox::Stats adaptiveStats() const {
++    return adaptive_ready_ ? adaptive_.stats() : octvox::Stats{};
++  }
++  InsertStats peekInsertStats() const { return stats_; }
++
+   void reset_max_group(){
+     const int all_groups = static_cast<int>(flat_search_order_offsets.size()) - 1;  // 6 组
+     group_idx_max_ = (g_hknn_max_group < 0) ? all_groups
+@@ -343,15 +351,42 @@ private:
+   DATA_LIST data_;
+   tsl::robin_map<KEY, DATA_ITER, HASH_VEC> grids_;
+   InsertStats stats_;
++  InsertStats cumulative_stats_;
+ 
+   std::vector<uint8_t*> flat_search_ptrs_;
+   int group_idx_max_;
+ 
++  // Optional DALIO MultiMap side index.  The original OctVox remains the
++  // authoritative storage/export map; this index only changes candidate
++  // generation for getTopK when explicitly enabled.
++  mutable octvox::AdaptiveVoxelMap adaptive_{octvox::Options{}};
++  bool adaptive_ready_ = false;
++  void ensureAdaptiveOptions();
++  void getTopKAdaptive(const Point& point, KNNHeapType& top_K, bool vn) const;
++  void getTopKLegacy(const Point& point, KNNHeapType& top_K) const;
++  void getTopKVNLegacy(const Point& point, KNNHeapType& top_K) const;
++
+ };
+ 
+ 
++template<typename Point, typename Scalar>
++void OctVoxMap<Point, Scalar>::ensureAdaptiveOptions() {
++  octvox::Options opts;
++  opts.coarse_resolution = static_cast<double>(resolution_);
++  opts.max_nodes = static_cast<std::size_t>(std::max(1, g_multimap_max_nodes));
++  opts.min_points = static_cast<std::size_t>(std::max(4, g_multimap_min_points));
++  opts.min_occupied_slots = static_cast<std::size_t>(std::clamp(g_multimap_min_slots, 4, 8));
++  opts.max_depth = std::clamp(g_multimap_max_depth, 0, 16);
++  opts.planar_threshold = std::clamp(g_multimap_planar_threshold, 0.0, 1.0);
++  if (!adaptive_ready_) {
++    adaptive_ = octvox::AdaptiveVoxelMap(opts);
++    adaptive_ready_ = true;
++  }
++}
++
+ template<typename Point, typename Scalar>
+ void OctVoxMap<Point, Scalar>::insert(const Points& cloud_world){
++  if(g_multimap_en) ensureAdaptiveOptions();
+   if(reset_map_){
+     reset_map_count_--;
+     if(reset_map_count_ > 0){
+@@ -362,6 +397,9 @@ void OctVoxMap<Point, Scalar>::insert(const Points& cloud_world){
+   }
+ 
+   for(auto& pt : cloud_world){
++    if (g_multimap_en && adaptive_ready_) {
++      adaptive_.insertWorld(octvox::Vec3(pt.x(), pt.y(), pt.z()));
++    }
+     KEY fine_key = (pt * sub_inv_resolution_).array().floor().template cast<int>();
+     KEY key;
+     key[0] = fine_key[0] >> 1u;
+@@ -381,11 +419,15 @@ void OctVoxMap<Point, Scalar>::insert(const Points& cloud_world){
+         std::forward_as_tuple(pt, local_idx, origin, sub_resolution_));
+       grids_.insert(std::make_pair(key, data_.begin()));
+       ++stats_.n_new;
++      ++cumulative_stats_.n_new;
+       
+       if (data_.size() >= capacity_) {
+-        grids_.erase(data_.back().first);
++        const KEY victim = data_.back().first;
++        grids_.erase(victim);
++        if (g_multimap_en && adaptive_ready_) adaptive_.evict(victim);
+         data_.pop_back();
+         ++stats_.n_evict;
++        ++cumulative_stats_.n_evict;
+       }
+     } else {
+       iter->second->second.AddPoint(pt, local_idx);
+@@ -410,8 +452,53 @@ std::size_t OctVoxMap<Point, Scalar>::countNewCells(const Points& cloud_world) c
+ }
+ 
+ 
++template<typename Point, typename Scalar>
++void OctVoxMap<Point, Scalar>::getTopKAdaptive(
++    const Point& point, KNNHeapType& top_K, bool vn) const {
++  const KEY key = (point * inv_resolution_).array().floor().template cast<int>();
++  // The original OctVox owns authoritative coarse-cell LRU. If the adaptive
++  // side index evicted a root independently while that coarse cell remains in
++  // grids_, do not return a partial neighborhood: fall back to the original
++  // HKNN query for this point. Check before inserting any candidate so the
++  // fallback cannot mix two different neighbor semantics.
++  for (int x = -1; x <= 1; ++x) {
++    for (int y = -1; y <= 1; ++y) {
++      for (int z = -1; z <= 1; ++z) {
++        const KEY n_key = key + KEY(x, y, z);
++        if (grids_.find(n_key) != grids_.end() && !adaptive_.hasRoot(n_key)) {
++          if (vn) getTopKVNLegacy(point, top_K);
++          else getTopKLegacy(point, top_K);
++          return;
++        }
++      }
++    }
++  }
++  for (int x = -1; x <= 1; ++x) {
++    for (int y = -1; y <= 1; ++y) {
++      for (int z = -1; z <= 1; ++z) {
++        const KEY n_key = key + KEY(x, y, z);
++        const auto anchors = adaptive_.anchors(n_key, octvox::AnchorMode::Effective);
++        for (const auto& a : anchors) {
++          const Point candidate(static_cast<Scalar>(a.x()), static_cast<Scalar>(a.y()),
++                                static_cast<Scalar>(a.z()));
++          top_K.try_insert((candidate - point).squaredNorm(), candidate);
++        }
++      }
++    }
++  }
++}
++
+ template<typename Point, typename Scalar>
+ void OctVoxMap<Point, Scalar>::getTopK(const Point& point, KNNHeapType& top_K) const {
++  if (g_multimap_en && adaptive_ready_) {
++    getTopKAdaptive(point, top_K, false);
++    return;
++  }
++  getTopKLegacy(point, top_K);
++}
++
++template<typename Point, typename Scalar>
++void OctVoxMap<Point, Scalar>::getTopKLegacy(const Point& point, KNNHeapType& top_K) const {
+   const KEY fine_key = (point * sub_inv_resolution_).array().floor().template cast<int>();
+   KEY key;
+   key[0] = fine_key[0] >> 1;
+@@ -490,8 +577,16 @@ void OctVoxMap<Point, Scalar>::getTopK(const Point& point, KNNHeapType& top_K) c
+ 
+ template<typename Point, typename Scalar>
+ void OctVoxMap<Point, Scalar>::getTopK_VN(const Point& point, KNNHeapType& top_K) const{
+-  KEY key = (point * inv_resolution_).array().floor().template cast<int>();
++  if (g_multimap_en && adaptive_ready_) {
++    getTopKAdaptive(point, top_K, true);
++    return;
++  }
++  getTopKVNLegacy(point, top_K);
++}
+ 
++template<typename Point, typename Scalar>
++void OctVoxMap<Point, Scalar>::getTopKVNLegacy(const Point& point, KNNHeapType& top_K) const {
++  const KEY key = (point * inv_resolution_).array().floor().template cast<int>();
+   std::vector<OctVoxType*> voxels_2_search;
+   voxels_2_search.reserve(19);
+   for(std::size_t i = 0; i < 19; ++i) {
+@@ -607,6 +702,8 @@ template<typename Point, typename Scalar>
+ void OctVoxMap<Point, Scalar>::clear() {
+   grids_.clear();
+   data_.clear();
++  adaptive_.clear();
++  adaptive_ready_ = false;
+ }
+ 
+ 
+diff --git a/src/super_lio/include/lio/ESKF.h b/src/super_lio/include/lio/ESKF.h
+index 4ef3179..4a05afb 100644
+--- a/src/super_lio/include/lio/ESKF.h
++++ b/src/super_lio/include/lio/ESKF.h
+@@ -139,6 +139,14 @@ public:
+     return P_;
+   }
+ 
++  /// Propagated covariance captured at the beginning of the current iterative
++  /// observation update.  DALIO Rtilde uses this P_hat, not the previous
++  /// iteration's already-updated posterior.
++  COV GetObservationPriorCov() const {
++    std::lock_guard<std::recursive_mutex> lock(mtx_);
++    return observation_prior_cov_;
++  }
++
+   /// 位置/速度后验方差对角（p 取 3..5，v 取 6..8），均为世界系。
+   /// 只取对角，避免 18x18 跨线程拷贝。
+   /// 注意偏移量的适用条件：STATE 注释 `R p v bg ba g` 对应 18 维形式
+@@ -277,6 +285,7 @@ private:
+   double lidar_n_eff_ = 0.0;  // 最近一帧有效点数
+ 
+   COV P_ = COV::Identity();
++  COV observation_prior_cov_ = COV::Identity();
+ 
+   NOISE Q_ = NOISE::Zero();
+ 
+diff --git a/src/super_lio/include/lio/params.h b/src/super_lio/include/lio/params.h
+index 186c2b5..71d105b 100644
+--- a/src/super_lio/include/lio/params.h
++++ b/src/super_lio/include/lio/params.h
+@@ -231,6 +231,26 @@ namespace LI2Sup{
+   extern double g_degen_motion_dir_ratio;
+   extern double g_degen_motion_dir_vmin;
+ 
++  /// ===== DALIO paper port (all default off) =====
++  /// Stop first-iteration registration after the first sufficient batch prefix.
++  extern bool   g_dalio_batch_en;
++  extern int    g_dalio_batch_count;
++  /// Absolute eigenvalue threshold in scaled 6D coordinates (metres/radian).
++  extern double g_dalio_epsilon_d;
++  extern double g_dalio_rotation_length;
++  /// Project only point-to-plane rows and inflate each removed sensitivity.
++  extern bool   g_dalio_suppression_en;
++  extern bool   g_dalio_shadow_en;
++  extern bool   g_dalio_batch_diagnostic_en;
++  extern bool   g_paper_map_diag_en;
++  extern bool   g_multimap_en;
++  extern int    g_multimap_min_points;
++  extern int    g_multimap_min_slots;
++  extern int    g_multimap_max_depth;
++  extern double g_multimap_planar_threshold;
++  extern int    g_multimap_max_nodes;
++  extern std::string g_paper_debug_dir;
++
+   /// ===== 法向质量加权（实验 1，默认关 = 原行为）=====
+   /// 平面拟合残差 max|dist| 越大（平面越"脏"），该点观测权重越低：
+   ///   w *= 1 / (1 + (fit_res / g_normal_sigma)^2)
+diff --git a/src/super_lio/include/lio/super_lio.h b/src/super_lio/include/lio/super_lio.h
+index 6bfad43..f76ac50 100644
+--- a/src/super_lio/include/lio/super_lio.h
++++ b/src/super_lio/include/lio/super_lio.h
+@@ -30,6 +30,7 @@
+ #include "common/timer.h"
+ #include "params.h"
+ #include "ESKF.h"
++#include "lio/dalio_info.hpp"
+ #include "OctVoxMap/OctVoxMap.hpp"
+ #include "OctVoxMap/VoxelGridFilter.h"
+ #include "ros/ROSWrapper.h"
+@@ -321,6 +322,19 @@ protected:
+   std::ofstream innov_csv_;
+   /// 影子模式：方向权重序列（lio.shadow.enable 时输出，不接入滤波）
+   std::ofstream shadow_csv_;
++  /// DALIO paper-port diagnostics and per-frame scratch.
++  std::ofstream paper_dalio_csv_;
++  std::ofstream paper_batches_csv_;
++  std::ofstream paper_map_csv_;
++  dalio::FrameSummary dalio_summary_;
++  std::vector<dalio::BatchStat> dalio_batches_;
++  std::vector<dalio::Observation,
++              Eigen::aligned_allocator<dalio::Observation>> dalio_observations_;
++  std::size_t dalio_selected_end_ = 0;
++  std::size_t map_input_points_last_ = 0;
++  bool map_write_last_ = false;
++  double observe_ms_last_ = 0.0;
++  double map_insert_ms_last_ = 0.0;
+   /// 影子模式帧间状态（低通与方向翻转检测），仅诊断用
+   double shadow_w_prev_[6] = {0, 0, 0, 0, 0, 0};
+   double shadow_v1_prev_[6] = {0, 0, 0, 0, 0, 0};
+diff --git a/src/super_lio/src/lio/ESKF.cpp b/src/super_lio/src/lio/ESKF.cpp
+index 4c9aebd..b106bc5 100644
+--- a/src/super_lio/src/lio/ESKF.cpp
++++ b/src/super_lio/src/lio/ESKF.cpp
+@@ -370,6 +370,7 @@ bool ESKF::UpdateObserve(ESKF::ObsFunc obs) {
+   V3  g_pred = g_;
+ 
+   M18 P_pred = P_;
++  observation_prior_cov_ = P_pred;
+   M18 Y_pred = P_pred.inverse();  // Pre-compute information matrix (one 18x18 inverse)
+ 
+   M6 HTVH;
+diff --git a/src/super_lio/src/lio/params.cpp b/src/super_lio/src/lio/params.cpp
+index 84f53a9..2e70d8a 100644
+--- a/src/super_lio/src/lio/params.cpp
++++ b/src/super_lio/src/lio/params.cpp
+@@ -143,6 +143,23 @@ namespace LI2Sup{
+   double g_degen_motion_dir_ratio = 0.15;
+   double g_degen_motion_dir_vmin = 0.30;
+ 
++  /// DALIO paper port: conservative experimental defaults.
++  bool   g_dalio_batch_en = false;
++  int    g_dalio_batch_count = 8;
++  double g_dalio_epsilon_d = 20.0;
++  double g_dalio_rotation_length = 1.0;
++  bool   g_dalio_suppression_en = false;
++  bool   g_dalio_shadow_en = false;
++  bool   g_dalio_batch_diagnostic_en = false;
++  bool   g_paper_map_diag_en = false;
++  bool   g_multimap_en = false;
++  int    g_multimap_min_points = 12;
++  int    g_multimap_min_slots = 4;
++  int    g_multimap_max_depth = 2;
++  double g_multimap_planar_threshold = 0.9;
++  int    g_multimap_max_nodes = 2000000;
++  std::string g_paper_debug_dir = "";
++
+   /// 法向质量加权（默认关 = 原行为；sigma 是残差参考尺度，单位 m）
+   bool   g_normal_weight_en = false;
+   double g_normal_sigma = 0.05;
+diff --git a/src/super_lio/src/lio/super_lio.cpp b/src/super_lio/src/lio/super_lio.cpp
+index 9d6b8b7..3f567ce 100644
+--- a/src/super_lio/src/lio/super_lio.cpp
++++ b/src/super_lio/src/lio/super_lio.cpp
+@@ -3192,6 +3192,15 @@ void SuperLIO::photoAccumulate(const BASIC::SE3& pose, size_t ptsize,
+ /// ESKF 观测更新：对每个点查询 IVox 邻域、拟合平面、构建雅可比，
+ /// 迭代更新状态；首次迭代直接顺序访问，后续迭代使用紧凑索引
+ void SuperLIO::Observe(){
++  const auto observe_begin = std::chrono::steady_clock::now();
++  struct ObserveTimingExit {
++    SuperLIO* self;
++    const decltype(observe_begin)& begin;
++    ~ObserveTimingExit() {
++      self->observe_ms_last_ = std::chrono::duration<double, std::milli>(
++          std::chrono::steady_clock::now() - begin).count();
++    }
++  } observe_timing_exit{this, observe_begin};
+   kf_->setGravityParams(g_gravity_obs_en, g_acc_max, g_acc_lpf_tau, g_gravity_sigma);
+   size_t ptsize = ds_undistort_->size();
+ 
+@@ -3255,6 +3264,24 @@ void SuperLIO::Observe(){
+ 
+   effect_knn_num_ = ptsize;
+   // Don't iota effect_knn_idxs_ yet — first iteration uses direct indexing
++  dalio_summary_ = dalio::FrameSummary{};
++  dalio_batches_.clear();
++  dalio_observations_.clear();
++  dalio_selected_end_ = ptsize;
++  const bool dalio_diag = g_dalio_batch_en || g_dalio_batch_diagnostic_en ||
++                          g_dalio_suppression_en || g_dalio_shadow_en;
++  if (dalio_diag) {
++    dalio_batches_.reserve(static_cast<size_t>(std::max(1, g_dalio_batch_count)));
++    if (g_dalio_suppression_en || g_dalio_shadow_en)
++      dalio_observations_.reserve(ptsize);
++  }
++  // A frame's masks must never inherit selected/valid state from the previous
++  // scan.  This is O(ptsize) and is also required when batch selection skips a
++  // suffix that an earlier frame happened to mark as effective.
++  if (g_dalio_batch_en) {
++    std::fill(effect_mask_, effect_mask_ + ptsize, false);
++    std::fill(effect_knn_mask_, effect_knn_mask_ + ptsize, false);
++  }
+ 
+   for (size_t i = 0; i < ptsize; ++i) {
+     const auto& point_body_pcl = ds_undistort_->points[i];
+@@ -3295,6 +3322,11 @@ void SuperLIO::Observe(){
+   const V6  diag_cov_pv_pre = kf_->GetCovDiagPV();
+   const V3  diag_cov_rot_pre = kf_->GetCovDiagRot();
+ 
++  std::size_t dalio_batch_begin = 0;
++  int dalio_batch_effective = 0;
++  int dalio_batch_index = 0;
++  bool dalio_stop_requested = false;
++
+   kf_->UpdateObserve([&, this](const ESKF::KFState &kf_state, M6 &HTVH, V6 &HTVr) {
+     const SE3 pose = kf_state.pose;
+     const bool need_converge = kf_state.need_converge;
+@@ -3302,15 +3334,70 @@ void SuperLIO::Observe(){
+ 
+     M6d sum_HTVH = M6d::Zero();
+     V6d sum_HTVr = V6d::Zero();
++    M6d dalio_point_H = M6d::Zero();
++    V6d dalio_point_r = V6d::Zero();
+     double sum_obs_w = 0.0;   // 仅诊断：Huber 后权重和
+     int    n_eff_diag = 0;    // 仅诊断：有效平面点数
++    bool   dalio_suppressed_this_iter = false;
+     KNNHeapType top_K;
++    dalio_observations_.clear();
+ 
+     if (iter_num == 0) {
+       // First iteration: direct sequential access, no indirect indexing
++      dalio_batch_begin = 0;
++      dalio_batch_effective = 0;
++      dalio_batch_index = 0;
++      dalio_stop_requested = false;
++      const int batch_count = std::max(1, g_dalio_batch_count);
++      const bool batch_diag = g_dalio_batch_en || g_dalio_batch_diagnostic_en ||
++          (iter_num == 0 && (g_dalio_suppression_en || g_dalio_shadow_en));
++      auto complete_batch = [&](size_t idx) {
++        const std::size_t next_idx = idx + 1;
++        const std::size_t batch_size = std::max<std::size_t>(
++            1, (ptsize + static_cast<std::size_t>(batch_count) - 1) /
++                   static_cast<std::size_t>(batch_count));
++        const bool boundary = next_idx == ptsize || next_idx % batch_size == 0;
++        if (boundary && batch_diag) {
++          dalio::Scale scale{g_dalio_rotation_length};
++          auto cumulative = dalio::analyze(dalio_point_H, g_dalio_epsilon_d, scale);
++          dalio::BatchStat bs;
++          bs.batch = dalio_batch_index++;
++          bs.begin = dalio_batch_begin;
++          bs.end = next_idx;
++          bs.points = static_cast<int>(next_idx - dalio_batch_begin);
++          bs.effective = dalio_batch_effective;
++          if (cumulative.ok) {
++            bs.cumulative_lambda_min = cumulative.lambda_min;
++            bs.cumulative_lambda_max = cumulative.lambda_max;
++            bs.threshold_reached = cumulative.lambda_min >= g_dalio_epsilon_d;
++          }
++          if (g_dalio_batch_en || g_dalio_batch_diagnostic_en)
++            dalio_batches_.push_back(bs);
++          if (g_dalio_batch_en && cumulative.ok && bs.threshold_reached &&
++              next_idx < ptsize) {
++            dalio_stop_requested = true;
++            dalio_summary_.early_stopped = true;
++          }
++          dalio_batch_begin = next_idx;
++          dalio_batch_effective = 0;
++        }
++        if (boundary) dalio_selected_end_ = next_idx;
++      };
+       for (size_t idx = 0; idx < ptsize; ++idx) {
++        if (dalio_stop_requested) {
++          // The suffix was not processed in this scan.  Clear both masks so a
++          // later iteration cannot reuse abcd/effect state from another frame.
++          effect_mask_[idx] = false;
++          effect_knn_mask_[idx] = false;
++          continue;
++        }
+         V3& point_body = points_body_v3_[idx];
+         V3 point_world = pose * point_body;
++        struct BatchExit {
++          std::size_t index;
++          const decltype(complete_batch)& finish;
++          ~BatchExit() { finish(index); }
++        } batch_exit{idx, complete_batch};
+ 
+         top_K.reset();
+         ivox_->getTopK(point_world, top_K);
+@@ -3393,6 +3480,18 @@ void SuperLIO::Observe(){
+         }
+         sum_HTVH += J * w * J.transpose();
+         sum_HTVr -= J * w * error;
++        if (dalio_diag) {
++          dalio_point_H += J * w * J.transpose();
++          dalio_point_r -= J * w * error;
++          if (g_dalio_suppression_en || g_dalio_shadow_en) {
++            dalio::Observation obs;
++            obs.J = J;
++            obs.w = static_cast<double>(w);
++            obs.error = static_cast<double>(error);
++            dalio_observations_.push_back(obs);
++          }
++        }
++        ++dalio_batch_effective;
+         sum_obs_w += static_cast<double>(w);
+         ++n_eff_diag;
+         // 2.A：地面/天花板点追加"法向对齐重力"的旋转残差（独立权重）
+@@ -3421,7 +3520,11 @@ void SuperLIO::Observe(){
+           td_c2_raw_ += c_td * c_td;
+           ++td_n_raw_;
+         }
++
+       }
++      dalio_summary_.processed_points = static_cast<int>(dalio_selected_end_);
++      dalio_summary_.selected_points = n_eff_diag;
++      dalio_summary_.all_batches_processed = !dalio_summary_.early_stopped;
+ 
+       // Build compact index array for subsequent iterations
+       int _effect_knn_num = 0;
+@@ -3495,6 +3598,18 @@ void SuperLIO::Observe(){
+         }
+         sum_HTVH += J * w * J.transpose();
+         sum_HTVr -= J * w * error;
++        if (dalio_diag) {
++          dalio_point_H += J * w * J.transpose();
++          dalio_point_r -= J * w * error;
++          if (g_dalio_suppression_en || g_dalio_shadow_en) {
++            dalio::Observation obs;
++            obs.J = J;
++            obs.w = static_cast<double>(w);
++            obs.error = static_cast<double>(error);
++            dalio_observations_.push_back(obs);
++          }
++        }
++        ++dalio_batch_effective;
+         sum_obs_w += static_cast<double>(w);
+         ++n_eff_diag;
+         // 2.A：地面/天花板点追加"法向对齐重力"的旋转残差（独立权重）
+@@ -3525,6 +3640,99 @@ void SuperLIO::Observe(){
+     last_HTVH = sum_HTVH;   // 原始 Hessian（供埋点/退化检测，未经截断）
+     last_sum_w = sum_obs_w;
+ 
++    // Preserve non-point-plane additions separately.  DALIO suppression is
++    // applied only to the point-to-plane rows represented in dalio_point_H/r;
++    // ground alignment, fine channel, photo and external pose factors must not
++    // be accidentally projected into the LiDAR weak subspace.
++    M6d dalio_other_H = sum_HTVH - dalio_point_H;
++    V6d dalio_other_r = sum_HTVr - dalio_point_r;
++    dalio::Geometry dalio_geometry;
++    if (dalio_diag) {
++      dalio_geometry = dalio::analyze(dalio_point_H, g_dalio_epsilon_d,
++                                      dalio::Scale{g_dalio_rotation_length});
++      if (iter_num == 0 && dalio_geometry.ok) {
++        dalio_summary_.valid = true;
++        dalio_summary_.healthy_rank = dalio_geometry.healthy_rank;
++        dalio_summary_.lambda_min = dalio_geometry.lambda_min;
++        dalio_summary_.lambda_max = dalio_geometry.lambda_max;
++        dalio_summary_.eigenvalues = dalio_geometry.eigenvalues;
++      }
++    }
++
++    if (g_dalio_suppression_en && dalio_geometry.ok &&
++        dalio_summary_.all_batches_processed && dalio_geometry.degenerate) {
++      const M6d prior_cov6 = kf_->GetObservationPriorCov().topLeftCorner<6, 6>().cast<double>();
++      if (!dalio::validPriorCovariance(prior_cov6)) {
++        dalio_summary_.prior_rejected++;
++      } else {
++      auto projected = dalio::buildProjectedUpdate(
++          dalio_observations_, dalio_geometry, prior_cov6, true);
++      if (projected.used > 0 && projected.H.allFinite() && projected.r.allFinite()) {
++        sum_HTVH = projected.H + dalio_other_H;
++        sum_HTVr = projected.r + dalio_other_r;
++        dalio_suppressed_this_iter = true;
++        if (iter_num == 0) {
++          dalio_summary_.suppression_applied = true;
++          dalio_summary_.max_noise_inflation = projected.max_noise_inflation;
++        }
++      } else if (iter_num == 0) {
++        LOG(WARNING) << "[DALIO] suppression rejected: used=" << projected.used
++                     << " nonfinite_cov=" << projected.nonfinite_cov;
++      }
++      }
++    }
++
++    if ((g_dalio_shadow_en || g_dalio_suppression_en) && dalio_geometry.ok &&
++        iter_num == 0) {
++      const M6d prior_cov6 = kf_->GetObservationPriorCov().topLeftCorner<6, 6>().cast<double>();
++      if (dalio::validPriorCovariance(prior_cov6) && iter_num == 0)
++        dalio_summary_.prior_cov_trace = prior_cov6.trace();
++      else if (!dalio::validPriorCovariance(prior_cov6) && iter_num == 0)
++        ++dalio_summary_.prior_rejected;
++      if (!dalio::validPriorCovariance(prior_cov6)) {
++        // Leave counterfactuals at zero and shadow_ok=false; zero here means
++        // unavailable, not a zero correction.
++      } else {
++      auto raw = dalio::solve6D(dalio_point_H, dalio_point_r, prior_cov6,
++                               dalio_geometry, dalio_geometry);
++      auto pure = dalio::buildProjectedUpdate(dalio_observations_, dalio_geometry,
++                                             prior_cov6, false);
++      auto statistical = dalio::buildProjectedUpdate(dalio_observations_, dalio_geometry,
++                                                   prior_cov6, true);
++      auto cp_raw = raw;
++      auto cp_project = dalio::solve6D(pure.H, pure.r, prior_cov6,
++                                       dalio_geometry, dalio_geometry);
++      auto cp_stat = dalio::solve6D(statistical.H, statistical.r, prior_cov6,
++                                    dalio_geometry, dalio_geometry);
++      if (raw.ok) dalio_summary_.dx_raw = raw.dx_norm;
++      if (cp_project.ok) {
++        dalio_summary_.dx_project = cp_project.dx_norm;
++        dalio_summary_.weak_var_project = cp_project.weak_var_after;
++      }
++      if (cp_stat.ok) {
++        dalio_summary_.shadow_ok = true;
++        dalio_summary_.dx_statistical = cp_stat.dx_norm;
++        dalio_summary_.weak_var_statistical = cp_stat.weak_var_after;
++      }
++      dalio_summary_.weak_var_raw = raw.weak_var_after;
++      // Existing relative-condition truncation is evaluated as a separate
++      // 6D counterfactual; it does not require enabling it online.
++      DegeneracySig ds = computeDegeneracy(dalio_point_H, g_degeneracy_threshold,
++                                           g_degen_trans_only);
++      if (ds.ok) {
++        M6d ht; V6d rt;
++        truncateDegenerate(dalio_point_H, dalio_point_r, ds,
++                           g_tikhonov_lambda, ht, rt);
++        auto cp_trunc = dalio::solve6D(ht, rt, prior_cov6, dalio_geometry, ds.ok ? dalio_geometry : dalio::Geometry{});
++        if (cp_trunc.ok) {
++          dalio_summary_.dx_trunc = cp_trunc.dx_norm;
++          dalio_summary_.weak_var_trunc = cp_trunc.weak_var_after;
++        }
++      }
++      (void)cp_raw;
++      }
++    }
++
+     // ===== 细通道（M.27）：退化帧把"平面拟合拒绝点"以 point-to-point 并入 =====
+     // 触发：上一帧去抖后的 degeneracy_active_（与截断同源，避免本帧 cond 抖动开关）。
+     // 残差：把最近地图原始点 p_map 视作"过该点、法向 u=连线方向"的伪平面，
+@@ -3575,7 +3783,7 @@ void SuperLIO::Observe(){
+ 
+     // 退化"响应"之一：截断。用**上一帧去抖后**的退化状态驱动，不用本帧原始 cond，
+     // 否则帧级抖动会让约束每两帧开一次关一次（实测 116 次翻转）。
+-    if (g_degeneracy_truncate_en && degeneracy_active_) {
++    if (g_degeneracy_truncate_en && degeneracy_active_ && !dalio_suppressed_this_iter) {
+       DegeneracySig d = computeDegeneracy(sum_HTVH, g_degeneracy_threshold,
+                                           g_degen_trans_only);
+       if (d.ok) {
+@@ -3589,7 +3797,7 @@ void SuperLIO::Observe(){
+     // 6 维 cond 仅 10~45，既有 threshold=100 判据全程不触发 ⇒ 观测在"走的那个方向"
+     // 上其实已经不可信，却仍以满权重参与更新，把位姿推着跑。
+     // 判据：λ_v / λ_max(H_tt) < ratio（λ_v = v̂ᵀH_tt v̂，v̂ 为世界系速度方向）。
+-    if (g_degen_motion_dir_en) {
++    if (g_degen_motion_dir_en && !dalio_suppressed_this_iter) {
+       const auto mds = kf_->GetDynamicState();
+       V3d u = mds.v.cast<double>();
+       const double vnorm = u.norm();
+@@ -3699,6 +3907,75 @@ void SuperLIO::Observe(){
+     iter_num++;
+   });
+ 
++  // DALIO frame/batch diagnostics.  These files are independent of
++  // lio.debug.level and are created only by an enabled paper-port feature.
++  if (dalio_diag) {
++    observe_ms_last_ = std::chrono::duration<double, std::milli>(
++        std::chrono::steady_clock::now() - observe_begin).count();
++    namespace fs = std::filesystem;
++    const std::string dir = g_paper_debug_dir.empty()
++        ? (g_save_map_dir.empty() ? std::string(".") : g_save_map_dir)
++        : g_paper_debug_dir;
++    std::error_code ec;
++    fs::create_directories(dir, ec);
++    const double t = kf_->GetSysState().timestamp;
++    if (!paper_dalio_csv_.is_open()) {
++      paper_dalio_csv_.open(dir + "/paper_dalio.csv", std::ios::out | std::ios::trunc);
++      paper_dalio_csv_ << std::setprecision(12);
++      paper_dalio_csv_ << "t,valid,early_stopped,all_batches_processed,suppression_applied,"
++                          "processed_points,selected_points,n_effect,iters,healthy_rank,"
++                          "lambda_min,lambda_max,l1,l2,l3,l4,l5,l6,max_noise_inflation,"
++                          "shadow_ok,dx_raw_6d,dx_trunc_6d,dx_project_6d,dx_statistical_6d,"
++                          "weak_var_raw_6d,weak_var_trunc_6d,weak_var_project_6d,"
++                          "weak_var_statistical_6d,observe_ms,epsilon_d,rotation_length,"
++                          "pose_tx,pose_ty,pose_tz,pose_qx,pose_qy,pose_qz,pose_qw,"
++                          "cov_trace6,prior_rejected,prior_cov_trace\n";
++    }
++    const auto& s = dalio_summary_;
++    paper_dalio_csv_ << t << ',' << s.valid << ',' << s.early_stopped << ','
++                     << s.all_batches_processed << ',' << s.suppression_applied << ','
++                     << s.processed_points << ',' << s.selected_points << ',' << n_effect << ','
++                     << kf_->GetLastIters() << ',' << s.healthy_rank << ','
++                     << s.lambda_min << ',' << s.lambda_max;
++    for (int i = 0; i < 6; ++i) paper_dalio_csv_ << ',' << s.eigenvalues(i);
++    paper_dalio_csv_ << ',' << s.max_noise_inflation << ',' << s.shadow_ok << ','
++                     << s.dx_raw << ',' << s.dx_trunc << ',' << s.dx_project << ','
++                     << s.dx_statistical << ',' << s.weak_var_raw << ','
++                     << s.weak_var_trunc << ',' << s.weak_var_project << ','
++                     << s.weak_var_statistical << ',' << observe_ms_last_ << ','
++                     << g_dalio_epsilon_d << ',' << g_dalio_rotation_length;
++    const SE3 final_pose = kf_->GetSE3();
++    const Eigen::Quaterniond q(final_pose.R_.template cast<double>());
++    const V3 final_t = final_pose.t();
++    // GetCov() returns an owning value.  `auto` here would deduce an Eigen
++    // block view into that temporary and dangle at the end of this statement.
++    const M6 final_cov = kf_->GetCov().topLeftCorner<6, 6>();
++    const bool cov_finite = final_cov.allFinite();
++    paper_dalio_csv_ << ',' << final_t.x() << ',' << final_t.y() << ',' << final_t.z()
++                     << ',' << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w()
++                     << ',' << (cov_finite ? std::to_string(final_cov.trace()) : "")
++                     << ',' << s.prior_rejected << ',';
++    if (s.prior_cov_trace > 0.0) paper_dalio_csv_ << s.prior_cov_trace;
++    paper_dalio_csv_ << '\n';
++    paper_dalio_csv_.flush();
++
++    if (g_dalio_batch_en || g_dalio_batch_diagnostic_en) {
++      if (!paper_batches_csv_.is_open()) {
++        paper_batches_csv_.open(dir + "/paper_batches.csv", std::ios::out | std::ios::trunc);
++        paper_batches_csv_ << std::setprecision(12);
++        paper_batches_csv_ << "t,batch,begin,end,points,effective,cumulative_lambda_min,"
++                              "cumulative_lambda_max,threshold_reached,epsilon_d\n";
++      }
++      for (const auto& b : dalio_batches_) {
++        paper_batches_csv_ << t << ',' << b.batch << ',' << b.begin << ',' << b.end << ','
++                           << b.points << ',' << b.effective << ','
++                           << b.cumulative_lambda_min << ',' << b.cumulative_lambda_max << ','
++                           << b.threshold_reached << ',' << g_dalio_epsilon_d << '\n';
++      }
++      paper_batches_csv_.flush();
++    }
++  }
++
+   // M.32 时延侧车结算：本帧观测已收敛，用首轮累加的 (Σc², Σc·r) 更新估计。
+   // 放在退化检测之前不影响任何既有逻辑（只读本帧累加量，不写滤波状态）。
+   if (g_calib_td_en) finalizeTimeDelayCalib(frame_omega_);
+@@ -4165,11 +4442,61 @@ void SuperLIO::finalizeTimeDelayCalib(double frame_omega_norm) {
+ /// 分段计时：g_time_eva 时分别统计世界系变换 [MapTransform] 与地图插入 [MapInsert]。
+ /// 实测 [UpdateMap] 峰值 ~17.8 ms，是整条链路最大的单帧尖峰，需要定位是变换还是插入。
+ void SuperLIO::UpdateMap(bool write) {
++  const auto map_begin = std::chrono::steady_clock::now();
++  struct MapTimingExit {
++    SuperLIO* self;
++    const decltype(map_begin)& begin;
++    ~MapTimingExit() {
++      self->map_insert_ms_last_ = std::chrono::duration<double, std::milli>(
++          std::chrono::steady_clock::now() - begin).count();
++    }
++  } map_timing_exit{this, map_begin};
+   // 实验 C：冻结地图更新，配准只用载入的先验地图（用于隔离地图反馈）
+   if (g_map_freeze) return;
+ 
+   const size_t ptsize = ds_undistort_->size();
+-  if (ptsize == 0) return;
++  map_input_points_last_ = ptsize;
++  map_write_last_ = write;
++  const bool paper_map_diag = g_dalio_batch_en || g_dalio_batch_diagnostic_en ||
++      g_dalio_suppression_en || g_dalio_shadow_en || g_paper_map_diag_en;
++  if (paper_map_diag) {
++    namespace fs = std::filesystem;
++    const std::string dir = g_paper_debug_dir.empty()
++        ? (g_save_map_dir.empty() ? std::string(".") : g_save_map_dir)
++        : g_paper_debug_dir;
++    std::error_code ec;
++    fs::create_directories(dir, ec);
++    if (!paper_map_csv_.is_open()) {
++      paper_map_csv_.open(dir + "/paper_map.csv", std::ios::out | std::ios::trunc);
++      paper_map_csv_ << std::setprecision(12);
++      paper_map_csv_ << "t,input_points,write,registered_prefix,selected_effective,"
++                        "previous_map_novelty_ratio,adaptive_nodes,adaptive_roots,"
++                        "adaptive_anchors,adaptive_planar,adaptive_nonplanar,"
++                        "adaptive_subdivided,adaptive_split_requests,adaptive_depth_blocked,"
++                        "adaptive_capacity_blocked,adaptive_evictions,map_update_ms,"
++                        "map_new_cells_cumulative,map_evictions_cumulative,map_cells_total\n";
++    }
++  }
++  const auto write_map_row = [&]() {
++    if (!paper_map_diag || !paper_map_csv_.is_open()) return;
++    map_insert_ms_last_ = std::chrono::duration<double, std::milli>(
++        std::chrono::steady_clock::now() - map_begin).count();
++    const auto ms = ivox_->adaptiveStats();
++    const auto insert_stats = ivox_->cumulativeStats();
++    paper_map_csv_ << kf_->GetSysState().timestamp << ',' << ptsize << ',' << write << ','
++                   << dalio_summary_.processed_points << ',' << dalio_summary_.selected_points
++                   << ',' << map_novelty_ratio_ << ',' << ms.nodes << ',' << ms.roots << ','
++                   << ms.anchors << ',' << ms.planar << ',' << ms.nonplanar << ','
++                   << ms.subdivided << ',' << ms.split_requests << ',' << ms.depth_blocked << ','
++                   << ms.capacity_blocked << ',' << ms.evictions << ','
++                   << map_insert_ms_last_ << ',' << insert_stats.n_new << ','
++                   << insert_stats.n_evict << ',' << ivox_->mapSize() << '\n';
++    paper_map_csv_.flush();
++  };
++  if (ptsize == 0) {
++    write_map_row();
++    return;
++  }
+   
+   last_pose_ = kf_->GetSE3();
+   points_world_v3_.resize(ptsize);
+@@ -4203,6 +4530,7 @@ void SuperLIO::UpdateMap(bool write) {
+     update_novelty();
+     if (write) insert_into_map();
+   }
++  write_map_row();
+ }
+ 
+ /// 可信 Anchor 延迟提交。
+diff --git a/src/super_lio/src/ros/ROSWrapper.cpp b/src/super_lio/src/ros/ROSWrapper.cpp
+index 1b8282d..0533279 100644
+--- a/src/super_lio/src/ros/ROSWrapper.cpp
++++ b/src/super_lio/src/ros/ROSWrapper.cpp
+@@ -561,6 +561,61 @@ void LoadParamFromRos(rclcpp::Node& node)
+   node.declare_parameter<double>("lio.observe.degen_motion_dir_vmin", 0.30);
+   node.get_parameter("lio.observe.degen_motion_dir_vmin", g_degen_motion_dir_vmin);
+ 
++  // DALIO paper port.  Names are deliberately under paper.dalio so that the
++  // baseline parameter diff cannot accidentally enable an existing response.
++  node.declare_parameter<bool>("paper.dalio.batch_en", false);
++  node.get_parameter("paper.dalio.batch_en", g_dalio_batch_en);
++  node.declare_parameter<int>("paper.dalio.batch_count", 8);
++  node.get_parameter("paper.dalio.batch_count", g_dalio_batch_count);
++  node.declare_parameter<double>("paper.dalio.epsilon_d", 20.0);
++  {
++    const auto p = node.get_parameter("paper.dalio.epsilon_d");
++    if (p.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER)
++      g_dalio_epsilon_d = static_cast<double>(p.as_int());
++    else
++      g_dalio_epsilon_d = p.as_double();
++  }
++  node.declare_parameter<double>("paper.dalio.rotation_length", 1.0);
++  {
++    const auto p = node.get_parameter("paper.dalio.rotation_length");
++    if (p.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER)
++      g_dalio_rotation_length = static_cast<double>(p.as_int());
++    else
++      g_dalio_rotation_length = p.as_double();
++  }
++  node.declare_parameter<bool>("paper.dalio.suppression_en", false);
++  node.get_parameter("paper.dalio.suppression_en", g_dalio_suppression_en);
++  node.declare_parameter<bool>("paper.dalio.shadow_en", false);
++  node.get_parameter("paper.dalio.shadow_en", g_dalio_shadow_en);
++  node.declare_parameter<bool>("paper.dalio.batch_diagnostic_en", false);
++  node.get_parameter("paper.dalio.batch_diagnostic_en", g_dalio_batch_diagnostic_en);
++  node.declare_parameter<bool>("paper.map_diag_en", false);
++  node.get_parameter("paper.map_diag_en", g_paper_map_diag_en);
++  node.declare_parameter<bool>("paper.multimap.en", false);
++  node.get_parameter("paper.multimap.en", g_multimap_en);
++  node.declare_parameter<int>("paper.multimap.min_points", 12);
++  node.get_parameter("paper.multimap.min_points", g_multimap_min_points);
++  node.declare_parameter<int>("paper.multimap.min_slots", 4);
++  node.get_parameter("paper.multimap.min_slots", g_multimap_min_slots);
++  node.declare_parameter<int>("paper.multimap.max_depth", 2);
++  node.get_parameter("paper.multimap.max_depth", g_multimap_max_depth);
++  node.declare_parameter<double>("paper.multimap.planar_threshold", 0.9);
++  node.get_parameter("paper.multimap.planar_threshold", g_multimap_planar_threshold);
++  node.declare_parameter<int>("paper.multimap.max_nodes", 2000000);
++  node.get_parameter("paper.multimap.max_nodes", g_multimap_max_nodes);
++  node.declare_parameter<std::string>("paper.debug_dir", "");
++  node.get_parameter("paper.debug_dir", g_paper_debug_dir);
++  g_dalio_batch_count = std::clamp(g_dalio_batch_count, 1, 256);
++  g_dalio_epsilon_d = std::max(0.0, g_dalio_epsilon_d);
++  g_dalio_rotation_length = std::max(1e-3, g_dalio_rotation_length);
++  LOG(INFO) << "[PaperPort] dalio batch=" << g_dalio_batch_en
++            << " batches=" << g_dalio_batch_count
++            << " epsilon_d=" << g_dalio_epsilon_d
++            << " rotation_length=" << g_dalio_rotation_length
++            << " suppression=" << g_dalio_suppression_en
++            << " shadow=" << g_dalio_shadow_en
++            << " batch_diag=" << g_dalio_batch_diagnostic_en;
++
+   // 细通道（M.27，默认全关 = 原行为）
+   node.declare_parameter<bool>("lio.observe.fine_channel_en", false);
+   node.get_parameter("lio.observe.fine_channel_en", g_fine_channel_en);
