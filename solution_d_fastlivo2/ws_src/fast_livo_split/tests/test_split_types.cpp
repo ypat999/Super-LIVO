@@ -5,6 +5,7 @@
 #include "fast_livo_split/factor_adapter.hpp"
 #include "fast_livo_split/factor_math.hpp"
 #include "fast_livo_split/message_conversion.hpp"
+#include "fast_livo_split/point_geometry.hpp"
 
 using namespace fast_livo_split;
 
@@ -67,6 +68,37 @@ void testCoordinates() {
           "imu state conversion valid group " + std::to_string(i));
     check((out_wl.matrix() - T_wl.matrix()).isZero(1e-12),
           "legacy imu state still derives T_wl group " + std::to_string(i));
+
+    const Eigen::Vector3d v_l(0.8, -0.3, 0.15);
+    const Eigen::Vector3d omega_l(0.2, -0.1, 0.45);
+    const Eigen::Vector3d bg_l(0.01, -0.02, 0.03);
+    const Eigen::Vector3d ba_l(0.11, -0.07, 0.05);
+    const auto imu_state = lidarStateToImu(
+        T_wl, T_il, v_l, omega_l, bg_l, ba_l);
+    const Eigen::Vector3d lever_l =
+        T_il.linear().transpose() * T_il.translation();
+    const Eigen::Vector3d expected_v = v_l -
+        T_wl.linear() * omega_l.cross(lever_l);
+    check((imu_state.v_w_imu - expected_v).norm() < 1e-12 &&
+              (imu_state.bg_i - T_il.linear() * bg_l).norm() < 1e-12 &&
+              (imu_state.ba_i - T_il.linear() * ba_l).norm() < 1e-12,
+          "lidar-aligned velocity origin and bias axes converted group " +
+              std::to_string(i));
+    // Differentiate p_wi=p_wl-R_wl*lever for a pure body angular velocity.
+    const Eigen::Vector3d expected_origin_velocity =
+        -T_wl.linear() * omega_l.cross(lever_l);
+    const double eps = 1e-6;
+    const Eigen::Matrix3d dR_l = Eigen::AngleAxisd(
+        (omega_l * eps).norm(),
+        (omega_l * eps).normalized()).toRotationMatrix();
+    Eigen::Isometry3d T_wl_dt = T_wl;
+    T_wl_dt.linear() = T_wl.linear() * dR_l;
+    const Eigen::Vector3d finite_difference =
+        (lidarPoseToImu(T_wl_dt, T_il).translation() -
+         T_wi.translation()) / eps;
+    check((finite_difference - expected_origin_velocity).norm() < 2e-6,
+          "IMU-origin velocity sign agrees with pose finite difference " +
+              std::to_string(i));
 
     const Eigen::Vector3d p_l(0.4, -0.2, 3.0);
     const Eigen::Vector3d p_w = transformPoint(T_wl, p_l);
@@ -293,12 +325,14 @@ void testFactorAdapter() {
   factor.kind = VisualFactorMsg::KIND_REPROJECTION_M;
   factor.stamp = 20.0;
   factor.max_age_s = 0.2;
-  factor.pose_bc = toMsg(Eigen::Isometry3d::Identity());
+  const Eigen::Isometry3d T_bc =
+      pose({0.04, -0.02, 0.07}, {0.3, -0.8, 0.5}, 0.21);
+  factor.pose_bc = toMsg(T_bc);
   factor.fx = factor.fy = 700.0;
   factor.cx = 640.0;
   factor.cy = 512.0;
   factor.quality = 1.0;
-  ReprojectionModel model{T, Eigen::Isometry3d::Identity(), 700, 700, 640, 512};
+  ReprojectionModel model{T, T_bc, 700, 700, 640, 512};
   for (int i = 0; i < 12; ++i) {
     const Eigen::Vector3d p_w = T * Eigen::Vector3d(
         -1.0 + 0.15 * i, -0.5 + 0.08 * (i % 4), 3.0 + 0.2 * (i % 3));
@@ -360,6 +394,195 @@ void testFactorAdapter() {
   check((capped.H - row_h).norm() <= 1e-9 * std::max(1.0, capped.H.norm()) &&
         (capped.b - row_b).norm() <= 1e-9 * std::max(1.0, capped.b.norm()),
         "row-wise whitening matches capped aggregate H/b");
+  const double raw_hnorm = uncapped.H.norm();
+  check(raw_hnorm > 1.0 && capped.J_rows.size() == uncapped.J_rows.size(),
+        "cap regression exercises actual rescaling with the same rows");
+  if (raw_hnorm > 1.0 && capped.J_rows.size() == uncapped.J_rows.size()) {
+    const double cap_scale = 1.0 / raw_hnorm;
+    check((capped.H - cap_scale * uncapped.H).norm() <=
+              1e-12 * std::max(1.0, capped.H.norm()) &&
+          (capped.b - cap_scale * uncapped.b).norm() <=
+              1e-12 * std::max(1.0, capped.b.norm()),
+          "information cap scales H and b by the same factor");
+    bool sqrt_scale_ok = true;
+    for (size_t i = 0; i < capped.sqrt_weights.size(); ++i) {
+      const double expected = uncapped.sqrt_weights[i] * std::sqrt(cap_scale);
+      if (std::abs(capped.sqrt_weights[i] - expected) >
+          1e-12 * std::max(1.0, expected)) sqrt_scale_ok = false;
+    }
+    check(sqrt_scale_ok, "information cap scales every whitened row uniformly");
+  }
+
+  // Sign regression: J is d(prediction)/d(pose), r=observed-predicted, so
+  // grad(0.5||r||^2)=-J^T r and the Gauss-Newton RHS is b=+J^T r.
+  Eigen::Matrix<double, 6, 6> sign_A = uncapped.H;
+  const double damping = 1e-3 * sign_A.diagonal().cwiseAbs().maxCoeff();
+  sign_A.diagonal().array() += damping;
+  Eigen::Matrix<double, 6, 1> sign_dx = sign_A.ldlt().solve(uncapped.b);
+  check(sign_dx.allFinite() && sign_dx.norm() < 0.2,
+        "reprojection sign test produces a bounded step");
+  Eigen::Isometry3d sign_T = T;
+  sign_T.linear() = sign_T.linear() *
+      Eigen::AngleAxisd(sign_dx.head<3>().norm(),
+                        sign_dx.head<3>().normalized()).toRotationMatrix();
+  sign_T.translation() += sign_dx.tail<3>();
+  auto sse_on_used = [&](const Eigen::Isometry3d& T_wb, bool* all_valid) {
+    double total = 0.0;
+    *all_valid = true;
+    ReprojectionModel at_pose = model;
+    at_pose.T_wb = T_wb;
+    for (size_t index : capped.used_observation_indices) {
+      const auto& obs = factor.observations[index];
+      const Eigen::Vector3d p_w(obs.point_w.x, obs.point_w.y, obs.point_w.z);
+      const Eigen::Vector2d uv(obs.u, obs.v);
+      const auto projected = reproject(p_w, uv, at_pose);
+      if (!projected.valid) { *all_valid = false; continue; }
+      total += projected.residual.squaredNorm();
+    }
+    return total;
+  };
+  bool before_valid = false, after_valid = false;
+  const double before_sq = sse_on_used(T, &before_valid);
+  const double after_sq = sse_on_used(sign_T, &after_valid);
+  // Check the gradient of the same fixed-weight objective as uncapped.b.
+  // Recomputing Huber weights at +/-eps would differentiate the gate as well;
+  // capped.b additionally includes the information-cap scale.
+  std::vector<double> fixed_weights(factor.observations.size(), 0.0);
+  for (size_t k = 0; k < uncapped.used_observation_indices.size(); ++k) {
+    const size_t index = uncapped.used_observation_indices[k];
+    if (2 * k + 1 >= uncapped.sqrt_weights.size()) continue;
+    fixed_weights[index] = uncapped.sqrt_weights[2 * k] *
+                           uncapped.sqrt_weights[2 * k];
+  }
+  for (int col = 0; col < 6; ++col) {
+    const double eps = 1e-6;
+    Eigen::Isometry3d tp = T, tm = T;
+    Eigen::Vector3d d = Eigen::Vector3d::Zero();
+    d[col < 3 ? col : col - 3] = 1.0;
+    if (col < 3) {
+      tp.linear() = T.linear() * Eigen::AngleAxisd(eps, d).toRotationMatrix();
+      tm.linear() = T.linear() * Eigen::AngleAxisd(-eps, d).toRotationMatrix();
+    } else {
+      tp.translation() += eps * d;
+      tm.translation() -= eps * d;
+    }
+    double sp = 0.0, sm = 0.0;
+    for (size_t k = 0; k < uncapped.used_observation_indices.size(); ++k) {
+      const size_t index = uncapped.used_observation_indices[k];
+      const double weight = fixed_weights[index];
+      if (weight <= 0.0) continue;
+      const auto& obs = factor.observations[index];
+      const Eigen::Vector3d p_w(obs.point_w.x, obs.point_w.y, obs.point_w.z);
+      const Eigen::Vector2d uv(obs.u, obs.v);
+      auto model_plus = model; model_plus.T_wb = tp;
+      auto model_minus = model; model_minus.T_wb = tm;
+      const auto pa = reproject(p_w, uv, model_plus);
+      const auto pb = reproject(p_w, uv, model_minus);
+      check(pa.valid && pb.valid, "gradient difference keeps the same valid set");
+      if (pa.valid && pb.valid) {
+        sp += weight * pa.residual.squaredNorm();
+        sm += weight * pb.residual.squaredNorm();
+      }
+    }
+    const double numeric_grad = (sp - sm) / (2 * eps);
+    const double analytic_grad = -2.0 * uncapped.b[col];
+    const double tolerance = std::max(2e-4, 2e-4 * std::abs(numeric_grad));
+    check(std::abs(numeric_grad - analytic_grad) <= tolerance,
+          "fixed-weight reprojection objective gradient col=" +
+              std::to_string(col) + " numeric=" + std::to_string(numeric_grad) +
+              " analytic=" + std::to_string(analytic_grad));
+  }
+  // Eleven points have zero residual and one has only a 3 px perturbation;
+  // one damped 6D step cannot fit that outlier by 20%, but must descend.
+  check(before_valid && after_valid && before_sq > 0.0 && after_sq < before_sq,
+        "normal-equation step lowers same-point residual squared error: " +
+            std::to_string(before_sq) + " -> " + std::to_string(after_sq));
+
+  // Emulate the host's prior-constrained pose-only commit. The prior is weak
+  // enough for the visual information to dominate but still exercises the
+  // full 19-state solve and the actual FL2 state-application helper.
+  Eigen::Matrix<double, 19, 19> host_cov =
+      Eigen::Matrix<double, 19, 19>::Identity();
+  host_cov.block<6, 6>(0, 0) *= 1e-5;
+  Eigen::Matrix<double, 19, 1> host_delta;
+  const Eigen::Matrix<double, 19, 1> prior_error =
+      Eigen::Matrix<double, 19, 1>::Zero();
+  Eigen::Matrix<double, 19, 19> host_cov_post;
+  check(poseInformationUpdate<19>(host_cov, capped.H, capped.b,
+                                  host_delta, host_cov_post, &prior_error),
+        "prior-constrained reprojection update solves");
+  struct HostState {
+    Eigen::Matrix3d rot_end = Eigen::Matrix3d::Identity();
+    Eigen::Vector3d pos_end = Eigen::Vector3d::Zero();
+    double inv_expo_time = 1.0;
+    Eigen::Vector3d vel_end = Eigen::Vector3d::Zero();
+    Eigen::Vector3d bias_g = Eigen::Vector3d::Zero();
+    Eigen::Vector3d bias_a = Eigen::Vector3d::Zero();
+    Eigen::Vector3d gravity{0.0, 0.0, -9.81};
+  };
+  HostState host_state;
+  host_state.rot_end = T.linear();
+  host_state.pos_end = T.translation();
+  applyFl2PoseOnlyDelta(host_state, host_delta);
+  Eigen::Isometry3d host_after = T;
+  host_after.linear() = host_state.rot_end;
+  host_after.translation() = host_state.pos_end;
+  bool host_before_valid = false, host_after_valid = false;
+  const double host_before_sq = sse_on_used(T, &host_before_valid);
+  const double host_after_sq = sse_on_used(host_after, &host_after_valid);
+  check(host_before_valid && host_after_valid && host_after_sq < host_before_sq,
+        "full-state prior solve plus FL2 commit lowers residuals: " +
+            std::to_string(host_before_sq) + " -> " +
+            std::to_string(host_after_sq));
+
+  // Anchor support time is not factor transport age: old fixed map points
+  // inflate variance instead of being rejected as stale image observations.
+  gate.max_information = 1e12;
+  factor.max_age_s = 100.0;
+  gate.max_age_s = 100.0;
+  for (auto& obs : factor.observations) obs.stamp = 19.0;
+  gate.anchor_age_inflation = false;
+  auto fresh_anchors = accumulateReprojection(factor, T, 20.05, gate);
+  gate.anchor_age_inflation = true;
+  gate.anchor_age_scale_s = 20.0;
+  auto old_anchors = accumulateReprojection(factor, T, 20.05, gate);
+  check(old_anchors.valid && old_anchors.used == fresh_anchors.used &&
+            old_anchors.H.norm() < fresh_anchors.H.norm() &&
+            old_anchors.variance_median > fresh_anchors.variance_median,
+        "old B anchors inflate variance without transport rejection");
+  gate.anchor_age_inflation = false;
+  factor.observations[1].weight = 0.1;
+  gate.reuse_source_huber = false;
+  auto double_huber = accumulateReprojection(factor, T, 20.05, gate);
+  gate.reuse_source_huber = true;
+  auto source_huber = accumulateReprojection(factor, T, 20.05, gate);
+  check(source_huber.valid && double_huber.valid &&
+            source_huber.H.norm() > double_huber.H.norm(),
+        "B source Huber reuse avoids extra obs.weight quality multiply");
+  gate.reuse_source_huber = false;
+  gate.recompute_huber = true;
+  auto current_huber = accumulateReprojection(factor, T, 20.05, gate);
+  check(current_huber.valid &&
+            current_huber.H.norm() > double_huber.H.norm(),
+        "current-residual Huber is not multiplied by stale source weight");
+
+  // A large majority-consistent residual common to all points must not be
+  // mistaken for a map outlier. One extreme point is removed relative to the
+  // frame median even when it is still below the absolute 60 px gate.
+  gate.recompute_huber = false;
+  gate.max_residual_px = 60.0;
+  gate.relative_outlier_min_excess_px = 10.0;
+  gate.relative_outlier_mad_scale = 6.0;
+  auto relative_filtered = accumulateReprojection(factor, T, 20.05, gate);
+  factor.observations[2].u += 35.0;
+  auto with_outlier = accumulateReprojection(factor, T, 20.05, gate);
+  check(relative_filtered.valid && with_outlier.valid &&
+            with_outlier.used == relative_filtered.used - 1,
+        "relative map consistency filter removes only the extreme anchor");
+  gate.relative_outlier_min_excess_px = 0.0;
+  auto without_relative_filter = accumulateReprojection(factor, T, 20.05, gate);
+  check(without_relative_filter.used == with_outlier.used + 1,
+        "relative map consistency filter defaults to disabled");
 }
 
 void testPoseInformationUpdate() {
@@ -382,6 +605,42 @@ void testPoseInformationUpdate() {
         "information decreases only observed covariance block");
   check(dx.head<3>().norm() < 1e-15,
         "unobserved rotation receives no direct correction");
+
+  // A nonzero prior-relative error must produce a restoring prior term. This
+  // is what prevents repeated relinearization from becoming N independent
+  // unconstrained sequential updates.
+  Eigen::Matrix<double, 19, 1> prior_error =
+      Eigen::Matrix<double, 19, 1>::Zero();
+  prior_error.segment<3>(3).x() = 0.01;
+  Eigen::Matrix<double, 19, 1> iterative_dx;
+  Eigen::Matrix<double, 19, 19> iterative_P;
+  check(poseInformationUpdate<19>(P0, H, b, iterative_dx, iterative_P,
+                                  &prior_error),
+        "iterated update accepts prior-relative error");
+  check(iterative_dx.segment<3>(3).x() < dx.segment<3>(3).x(),
+        "prior error opposes accumulated visual correction");
+
+  Eigen::Matrix<double, 19, 19> coupled_P =
+      Eigen::Matrix<double, 19, 19>::Identity();
+  coupled_P.topLeftCorner<6, 6>() *= 1e-4;
+  coupled_P.block<3, 3>(3, 3).setIdentity() *= 1e-2;
+  coupled_P.block<3, 3>(7, 7).setIdentity() *= 1e-2;
+  coupled_P(3, 7) = coupled_P(7, 3) = 1e-4;
+  Eigen::Matrix<double, 6, 6> info6 = Eigen::Matrix<double, 6, 6>::Zero();
+  info6(3, 3) = 400.0;
+  Eigen::Matrix<double, 19, 19> pose_P1;
+  check(poseOnlyJosephCovariance<19>(coupled_P, info6, pose_P1),
+        "pose-only Joseph covariance succeeds");
+  check(pose_P1(3, 3) < coupled_P(3, 3),
+        "pose-only update reduces observed position variance");
+  check(std::abs(pose_P1(7, 7) - coupled_P(7, 7)) < 1e-12,
+        "uncommitted velocity row keeps its prior variance");
+  check(std::abs(pose_P1(7, 3) - coupled_P(7, 3)) > 0.0 &&
+            std::abs(pose_P1(7, 3)) <= std::abs(coupled_P(7, 3)) + 1e-12,
+        "cross covariance reflects the retained pose gain");
+  check((pose_P1 - pose_P1.transpose()).norm() < 1e-12 &&
+            pose_P1.allFinite(),
+        "pose-only Joseph covariance remains symmetric and finite");
 }
 
 void testImageTimeTransport() {
@@ -446,6 +705,117 @@ void testImageTimeTransport() {
               " numeric=" + std::to_string(projected_numeric.norm()) +
               " analytic=" + std::to_string(J_total.col(col).norm()));
   }
+}
+
+void testNonUnitExtrinsicHostChain() {
+  const Eigen::Isometry3d T_wi = pose(
+      {0.7, -1.2, 0.35}, {0.4, -0.2, 0.8}, 0.31);
+  const Eigen::Isometry3d T_il = pose(
+      {0.04165, 0.02326, -0.0284}, {0.2, 0.5, -0.3}, 0.13);
+  const Eigen::Isometry3d T_lc = pose(
+      {0.0257, -0.1048, 0.0194}, {-0.6, 0.2, 0.7}, -0.42);
+  const Eigen::Isometry3d T_wl = imuPoseToLidar(T_wi, T_il);
+  const Eigen::Isometry3d T_ic = T_il * T_lc;
+  check((T_wl * T_lc).matrix().isApprox((T_wi * T_ic).matrix(), 1e-12),
+        "non-unit T_il/T_lc preserve T_wc chain");
+
+  VisualFactorMsg factor;
+  factor.kind = VisualFactorMsg::KIND_REPROJECTION_M;
+  factor.stamp = 30.0;
+  factor.max_age_s = 1.0;
+  factor.body_frame = "lidar";
+  factor.pose_wb = toMsg(T_wl);
+  factor.pose_bc = toMsg(T_lc);
+  factor.fx = 646.78472;
+  factor.fy = 646.65775;
+  factor.cx = 313.456795;
+  factor.cy = 261.399612;
+  factor.quality = 1.0;
+  check(lidarFactorToImu(T_il, factor) && factor.body_frame == "imu",
+        "non-unit LiDAR factor converted to IMU");
+  check((fromMsg(factor.pose_wb) * fromMsg(factor.pose_bc)).matrix()
+            .isApprox((T_wi * T_ic).matrix(), 1e-12),
+        "converted T_wi*T_ic equals original T_wl*T_lc");
+
+  const Eigen::Isometry3d T_image = T_wi * pose(
+      {0.12, -0.04, 0.03}, {-0.3, 0.7, 0.2}, 0.19);
+  const Eigen::Isometry3d T_image_from_host = T_wi.inverse() * T_image;
+  const Eigen::Matrix<double, 6, 6> M =
+      imageErrorFromHostPerturbation(T_wi, T_image);
+  ReprojectionModel model{T_image, T_ic, factor.fx, factor.fy,
+                          factor.cx, factor.cy};
+  for (int i = 0; i < 10; ++i) {
+    const Eigen::Vector3d p_c(-0.8 + 0.16 * i, -0.35 + 0.09 * (i % 3),
+                               4.0 + 0.5 * (i % 4));
+    const Eigen::Vector3d p_w = T_image * T_ic * p_c;
+    const auto projected = reproject(p_w, {313, 261}, model);
+    fast_livo_split_msgs::msg::VisualObservation obs;
+    obs.valid = true;
+    obs.point_w.x = p_w.x();
+    obs.point_w.y = p_w.y();
+    obs.point_w.z = p_w.z();
+    obs.u = projected.uv.x() + (i == 2 ? 0.7 : 0.0);
+    obs.v = projected.uv.y() - (i == 5 ? 0.5 : 0.0);
+    obs.variance = 4.0;
+    obs.weight = 1.0;
+    factor.observations.push_back(obs);
+  }
+  FactorGateConfig gate;
+  gate.min_observations = 8;
+  gate.max_age_s = 1.0;
+  gate.max_information = 1e12;
+  const auto image_acc = accumulateReprojection(factor, T_image, 30.0, gate);
+  check(image_acc.valid && image_acc.used >= 8,
+        "non-unit extrinsics image factor accumulates");
+  const Eigen::Matrix<double, 6, 6> H_host =
+      M.transpose() * image_acc.H * M;
+  const Eigen::Matrix<double, 6, 1> b_host = M.transpose() * image_acc.b;
+
+  Eigen::Matrix<double, 19, 19> P = Eigen::Matrix<double, 19, 19>::Identity();
+  P.topLeftCorner<6, 6>() *= 1e-5;
+  Eigen::Matrix<double, 19, 1> dx, P0_error = Eigen::Matrix<double, 19, 1>::Zero();
+  Eigen::Matrix<double, 19, 19> P_post;
+  check(poseInformationUpdate<19>(P, H_host, b_host, dx, P_post, &P0_error),
+        "non-unit extrinsic host prior solve");
+  struct HostState {
+    Eigen::Matrix3d rot_end = Eigen::Matrix3d::Identity();
+    Eigen::Vector3d pos_end = Eigen::Vector3d::Zero();
+    double inv_expo_time = 1.0;
+    Eigen::Vector3d vel_end = Eigen::Vector3d::Zero();
+    Eigen::Vector3d bias_g = Eigen::Vector3d::Zero();
+    Eigen::Vector3d bias_a = Eigen::Vector3d::Zero();
+    Eigen::Vector3d gravity{0, 0, -9.81};
+  } state;
+  state.rot_end = T_wi.linear();
+  state.pos_end = T_wi.translation();
+  applyFl2PoseOnlyDelta(state, dx);
+  const Eigen::Isometry3d T_host_after = [&] {
+    Eigen::Isometry3d T = T_wi;
+    T.linear() = state.rot_end;
+    T.translation() = state.pos_end;
+    return T;
+  }();
+  const Eigen::Isometry3d T_image_after = T_host_after * T_image_from_host;
+  auto image_sse = [&](const Eigen::Isometry3d& T_image_pose, bool* all_valid) {
+    double total = 0.0;
+    *all_valid = true;
+    auto at_pose = model;
+    at_pose.T_wb = T_image_pose;
+    for (size_t index : image_acc.used_observation_indices) {
+      const auto& obs = factor.observations[index];
+      const Eigen::Vector3d p_w(obs.point_w.x, obs.point_w.y, obs.point_w.z);
+      const Eigen::Vector2d uv(obs.u, obs.v);
+      const auto projected = reproject(p_w, uv, at_pose);
+      if (!projected.valid) { *all_valid = false; continue; }
+      total += projected.residual.squaredNorm();
+    }
+    return total;
+  };
+  bool before_valid = false, after_valid = false;
+  const double before_sq = image_sse(T_image, &before_valid);
+  const double after_sq = image_sse(T_image_after, &after_valid);
+  check(before_valid && after_valid && before_sq > 0.0 && after_sq < before_sq,
+        "host prior solve and FL2 commit lower image residuals through T_bc chain");
 }
 
 void testMailboxAndFaults() {
@@ -595,6 +965,64 @@ void testCovarianceTimestampCache() {
   check(!validPoseCovariance6(invalid6), "non-finite pose covariance rejected");
 }
 
+void testPointGeometry() {
+  const Eigen::Vector3d p(3.0, 0.0, 0.0);
+  const double range_var = 0.05 * 0.05;
+  const double beam_var = std::pow(std::sin(0.02 * M_PI / 180.0) * 3.0, 2);
+  const auto cov = lidarMeasurementCovariance(p, 0.05, 0.02);
+  check(std::abs(cov(0, 0) - range_var) < 1e-12 &&
+            std::abs(cov(1, 1) - beam_var) < 1e-12 &&
+            std::abs(cov(2, 2) - beam_var) < 1e-12 &&
+            std::abs(cov(0, 1)) < 1e-12,
+        "FL2 range/bearing covariance is anisotropic in LiDAR axes");
+  const Eigen::Matrix3d R =
+      Eigen::AngleAxisd(0.7, Eigen::Vector3d(1.0, 2.0, 3.0).normalized())
+          .toRotationMatrix();
+  const auto rotated = lidarMeasurementCovariance(R * p, 0.05, 0.02);
+  check((rotated - R * cov * R.transpose()).norm() < 1e-11,
+        "range/bearing covariance rotates with the point and LiDAR orientation");
+
+  PoseCovariance6 pose;
+  pose.rotation = Eigen::Matrix3d::Identity() * 1e-4;
+  pose.position = Eigen::Matrix3d::Identity() * 1e-6;
+  const Eigen::Vector3d p_i(5.0, 0.0, 0.0);
+  const auto near_var = worldPointCovariance(
+      p_i, Eigen::Matrix3d::Identity(), Eigen::Matrix3d::Zero(), pose, false);
+  const auto far_var = worldPointCovariance(
+      2.0 * p_i, Eigen::Matrix3d::Identity(), Eigen::Matrix3d::Zero(), pose, false);
+  check(std::abs(near_var(1, 1) - (1e-6 + 25e-4)) < 1e-12 &&
+            far_var(1, 1) - 1e-6 >=
+                4.0 * (near_var(1, 1) - 1e-6) - 1e-12,
+        "rotation uncertainty produces the IMU lever-arm point variance");
+
+  pose.rotation_position.setZero();
+  pose.rotation_position(2, 1) = 2e-5;
+  const auto with_cross = worldPointCovariance(
+      p_i, Eigen::Matrix3d::Identity(), Eigen::Matrix3d::Zero(), pose, true);
+  const auto without_cross = worldPointCovariance(
+      p_i, Eigen::Matrix3d::Identity(), Eigen::Matrix3d::Zero(), pose, false);
+  check(std::abs(with_cross(1, 1) - without_cross(1, 1)) > 1e-8 &&
+            (with_cross - with_cross.transpose()).norm() < 1e-12,
+        "pose rotation-position cross term is retained and symmetrized");
+
+  // The helper consumes IMU-frame measurement noise. Rotating LiDAR noise
+  // into IMU axes must therefore commute with the extrinsic rotation; using
+  // body_var directly would be wrong when R_il is not identity.
+  const Eigen::Matrix3d R_il = Eigen::AngleAxisd(
+      0.6, Eigen::Vector3d(0.0, 0.0, 1.0)).toRotationMatrix();
+  pose.rotation.setZero();
+  pose.position.setZero();
+  pose.rotation_position.setZero();
+  const Eigen::Vector3d p_i_extrinsic = R_il * p;
+  const auto imu_noise = R_il * cov * R_il.transpose();
+  const auto through_imu = worldPointCovariance(
+      p_i_extrinsic, R, imu_noise, pose, false);
+  const Eigen::Matrix3d R_wl = R * R_il;
+  const auto in_lidar_world = R_wl * cov * R_wl.transpose();
+  check((through_imu - in_lidar_world).norm() < 1e-11,
+        "LiDAR measurement covariance is rotated into IMU axes before pose composition");
+}
+
 }  // namespace
 
 int main() {
@@ -607,8 +1035,10 @@ int main() {
   testFactorAdapter();
   testPoseInformationUpdate();
   testImageTimeTransport();
+  testNonUnitExtrinsicHostChain();
   testSmallAnglePoseCommit();
   testMailboxAndFaults();
+  testPointGeometry();
   if (failures != 0) {
     std::cerr << failures << " checks failed\n";
     return EXIT_FAILURE;

@@ -1,10 +1,14 @@
 #ifdef FAST_LIVO_SPLIT_HAS_FL2
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <numeric>
 #include <deque>
 #include <fstream>
+#include <future>
 #include <iomanip>
+#include <stdexcept>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -12,6 +16,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include <cv_bridge/cv_bridge.h>
 #include <image_transport/image_transport.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
@@ -19,9 +24,17 @@
 #include "fast_livo_split/factor_adapter.hpp"
 #include "fast_livo_split/fl2_frame_bridge.hpp"
 #include "fast_livo_split/message_conversion.hpp"
+#include "fast_livo_split/vio_parity_codec.hpp"
 #include "fast_livo_split_msgs/msg/lio_frame.hpp"
 #include "fast_livo_split_msgs/msg/visual_factor.hpp"
 #include "LIVMapper.h"
+
+using fast_livo_split::decodeCovariance;
+using fast_livo_split::decodeState;
+using fast_livo_split::encodeCovariance;
+using fast_livo_split::encodePv;
+using fast_livo_split::encodeState;
+using fast_livo_split::encodeVoxelMap;
 
 namespace {
 
@@ -58,7 +71,8 @@ int main(int argc, char** argv) {
   std::vector<char*> args;
   args.reserve(argc + 3);
   for (int i = 0; i < argc; ++i) args.push_back(argv[i]);
-  std::vector<std::string> extra{"-p", "split.vio_update_en:=false"};
+  std::vector<std::string> extra{"-p", "split.vio_update_en:=false",
+                                 "-p", "split.parity_vio_client:=true"};
   for (auto& s : extra) args.push_back(s.data());
   int extended_argc = static_cast<int>(args.size());
   char** extended_argv = args.data();
@@ -78,6 +92,8 @@ int main(int argc, char** argv) {
 
   const bool inject_visual = node->declare_parameter<bool>(
       "split.fl2_b_inject", node->declare_parameter<bool>("split.inject", false));
+  const bool evaluate_only = node->declare_parameter<bool>(
+      "split.evaluate_only", false);
   const std::string factor_topic = node->declare_parameter<std::string>(
       "split.factor_topic", "/lio/visual_factor");
   const std::string only_source = node->declare_parameter<std::string>(
@@ -88,16 +104,46 @@ int main(int argc, char** argv) {
       "split.max_future_s", 0.05);
   const int min_observations = node->declare_parameter<int>(
       "split.min_observations", 8);
+  const int factor_queue_depth = node->declare_parameter<int>(
+      "split.factor_queue_depth", 1);
   const std::string factor_time_mode = node->declare_parameter<std::string>(
       "split.factor_time_mode", "image");
   const double max_pose_gap = node->declare_parameter<double>(
       "split.max_pose_gap_s", 0.25);
+  const bool use_source_image_pose = node->declare_parameter<bool>(
+      "split.use_source_image_pose", false);
   const double factor_info_scale = node->declare_parameter<double>(
       "split.factor_info_scale", 1.0);
   const double max_dx_rot = node->declare_parameter<double>(
       "split.max_dx_rot_rad", 0.0);
   const double max_dx_pos = node->declare_parameter<double>(
       "split.max_dx_pos_m", 0.0);
+  const bool reuse_b_huber = node->declare_parameter<bool>(
+      "split.b_reuse_source_huber", false);
+  const bool recompute_b_huber = node->declare_parameter<bool>(
+      "split.b_recompute_huber", false);
+  const bool b_age_inflation = node->declare_parameter<bool>(
+      "split.b_anchor_age_inflation", false);
+  const double b_age_scale_s = node->declare_parameter<double>(
+      "split.b_anchor_age_scale_s", 20.0);
+  const double b_map_outlier_excess = node->declare_parameter<double>(
+      "split.b_map_outlier_min_excess_px", 0.0);
+  const double b_info_ratio = node->declare_parameter<double>(
+      "split.b_info_ratio", 0.0);
+  const double b_prior_inflation = node->declare_parameter<double>(
+      "split.b_prior_cov_inflation", 1.0);
+  const double b_rot_floor = node->declare_parameter<double>(
+      "split.b_rot_sigma_floor_rad", 0.005);
+  const double b_pos_floor = node->declare_parameter<double>(
+      "split.b_pos_sigma_floor_m", 0.01);
+  const int b_iterations = node->declare_parameter<int>(
+      "split.b_iterations", 1);
+  const bool full_state_update = node->declare_parameter<bool>(
+      "split.full_state_cross_coupling", false);
+  const bool subscribe_imu_prop = node->declare_parameter<bool>(
+      "split.subscribe_imu_propagate", false);
+  const std::string imu_prop_topic = node->declare_parameter<std::string>(
+      "split.imu_prop_topic", "/LIVO2/imu_propagate");
   if (factor_time_mode != "image" && factor_time_mode != "host") {
     RCLCPP_FATAL(node->get_logger(),
                  "split.factor_time_mode must be image or host, got '%s'",
@@ -107,8 +153,12 @@ int main(int argc, char** argv) {
   }
   if (!std::isfinite(max_pose_gap) || max_pose_gap <= 0.0 ||
       !std::isfinite(factor_info_scale) || factor_info_scale <= 0.0 ||
+      !std::isfinite(b_prior_inflation) || b_prior_inflation < 1.0 ||
       !std::isfinite(max_dx_rot) || max_dx_rot < 0.0 ||
-      !std::isfinite(max_dx_pos) || max_dx_pos < 0.0) {
+      !std::isfinite(max_dx_pos) || max_dx_pos < 0.0 ||
+      b_iterations < 1 || b_iterations > 5 ||
+      factor_queue_depth < 1 || factor_queue_depth > 16 ||
+      b_map_outlier_excess < 0.0) {
     RCLCPP_FATAL(node->get_logger(),
                  "invalid factor time/information/correction safety parameters");
     rclcpp::shutdown();
@@ -135,19 +185,41 @@ int main(int argc, char** argv) {
     if (factor_debug) {
       factor_debug << std::setprecision(17)
         << "host_stamp,factor_stamp,sequence,result,reason,time_mode,pose_status,"
-           "image_pose_stamp,image_pose_age_ms,obs_in,used,rejected,"
+           "image_pose_stamp,image_pose_age_ms,pose_source,"
+           "T_image_from_host_00,T_image_from_host_01,T_image_from_host_02,T_image_from_host_03,"
+           "T_image_from_host_10,T_image_from_host_11,T_image_from_host_12,T_image_from_host_13,"
+           "T_image_from_host_20,T_image_from_host_21,T_image_from_host_22,T_image_from_host_23,"
+           "T_image_from_host_30,T_image_from_host_31,T_image_from_host_32,T_image_from_host_33,"
+           "obs_in,used,rejected,first_used,first_rejected,first_r_mean_abs_px,"
            "outliers,quality,age_ms,image_pose_dp,image_pose_dr_deg,"
            "r_mean_abs_px,r_max_abs_px,H_norm,b_norm,H_host_norm,b_host_norm,"
            "variance_min,variance_median,variance_max,weight_median,"
            "huber_median,obs_weight_median,"
-           "info_scale,dx_rot,dx_pos,limited,applied_dr,applied_dp,"
+           "info_scale,native_info_scale,dx_rot,dx_pos,limited,applied_dr,applied_dp,"
+           "iterations,dx_vel,dx_bg,dx_ba,dx_gravity,"
+           "r_after_mean_px,r_after_max_px,r_same_before_mean_px,r_same_after_mean_px,"
            "P0_r0,P0_r1,P0_r2,P0_p0,P0_p1,P0_p2,"
-           "P1_r0,P1_r1,P1_r2,P1_p0,P1_p1,P1_p2\n";
+           "P1_r0,P1_r1,P1_r2,P1_p0,P1_p1,P1_p2,"
+           "first_b_dot_dx,first_dx_H_dx,first_delta_dr,first_delta_dp,"
+           "first_actual_dr,first_actual_dp,"
+           "r_same_before_sse_px2,r_same_after_sse_px2\n";
     }
   }
   // #endregion debug-point H2-H3
+  const std::string reproj_probe_path = node->declare_parameter<std::string>(
+      "split.reproj_probe_csv", "");
+  std::ofstream reproj_probe;
+  if (!reproj_probe_path.empty()) {
+    reproj_probe.open(reproj_probe_path, std::ios::out | std::ios::trunc);
+    if (reproj_probe) {
+      reproj_probe << std::setprecision(17)
+        << "host_stamp,factor_stamp,sequence,iteration,observation_index,"
+           "pred_u,pred_v,obs_u,obs_v,p_c_x,p_c_y,p_c_z\n";
+    }
+  }
   std::mutex factor_mutex;
   fast_livo_split_msgs::msg::VisualFactor latest_factor;
+  std::deque<fast_livo_split_msgs::msg::VisualFactor> factor_fifo;
   bool has_factor = false;
   uint64_t factors_received = 0, factors_applied = 0, factors_rejected = 0,
            factors_stale = 0, factors_future = 0, factors_duplicate = 0;
@@ -158,6 +230,12 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> lock(factor_mutex);
         latest_factor = *msg;
         has_factor = true;
+        if (factor_queue_depth > 1) {
+          factor_fifo.push_back(*msg);
+          while (static_cast<int>(factor_fifo.size()) > factor_queue_depth) {
+            factor_fifo.pop_front();
+          }
+        }
         ++factors_received;
       });
   auto pre_odom_pub = node->create_publisher<nav_msgs::msg::Odometry>(
@@ -201,6 +279,27 @@ int main(int argc, char** argv) {
     }
   };
 
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr imu_prop_sub;
+  if (subscribe_imu_prop) {
+    imu_prop_sub = node->create_subscription<nav_msgs::msg::Odometry>(
+        imu_prop_topic, rclcpp::QoS(1000).best_effort(),
+        [&](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
+          const auto& p = msg->pose.pose.position;
+          const auto& q = msg->pose.pose.orientation;
+          Eigen::Isometry3d T = Eigen::Isometry3d::Identity();
+          T.translation() = Eigen::Vector3d(p.x, p.y, p.z);
+          T.linear() = Eigen::Quaterniond(q.w, q.x, q.y, q.z).toRotationMatrix();
+          if (!T.matrix().allFinite()) return;
+          const double stamp = fast_livo_split::secondsFromStamp(msg->header.stamp);
+          // High-rate propagated samples support interpolation across LIO
+          // processing stalls. They never overwrite the EKF mean here.
+          remember_pose(stamp, T, false);
+        });
+    RCLCPP_INFO(node->get_logger(),
+                "[fl2-time] subscribing high-rate IMU propagation: %s",
+                imu_prop_topic.c_str());
+  }
+
   const auto publish_odom = [](rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr publisher,
                                const StatesGroup& state, double stamp) {
     if (!publisher) return;
@@ -216,7 +315,9 @@ int main(int argc, char** argv) {
   };
 
   std::atomic<uint64_t> sequence{0};
-  mapper.vio_update_en = false;
+  const bool native_parity =
+      node->get_parameter("split.native_parity").as_bool();
+  if (!native_parity) mapper.vio_update_en = false;
 #if defined(FAST_LIVO_HAS_IMAGE_STATE_HOOK)
   mapper.image_state_hook = [&](LIVMapper& m) {
     const double image_stamp = m.LidarMeasures.measures.empty()
@@ -233,6 +334,61 @@ int main(int argc, char** argv) {
               "[fl2-time] installed FL2 headers lack image_state_hook; "
               "image-time history uses LIO host anchors only");
 #endif
+  rclcpp::Client<fast_livo_split_msgs::srv::ProcessVioFrame>::SharedPtr parity_client;
+  uint64_t parity_vio_sequence = 0;
+  if (native_parity) {
+    using ParitySrv = fast_livo_split_msgs::srv::ProcessVioFrame;
+    parity_client = aux->create_client<ParitySrv>("/lio/fl2/process_vio_frame");
+    RCLCPP_INFO(node->get_logger(), "[vio-parity] waiting for VIO service");
+    if (!parity_client->wait_for_service(std::chrono::seconds(60))) {
+      throw std::runtime_error("VIO parity service unavailable");
+    }
+    mapper.vio_process_hook = [&](LIVMapper &m) {
+      auto req = std::make_shared<ParitySrv::Request>();
+      req->schema_version = ParitySrv::Request::SCHEMA_VERSION;
+      req->sequence = ++parity_vio_sequence;
+      const auto &measure = m.LidarMeasures.measures.back();
+      req->image_time = m.LidarMeasures.last_lio_update_time - m._first_lidar_time;
+      encodeState(m._state, req->state);
+      encodeState(m.state_propagat, req->state_propagat);
+      encodeCovariance(m._state, req->covariance);
+      encodeCovariance(m.state_propagat, req->covariance_propagat);
+      encodePv(m._pv_list, *req);
+      encodeVoxelMap(m.voxelmap_manager->voxel_map_, *req);
+      req->rs_enable = m.vio_manager->rs_enable;
+      for (int i = 0; i < 3; ++i) {
+        req->rs_omega_b[i] = m.vio_manager->rs_omega_b[i];
+        req->rs_accel_w[i] = m.vio_manager->rs_accel_w[i];
+      }
+      cv_bridge::CvImage image_msg;
+      image_msg.encoding = sensor_msgs::image_encodings::BGR8;
+      image_msg.image = measure.img;
+      image_msg.toImageMsg(req->image);
+      auto future = parity_client->async_send_request(req);
+      const auto status = future.wait_for(std::chrono::minutes(10));
+      if (status != std::future_status::ready) {
+        throw std::runtime_error("VIO parity RPC timeout sequence=" +
+                                 std::to_string(req->sequence));
+      }
+      auto res = future.get();
+      if (!res->ok || res->sequence != req->sequence) {
+        throw std::runtime_error("VIO parity RPC failed sequence=" +
+                                 std::to_string(req->sequence) + ": " + res->error);
+      }
+      std::string error;
+      if (!decodeState(res->state, m._state, error) ||
+          !decodeCovariance(res->covariance, m._state, error) ||
+          !decodeState(res->state_propagat, m.state_propagat, error) ||
+          !decodeCovariance(res->covariance_propagat, m.state_propagat, error)) {
+        throw std::runtime_error("VIO parity response decode: " + error);
+      }
+      m.vio_manager->td_step_pending = res->td_step_pending;
+      m.vio_manager->td_last_grad_sum = res->td_last_grad_sum;
+      m.vio_manager->td_last_jac_sq_sum = res->td_last_jac_sq_sum;
+      RCLCPP_INFO(node->get_logger(), "[vio-parity] sequence=%lu ok points=%d",
+                  static_cast<unsigned long>(res->sequence), res->total_points);
+    };
+  }
   mapper.lio_update_hook = [&](LIVMapper& m) {
     const double host_stamp = m.LidarMeasures.last_lio_update_time;
     const double image_stamp = m.LidarMeasures.measures.empty()
@@ -246,14 +402,46 @@ int main(int argc, char** argv) {
     // at exactly that stamp is diagnosed separately if it was not LIO-updated.
     remember_pose(host_stamp, T_wi, true);
     // Snapshot the pre-visual state before any deferred pose-6 update.
-    auto raw_frame = fast_livo_split::makeFl2LioFrame(m, ++sequence);
+    fast_livo_split_msgs::msg::LioFrame raw_frame =
+        fast_livo_split::makeFl2LioFrame(m, ++sequence);
     publish_odom(pre_odom_pub, m._state, host_stamp);
 
-    if (inject_visual) {
+    if (inject_visual || evaluate_only) {
       fast_livo_split_msgs::msg::VisualFactor factor;
       {
         std::lock_guard<std::mutex> lock(factor_mutex);
-        if (has_factor) factor = latest_factor;
+        if (factor_queue_depth > 1 && !factor_fifo.empty()) {
+          // One queued image per LIO host cycle. Future factors remain at the
+          // front for a later cycle; non-selected sources are not consumed.
+          std::deque<fast_livo_split_msgs::msg::VisualFactor> retained;
+          while (!factor_fifo.empty()) {
+            auto candidate = factor_fifo.front();
+            factor_fifo.pop_front();
+            if (!only_source.empty() && candidate.source != only_source) {
+              retained.push_back(std::move(candidate));
+              continue;
+            }
+            if (candidate.sequence != 0 &&
+                sequence_gate.duplicate(candidate.source, candidate.sequence)) {
+              continue;
+            }
+            if (!std::isfinite(candidate.stamp) ||
+                candidate.stamp > host_stamp + max_future_s) {
+              retained.push_front(std::move(candidate));
+              break;
+            }
+            factor = std::move(candidate);
+            break;
+          }
+          while (!factor_fifo.empty()) {
+            retained.push_back(std::move(factor_fifo.front()));
+            factor_fifo.pop_front();
+          }
+          factor_fifo.swap(retained);
+          if (factor.sequence == 0 && has_factor) factor = latest_factor;
+        } else if (has_factor) {
+          factor = latest_factor;
+        }
       }
       const auto trace_row = [&](const std::string& result, int rows,
                                  double dr, double dp) {
@@ -284,97 +472,280 @@ int main(int argc, char** argv) {
         T_il.linear() = m.extR;
         T_il.translation() = m.extT;
         const bool converted = fast_livo_split::convertFactorBody(factor, "imu", T_il);
+        const StatesGroup state_prior = m._state;
         Eigen::Isometry3d T_wi = Eigen::Isometry3d::Identity();
-        T_wi.linear() = m._state.rot_end;
-        T_wi.translation() = m._state.pos_end;
+        T_wi.linear() = state_prior.rot_end;
+        T_wi.translation() = state_prior.pos_end;
         fast_livo_split::FactorGateConfig gate;
         gate.max_age_s = max_factor_age;
         gate.min_observations = min_observations;
+        gate.reuse_source_huber = reuse_b_huber && factor.source == "b-world-points";
+        gate.recompute_huber = recompute_b_huber && factor.source == "b-world-points";
+        gate.anchor_age_inflation = b_age_inflation && factor.source == "b-world-points";
+        gate.anchor_age_scale_s = b_age_scale_s;
+        gate.relative_outlier_min_excess_px = b_map_outlier_excess;
+        gate.relative_outlier_mad_scale = 6.0;
         // In image mode age is transport latency, not permission to evaluate
         // at the host. The message's original 0.20 s validity is therefore
         // superseded by the explicit D-side latency gate.
         if (factor_time_mode == "image") factor.max_age_s = max_factor_age;
         fast_livo_split::ReprojectionAccumulator acc;
+        fast_livo_split::ReprojectionAccumulator acc_last_valid;
         fast_livo_split::PoseObservation6 pose_obs;
         bool ok = converted;
         std::string reject_reason = converted ? "" : "body_conversion";
         int rows = 0;
 
         // B's world points/pixels belong to the image-time pose. In image mode
-        // linearize at that pose, then transport both information and gradient
-        // through the relative-motion Jacobian to the current host state.
-        Eigen::Isometry3d T_linear = T_wi;
-        Eigen::Matrix<double, 6, 6> host_from_image =
-            Eigen::Matrix<double, 6, 6>::Identity();
+        // first look up that pose, then preserve the measured relative motion
+        // while the host state is relinearized during iteration.
+        Eigen::Isometry3d T_image_initial = T_wi;
+        Eigen::Isometry3d T_image_from_host = Eigen::Isometry3d::Identity();
         int pose_lookup_status = -1;
+        int pose_source = 0;  // 1 history, 2 exact/current fallback, 3 current
         double image_pose_stamp = host_stamp;
-        if (ok && factor_time_mode == "image") {
+        if (ok && factor_time_mode == "image" && use_source_image_pose &&
+            factor.source == "a-world-points") {
+          // Controlled A-only bridge experiment. The source pose_wb was
+          // captured at factor.stamp and converted from LiDAR to IMU above.
+          T_image_initial = fast_livo_split::fromMsg(factor.pose_wb);
+          image_pose_stamp = factor.stamp;
+          pose_lookup_status = 0;
+          pose_source = 4;
+          T_image_from_host = T_wi.inverse() * T_image_initial;
+        } else if (ok && factor_time_mode == "image") {
           pose_lookup_status = static_cast<int>(image_pose_history.lookup(
-              factor.stamp, T_linear, max_pose_gap, &image_pose_stamp));
+              factor.stamp, T_image_initial, max_pose_gap, &image_pose_stamp));
           if (pose_lookup_status != 0 &&
               factor.stamp <= host_stamp + 1e-6 &&
               host_stamp - factor.stamp <= 1e-3) {
             // A current-cycle factor can arrive before this host's post-LIO
             // anchor has been inserted (the factor callback is asynchronous).
-            // Use the current host only for a genuinely matching timestamp.
-            T_linear = T_wi;
+            T_image_initial = T_wi;
             image_pose_stamp = host_stamp;
             pose_lookup_status = 0;
+            pose_source = 3;
+          } else if (pose_lookup_status == 0) {
+            pose_source = 1;
           }
           if (pose_lookup_status != 0) {
             ok = false;
             reject_reason = "image_pose_lookup_" + std::to_string(pose_lookup_status);
           } else {
-            host_from_image =
-                fast_livo_split::imageErrorFromHostPerturbation(T_wi, T_linear);
-            if (!host_from_image.allFinite()) {
-              ok = false;
-              reject_reason = "non_finite_time_jacobian";
-            }
+            T_image_from_host = T_wi.inverse() * T_image_initial;
           }
         }
 
-        Eigen::Matrix<double, 6, 6> H_host = Eigen::Matrix<double, 6, 6>::Zero();
-        Eigen::Matrix<double, 6, 1> b_host = Eigen::Matrix<double, 6, 1>::Zero();
-        if (ok && factor.kind == factor.KIND_REPROJECTION_M) {
-          // Observation age is measured at the factor's own exposure stamp;
-          // host_stamp only decides whether the factor has arrived too late.
-          acc = fast_livo_split::accumulateReprojection(
-              factor, T_linear, factor.stamp, gate);
-          ok = acc.valid;
-          if (!ok) reject_reason = acc.reason;
-          rows = static_cast<int>(acc.J_rows.size());
-          if (ok) {
-            H_host = host_from_image.transpose() * acc.H * host_from_image;
-            b_host = host_from_image.transpose() * acc.b;
-          }
-        } else if (ok && factor.kind == factor.KIND_POSE_6D) {
-          pose_obs = fast_livo_split::poseObservation(factor, T_linear, factor.stamp);
-          ok = pose_obs.valid;
-          if (!ok) reject_reason = pose_obs.reason;
-          rows = 6;
-          if (ok) {
-            H_host = host_from_image.transpose() * pose_obs.information *
-                     host_from_image;
-            b_host = host_from_image.transpose() * pose_obs.information *
-                     pose_obs.residual;
-          }
-        } else if (ok) {
-          ok = false;
-          reject_reason = "unsupported_factor_kind";
-        }
-
+        const Eigen::Matrix<double, 6, 1> P0_diag =
+            state_prior.cov.diagonal().head<6>();
+        Eigen::Matrix<double, DIM_STATE, DIM_STATE> P_post = state_prior.cov;
         Eigen::Matrix<double, DIM_STATE, 1> dx =
             Eigen::Matrix<double, DIM_STATE, 1>::Zero();
-        Eigen::Matrix<double, DIM_STATE, DIM_STATE> P_post = m._state.cov;
-        const Eigen::Matrix<double, 6, 1> P0_diag =
-            m._state.cov.diagonal().head<6>();
-        if (ok) {
-          H_host *= factor_info_scale;
-          b_host *= factor_info_scale;
-          ok = fast_livo_split::poseInformationUpdate<DIM_STATE>(
-              m._state.cov, H_host, b_host, dx, P_post);
-          if (!ok) reject_reason = "information_update_failed";
+        double native_info_scale = 1.0;
+        int completed_iterations = 0;
+        double first_r_mean = 0.0;
+        double first_b_dot_dx = 0.0, first_dx_H_dx = 0.0;
+        double first_delta_dr = 0.0, first_delta_dp = 0.0;
+        double first_actual_dr = 0.0, first_actual_dp = 0.0;
+        int first_used = 0, first_rejected = 0;
+        StatesGroup state_linear = state_prior;
+        Eigen::Matrix<double, 6, 6> H_host = Eigen::Matrix<double, 6, 6>::Zero();
+        Eigen::Matrix<double, 6, 1> b_host = Eigen::Matrix<double, 6, 1>::Zero();
+        Eigen::Isometry3d T_linear = T_wi;
+        Eigen::Isometry3d T_acc_linear = T_wi;
+
+        for (int iteration = 0; ok && iteration < b_iterations; ++iteration) {
+          Eigen::Isometry3d T_host_linear = Eigen::Isometry3d::Identity();
+          T_host_linear.linear() = state_linear.rot_end;
+          T_host_linear.translation() = state_linear.pos_end;
+          T_linear = T_host_linear;
+          if (factor_time_mode == "image") {
+            T_linear = T_host_linear * T_image_from_host;
+          }
+          const Eigen::Matrix<double, 6, 6> host_from_image =
+              fast_livo_split::imageErrorFromHostPerturbation(
+                  T_host_linear, T_linear);
+          if (!host_from_image.allFinite()) {
+            ok = false;
+            reject_reason = "non_finite_time_jacobian";
+            break;
+          }
+
+          bool observation_ok = false;
+          if (factor.kind == factor.KIND_REPROJECTION_M) {
+            if (iteration == 0 && reproj_probe.is_open()) {
+              // Probe before gating so all-outlier/behind-camera factors are
+              // observable too. These are raw first-iteration projections.
+              const fast_livo_split::ReprojectionModel probe_model{
+                  T_linear, fast_livo_split::fromMsg(factor.pose_bc),
+                  factor.fx, factor.fy, factor.cx, factor.cy};
+              int probes = 0;
+              for (size_t oi = 0; oi < factor.observations.size() && probes < 8; ++oi) {
+                const auto& obs = factor.observations[oi];
+                if (!obs.valid) continue;
+                const Eigen::Vector3d p_w(obs.point_w.x, obs.point_w.y, obs.point_w.z);
+                const Eigen::Vector2d uv(obs.u, obs.v);
+                const auto projected = fast_livo_split::reproject(p_w, uv, probe_model);
+                if (!projected.valid) {
+                  reproj_probe << host_stamp << ',' << factor.stamp << ','
+                               << factor.sequence << ",0," << oi << ",,,,,,"
+                               << p_w.x() << ',' << p_w.y() << ',' << p_w.z() << '\n';
+                } else {
+                  reproj_probe << host_stamp << ',' << factor.stamp << ','
+                               << factor.sequence << ",0," << oi << ','
+                               << projected.uv.x() << ',' << projected.uv.y() << ','
+                               << obs.u << ',' << obs.v << ',' << projected.p_c.x()
+                               << ',' << projected.p_c.y() << ',' << projected.p_c.z() << '\n';
+                }
+                ++probes;
+              }
+              reproj_probe.flush();
+            }
+            acc = fast_livo_split::accumulateReprojection(
+                factor, T_linear, factor.stamp, gate);
+            if (acc.valid) T_acc_linear = T_linear;
+            observation_ok = acc.valid;
+            if (!observation_ok) reject_reason = acc.reason;
+            if (observation_ok) {
+              rows = static_cast<int>(acc.J_rows.size());
+              if (iteration == 0) {
+                first_used = acc.used;
+                first_rejected = acc.rejected;
+                if (!acc.r_rows.empty()) {
+                  double sum = 0.0;
+                  size_t count = 0;
+                  for (size_t k = 0; k + 1 < acc.r_rows.size(); k += 2) {
+                    sum += std::hypot(acc.r_rows[k], acc.r_rows[k + 1]);
+                    ++count;
+                  }
+                  if (count) first_r_mean = sum / count;
+                }
+              }
+              acc_last_valid = acc;
+              H_host = host_from_image.transpose() * acc.H * host_from_image;
+              b_host = host_from_image.transpose() * acc.b;
+            }
+          } else if (factor.kind == factor.KIND_POSE_6D) {
+            pose_obs = fast_livo_split::poseObservation(
+                factor, T_linear, factor.stamp);
+            observation_ok = pose_obs.valid;
+            rows = 6;
+            if (!observation_ok) reject_reason = pose_obs.reason;
+            if (observation_ok) {
+              H_host = host_from_image.transpose() * pose_obs.information *
+                       host_from_image;
+              b_host = host_from_image.transpose() * pose_obs.information *
+                       pose_obs.residual;
+            }
+          } else {
+            reject_reason = "unsupported_factor_kind";
+            break;
+          }
+          if (!observation_ok) {
+            // A later iteration can lose every inlier after a step. Keep the
+            // previous valid linearization and update rather than committing
+            // an empty/invalid information matrix.
+            if (iteration == 0) ok = false;
+            break;
+          }
+
+          double iter_info_scale = 1.0;
+          if (b_info_ratio > 0.0 && factor.source == "b-world-points") {
+            const double p_rot = std::max(1e-12,
+                state_prior.cov.block<3, 3>(0, 0).diagonal().maxCoeff());
+            const double p_pos = std::max(1e-12,
+                state_prior.cov.block<3, 3>(3, 3).diagonal().maxCoeff());
+            const double cap_rot = std::min(
+                b_info_ratio / p_rot, 1.0 / (b_rot_floor * b_rot_floor));
+            const double cap_pos = std::min(
+                b_info_ratio / p_pos, 1.0 / (b_pos_floor * b_pos_floor));
+            const double h_rot = H_host.block<3, 3>(0, 0).norm();
+            const double h_pos = H_host.block<3, 3>(3, 3).norm();
+            if (h_rot > cap_rot * std::sqrt(3.0))
+              iter_info_scale = std::min(iter_info_scale,
+                  cap_rot * std::sqrt(3.0) / h_rot);
+            if (h_pos > cap_pos * std::sqrt(3.0))
+              iter_info_scale = std::min(iter_info_scale,
+                  cap_pos * std::sqrt(3.0) / h_pos);
+          }
+          native_info_scale = std::min(native_info_scale, iter_info_scale);
+          H_host *= factor_info_scale * iter_info_scale;
+          b_host *= factor_info_scale * iter_info_scale;
+
+          const Eigen::Matrix<double, DIM_STATE, 1> prior_error =
+              state_linear - state_prior;
+          Eigen::Matrix<double, DIM_STATE, 1> delta =
+              Eigen::Matrix<double, DIM_STATE, 1>::Zero();
+          Eigen::Matrix<double, DIM_STATE, DIM_STATE> covariance_next = P_post;
+          Eigen::Matrix<double, DIM_STATE, DIM_STATE> cov_for_solve =
+              state_prior.cov;
+          if (b_prior_inflation > 1.0) {
+            cov_for_solve.template topLeftCorner<6, 6>() *= b_prior_inflation;
+          }
+          if (!fast_livo_split::poseInformationUpdate<DIM_STATE>(
+                  cov_for_solve, H_host, b_host, delta, covariance_next,
+                  &prior_error)) {
+            ok = false;
+            reject_reason = "information_update_failed";
+            break;
+          }
+          if (!delta.allFinite()) {
+            ok = false;
+            reject_reason = "non_finite_iteration_delta";
+            break;
+          }
+          if (full_state_update) {
+            fast_livo_split::applyFl2FullStateDelta(state_linear, delta);
+          } else {
+            fast_livo_split::applyFl2PoseOnlyDelta(state_linear, delta);
+          }
+          if (!state_linear.rot_end.allFinite() ||
+              !state_linear.pos_end.allFinite() ||
+              !state_linear.vel_end.allFinite() ||
+              !state_linear.bias_g.allFinite() ||
+              !state_linear.bias_a.allFinite() ||
+              !state_linear.gravity.allFinite()) {
+            ok = false;
+            reject_reason = "non_finite_state_after_iteration";
+            state_linear = state_prior;
+            break;
+          }
+          P_post = covariance_next;
+          if (!full_state_update && b_prior_inflation <= 1.0) {
+            if (!fast_livo_split::poseOnlyJosephCovariance<DIM_STATE>(
+                    state_prior.cov, H_host, P_post)) {
+              ok = false;
+              reject_reason = "pose_only_covariance_update_failed";
+              break;
+            }
+          }
+          dx = state_linear - state_prior;
+          if (iteration == 0 && factor_debug.is_open()) {
+            // Written into the existing diagnostic row below via locals.
+            first_b_dot_dx = b_host.head<6>().dot(delta.head<6>());
+            first_dx_H_dx = delta.head<6>().dot(H_host * delta.head<6>());
+            first_delta_dr = delta.head<3>().norm();
+            first_delta_dp = delta.segment<3>(3).norm();
+            const Eigen::Matrix3d R_host_after = state_linear.rot_end;
+            first_actual_dr = Eigen::AngleAxisd(
+                T_wi.linear().transpose() * R_host_after).angle();
+            first_actual_dp = (state_linear.pos_end - T_wi.translation()).norm();
+          }
+          ++completed_iterations;
+          if (delta.head<3>().norm() < 1e-9 &&
+              delta.segment<3>(3).norm() < 1e-8) {
+            break;
+          }
+        }
+        if (ok && completed_iterations == 0) {
+          ok = false;
+          if (reject_reason.empty()) reject_reason = "no_valid_iteration";
+        }
+        if (ok && b_prior_inflation > 1.0) {
+          // Inflation is a sensitivity probe in the normal equations, not a
+          // claim that the actual LIO covariance was larger. Do not commit
+          // the artificially inflated posterior into subsequent propagation.
+          P_post = state_prior.cov;
         }
         bool limit_triggered = false;
         if (ok) {
@@ -393,36 +764,45 @@ int main(int argc, char** argv) {
         double applied_dr = 0.0;
         double applied_dp = 0.0;
         if (ok) {
-          const double dr = dx.head<3>().norm();
-          const double dp = dx.segment<3>(3).norm();
-          // poseInformationUpdate solves the full 19x19 covariance but only
-          // supplies information for slots 0..5. Never feed slots 6..18 into
-          // StatesGroup::operator+=: that would alter exposure, velocity,
-          // biases and gravity even though no measurement modelled them.
-          fast_livo_split::applyFl2PoseOnlyDelta(m._state, dx);
-          m._state.cov = P_post;
           const Eigen::Matrix3d R_before = T_wi.linear();
           applied_dr = Eigen::AngleAxisd(
-              R_before.transpose() * m._state.rot_end).angle();
-          applied_dp = (m._state.pos_end - T_wi.translation()).norm();
-          m.state_propagat = m._state;
-          // handleLIO normally re-anchors the high-frequency IMU chain after
-          // the LIO update. A deferred pose correction must do the same;
-          // otherwise the next propagation restores the pre-correction pose.
-          if (m.imu_prop_enable) {
-            m.latest_ekf_state = m._state;
-            m.latest_ekf_time = host_stamp;
-            m.state_update_flg = true;
-            m.ekf_finish_once = true;
+              R_before.transpose() * state_linear.rot_end).angle();
+          applied_dp = (state_linear.pos_end - T_wi.translation()).norm();
+          if (evaluate_only) {
+            // Diagnostic dry-run: exercise lookup, conversion, residuals and
+            // all safety checks, but never change the mapper/IMU state.
+            sequence_gate.consume(factor.source, factor.sequence);
+            trace_row("evaluated_only", rows, applied_dr, applied_dp);
+            RCLCPP_INFO_THROTTLE(node->get_logger(), *node->get_clock(), 2000,
+                                 "[fl2-factor] evaluate-only seq=%lu src=%s "
+                                 "rows=%d dr=%.6g dp=%.6g",
+                                 static_cast<unsigned long>(factor.sequence),
+                                 factor.source.c_str(), rows, applied_dr, applied_dp);
+          } else {
+            // state_linear already contains the accumulated prior-relative
+            // correction. Assign the complete state only after all iterations
+            // and safety checks succeeded.
+            m._state = state_linear;
+            m._state.cov = P_post;
+            m.state_propagat = m._state;
+            // handleLIO normally re-anchors the high-frequency IMU chain after
+            // the LIO update. A deferred pose correction must do the same;
+            // otherwise the next propagation restores the pre-correction pose.
+            if (m.imu_prop_enable) {
+              m.latest_ekf_state = m._state;
+              m.latest_ekf_time = host_stamp;
+              m.state_update_flg = true;
+              m.ekf_finish_once = true;
+            }
+            sequence_gate.consume(factor.source, factor.sequence);
+            ++factors_applied;
+            trace_row("applied", rows, applied_dr, applied_dp);
+            RCLCPP_INFO_THROTTLE(node->get_logger(), *node->get_clock(), 2000,
+                                 "[fl2-factor] applied seq=%lu src=%s rows=%d "
+                                 "dr=%.4f dp=%.4f",
+                                 static_cast<unsigned long>(factor.sequence),
+                                 factor.source.c_str(), rows, applied_dr, applied_dp);
           }
-          sequence_gate.consume(factor.source, factor.sequence);
-          ++factors_applied;
-          trace_row("applied", rows, applied_dr, applied_dp);
-          RCLCPP_INFO_THROTTLE(node->get_logger(), *node->get_clock(), 2000,
-                               "[fl2-factor] applied seq=%lu src=%s rows=%d "
-                               "dr=%.4f dp=%.4f",
-                               static_cast<unsigned long>(factor.sequence),
-                               factor.source.c_str(), rows, applied_dr, applied_dp);
         } else {
           sequence_gate.consume(factor.source, factor.sequence);
           ++factors_rejected;
@@ -434,15 +814,85 @@ int main(int argc, char** argv) {
                                factor.source.c_str(), converted ? 1 : 0,
                                acc.reason.c_str(), acc.used, acc.rejected);
         }
-        // Diagnostic rows include lookup failures and rejected updates. They
-        // use the interpolated image T_wi, not factor.pose_wb (which may still
-        // carry source-body or snapshot semantics depending on producer).
+        // Diagnostic rows include lookup failures and rejected updates. For a
+        // successful iterated update report the last valid linearization, not
+        // an empty final attempt caused by losing all inliers after convergence.
+        if (ok && acc_last_valid.valid) acc = acc_last_valid;
+        double r_after_mean = 0.0, r_after_max = 0.0;
+        double r_same_before_mean = 0.0, r_same_after_mean = 0.0;
+        double r_same_before_sse = 0.0, r_same_after_sse = 0.0;
+        size_t r_same_count = 0;
+        if (ok && factor.kind == factor.KIND_REPROJECTION_M && acc.valid) {
+          Eigen::Isometry3d T_after_host = Eigen::Isometry3d::Identity();
+          // state_linear is the committed state after a real update and the
+          // proposed state during evaluate-only diagnostics.
+          T_after_host.linear() = state_linear.rot_end;
+          T_after_host.translation() = state_linear.pos_end;
+          const Eigen::Isometry3d T_after_image =
+              factor_time_mode == "image"
+                  ? T_after_host * T_image_from_host : T_after_host;
+          fast_livo_split::ReprojectionModel after_model;
+          after_model.T_wb = T_after_image;
+          after_model.T_bc = fast_livo_split::fromMsg(factor.pose_bc);
+          after_model.fx = factor.fx;
+          after_model.fy = factor.fy;
+          after_model.cx = factor.cx;
+          after_model.cy = factor.cy;
+          const fast_livo_split::ReprojectionModel before_model{
+              T_acc_linear, fast_livo_split::fromMsg(factor.pose_bc),
+              factor.fx, factor.fy, factor.cx, factor.cy};
+          std::vector<double> after_norms;
+          std::vector<double> same_before;
+          std::vector<double> same_after;
+          after_norms.reserve(acc.used_observation_indices.size());
+          same_before.reserve(acc.used_observation_indices.size());
+          same_after.reserve(acc.used_observation_indices.size());
+          for (size_t k = 0; k < acc.used_observation_indices.size(); ++k) {
+            const size_t index = acc.used_observation_indices[k];
+            if (index >= factor.observations.size() || 2 * k + 1 >= acc.r_rows.size())
+              continue;
+            const auto& obs = factor.observations[index];
+            const Eigen::Vector3d p_w(obs.point_w.x, obs.point_w.y, obs.point_w.z);
+            const Eigen::Vector2d uv(obs.u, obs.v);
+            const auto before_projection =
+                fast_livo_split::reproject(p_w, uv, before_model);
+            const auto projected = fast_livo_split::reproject(p_w, uv, after_model);
+            if (!projected.valid || !before_projection.valid) continue;
+            const double after_norm = projected.residual.norm();
+            after_norms.push_back(after_norm);
+            same_before.push_back(before_projection.residual.norm());
+            same_after.push_back(after_norm);
+            r_same_before_sse += before_projection.residual.squaredNorm();
+            r_same_after_sse += projected.residual.squaredNorm();
+            ++r_same_count;
+          }
+          const auto mean = [](const std::vector<double>& values) {
+            return values.empty() ? 0.0 :
+                std::accumulate(values.begin(), values.end(), 0.0) / values.size();
+          };
+          r_after_mean = mean(after_norms);
+          r_after_max = after_norms.empty() ? 0.0 :
+              *std::max_element(after_norms.begin(), after_norms.end());
+          r_same_before_mean = mean(same_before);
+          r_same_after_mean = mean(same_after);
+          if (r_same_count == 0) {
+            r_same_before_sse = 0.0;
+            r_same_after_sse = 0.0;
+          }
+        }
         if (factor_debug.is_open() && factor.sequence != 0) {
           double r_mean = 0.0, r_max = 0.0;
           if (!acc.r_rows.empty()) {
-            Eigen::Map<const Eigen::VectorXd> rr(acc.r_rows.data(), acc.r_rows.size());
-            r_mean = rr.cwiseAbs().mean();
-            r_max = rr.cwiseAbs().maxCoeff();
+            std::vector<double> radial;
+            radial.reserve(acc.used_observation_indices.size());
+            for (size_t k = 0; k + 1 < acc.r_rows.size(); k += 2) {
+              radial.push_back(std::hypot(acc.r_rows[k], acc.r_rows[k + 1]));
+            }
+            if (!radial.empty()) {
+              r_mean = std::accumulate(radial.begin(), radial.end(), 0.0) /
+                       radial.size();
+              r_max = *std::max_element(radial.begin(), radial.end());
+            }
           }
           const Eigen::Vector3d dp_image = T_linear.translation() - T_wi.translation();
           const Eigen::Matrix3d dR_image =
@@ -450,12 +900,18 @@ int main(int argc, char** argv) {
           const double dr_image_deg =
               Eigen::AngleAxisd(dR_image).angle() * 57.29577951308232;
           factor_debug << host_stamp << ',' << factor.stamp << ',' << factor.sequence
-                       << ",\"" << (ok ? "accepted" : "rejected") << "\",\""
-                       << (ok ? "" : reject_reason) << "\"," << factor_time_mode
+                       << ",\"" << (!ok ? "rejected" :
+                                    (evaluate_only ? "evaluated_only" : "accepted"))
+                       << "\",\"" << (ok ? "" : reject_reason) << "\"," << factor_time_mode
                        << ',' << pose_lookup_status << ',' << image_pose_stamp
                        << ',' << (image_pose_stamp - factor.stamp) * 1000.0
-                       << ',' << factor.observations.size() << ',' << acc.used << ','
-                       << acc.rejected << ',' << acc.residual_outliers << ','
+                       << ',' << pose_source;
+          for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 4; ++col)
+              factor_debug << ',' << T_image_from_host(row, col);
+          factor_debug << ',' << factor.observations.size() << ',' << acc.used << ','
+                       << acc.rejected << ',' << first_used << ',' << first_rejected
+                       << ',' << first_r_mean << ',' << acc.residual_outliers << ','
                        << factor.quality << ',' << (factor.stamp - host_stamp) * 1000.0
                        << ',' << dp_image.norm() << ',' << dr_image_deg
                        << ',' << r_mean << ',' << r_max << ',' << acc.H.norm()
@@ -465,12 +921,23 @@ int main(int argc, char** argv) {
                        << ',' << acc.variance_max << ',' << acc.weight_median
                        << ',' << acc.huber_median << ',' << acc.obs_weight_median
                        << ',' << factor_info_scale
+                       << ',' << native_info_scale
                        << ',' << dx.head<3>().norm() << ',' << dx.segment<3>(3).norm()
                        << ',' << (limit_triggered ? 1 : 0) << ',' << applied_dr
-                       << ',' << applied_dp;
+                       << ',' << applied_dp << ',' << completed_iterations
+                       << ',' << dx.segment<3>(7).norm()
+                       << ',' << dx.segment<3>(10).norm()
+                       << ',' << dx.segment<3>(13).norm()
+                       << ',' << dx.segment<3>(16).norm()
+                       << ',' << r_after_mean << ',' << r_after_max
+                       << ',' << r_same_before_mean << ',' << r_same_after_mean;
           // P0 is the pre-update prior even after m._state.cov was committed.
           for (int i = 0; i < 6; ++i) factor_debug << ',' << P0_diag(i);
           for (int i = 0; i < 6; ++i) factor_debug << ',' << m._state.cov(i, i);
+          factor_debug << ',' << first_b_dot_dx << ',' << first_dx_H_dx
+                       << ',' << first_delta_dr << ',' << first_delta_dp
+                       << ',' << first_actual_dr << ',' << first_actual_dp
+                       << ',' << r_same_before_sse << ',' << r_same_after_sse;
           factor_debug << '\n' << std::flush;
         }
       }
@@ -506,15 +973,19 @@ int main(int argc, char** argv) {
               "[split-lio] VIO photometric update disabled; publishing %s; "
               "visual injection=%d source=%s update_level=post-update-pose6",
               frame_topic.c_str(), inject_visual ? 1 : 0, only_source.c_str());
-  std::thread aux_spin([&aux]() {
-    rclcpp::executors::SingleThreadedExecutor executor;
-    executor.add_node(aux);
-    rclcpp::Rate rate(100);
-    while (rclcpp::ok()) {
-      executor.spin_some();
-      rate.sleep();
-    }
-  });
+  const bool parity_direct = node->get_parameter("parity.direct_bag").as_string() != "";
+  std::thread aux_spin;
+  if (!parity_direct || native_parity) {
+    aux_spin = std::thread([&aux]() {
+      rclcpp::executors::SingleThreadedExecutor executor;
+      executor.add_node(aux);
+      rclcpp::Rate rate(100);
+      while (rclcpp::ok()) {
+        executor.spin_some();
+        rate.sleep();
+      }
+    });
+  }
   mapper.run(aux);
   if (aux_spin.joinable()) aux_spin.join();
   rclcpp::shutdown();

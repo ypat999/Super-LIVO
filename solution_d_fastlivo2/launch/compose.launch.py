@@ -111,6 +111,8 @@ def generate_launch_description():
     super_world_cloud = LaunchConfiguration("super_world_cloud")
     inject = LaunchConfiguration("inject")
     enable_fl2_vio = LaunchConfiguration("enable_fl2_vio")
+    parity_native_image_input = LaunchConfiguration("parity_native_image_input")
+    native_parity = LaunchConfiguration("native_parity")
     allow_b_vio = LaunchConfiguration("allow_b_vio")
     only_source_arg = LaunchConfiguration("only_source")
     factor_topic = LaunchConfiguration("factor_topic")
@@ -161,8 +163,12 @@ def generate_launch_description():
     is_ros = PythonExpression(["'", source, "' == 'ros'"])
     is_super = PythonExpression(["'", source, "' == 'superlio'"])
     run_fl2_vio = PythonExpression([
-        "'", enable_fl2_vio, "' == 'true' and ('", visual, "' != 'b' or '",
+        "'", enable_fl2_vio, "' == 'true' and ('", native_parity,
+        "' == 'true' or '", parity_native_image_input,
+        "' != 'true') and ('", visual, "' != 'b' or '",
         allow_b_vio, "' == 'true')"])
+    run_image_time_relay = PythonExpression([
+        "'", is_fl2, "' == 'true' and '", parity_native_image_input, "' != 'true'"])
 
     is_visual_a = PythonExpression(["'", visual, "' == 'a'"])
     is_visual_a_pipeline = PythonExpression(["'", visual, "' == 'a_pipeline'"])
@@ -203,7 +209,8 @@ def generate_launch_description():
                   "enable_body_color": LaunchConfiguration("enable_body_color"),
                   "cam_pose_topic": LaunchConfiguration("color_cam_pose_topic"),
                   "cam_pose_is_lidar": LaunchConfiguration("color_cam_pose_is_lidar"),
-                  "only_source": only_source},
+                  "only_source": only_source,
+                  "b_image_max_lag_s": ParameterValue(LaunchConfiguration("b_image_max_lag_s"), value_type=float)},
         "c": {"depth_source": c_depth_source,
               "allow_vio_depth": c_allow_vio_depth},
         "calib": {
@@ -294,6 +301,8 @@ def generate_launch_description():
         DeclareLaunchArgument("factor_topic", default_value="/lio/visual_factor"),
         DeclareLaunchArgument("inject", default_value="false"),
         DeclareLaunchArgument("enable_fl2_vio", default_value="true"),
+        DeclareLaunchArgument("parity_native_image_input", default_value="false"),
+        DeclareLaunchArgument("native_parity", default_value="false"),
         DeclareLaunchArgument("allow_b_vio", default_value="false",
                               description="Allow proxy VIO alongside B for color-pose diagnostics"),
         DeclareLaunchArgument("only_source", default_value="auto",
@@ -316,6 +325,19 @@ def generate_launch_description():
                               description="Reject a factor above this rotation step; 0 disables"),
         DeclareLaunchArgument("max_dx_pos_m", default_value="0.0",
                               description="Reject a factor above this position step; 0 disables"),
+        DeclareLaunchArgument("b_reuse_source_huber", default_value="false"),
+        DeclareLaunchArgument("b_recompute_huber", default_value="false"),
+        DeclareLaunchArgument("b_iterations", default_value="1"),
+        DeclareLaunchArgument("b_anchor_age_inflation", default_value="false"),
+        DeclareLaunchArgument("b_anchor_age_scale_s", default_value="20.0"),
+        DeclareLaunchArgument("b_map_outlier_min_excess_px", default_value="0.0"),
+        DeclareLaunchArgument("factor_queue_depth", default_value="1"),
+        DeclareLaunchArgument("fl2_lio_launch_prefix", default_value=""),
+        DeclareLaunchArgument("b_info_ratio", default_value="0.0"),
+        DeclareLaunchArgument("b_prior_cov_inflation", default_value="1.0"),
+        DeclareLaunchArgument("b_image_max_lag_s", default_value="0.0"),
+        DeclareLaunchArgument("subscribe_imu_propagate", default_value="false"),
+        DeclareLaunchArgument("full_state_cross_coupling", default_value="false"),
         DeclareLaunchArgument("output_dir",
                               default_value=os.environ.get(
                                   "OUT", "/tmp/fl2_compose_" + str(int(time.time()))),
@@ -367,15 +389,18 @@ def generate_launch_description():
              condition=IfCondition(run_fl2_vio),
              parameters=[cam], output="screen"),
         Node(package="fast_livo_split", executable="fl2_image_time_relay",
-             condition=IfCondition(is_fl2),
+             condition=IfCondition(run_image_time_relay),
              parameters=[{"split": {"image_topic": "/left_camera/image",
                                     "image_time_topic": image_time_topic},
                           "time_offset": {"img_time_offset": offset}}],
              output="screen"),
         Node(package="fast_livo_split", executable="fl2_lio_node",
              condition=IfCondition(is_fl2),
+             prefix=LaunchConfiguration("fl2_lio_launch_prefix"),
              parameters=[cfg, split_cfg, extra_overrides,
-                         {"split": {"vio_update_en": False,
+                         {"parity": {"native_image_input": ParameterValue(
+                                         parity_native_image_input, value_type=bool)},
+                          "split": {"vio_update_en": False,
                                     "frame_topic": frame_topic,
                                     "image_time_topic": image_time_topic,
                                     "fl2_b_inject": fl2_inject,
@@ -388,6 +413,17 @@ def generate_launch_description():
                                     "factor_info_scale": ParameterValue(factor_info_scale, value_type=float),
                                     "max_dx_rot_rad": ParameterValue(max_dx_rot, value_type=float),
                                     "max_dx_pos_m": ParameterValue(max_dx_pos, value_type=float),
+                                    "b_reuse_source_huber": LaunchConfiguration("b_reuse_source_huber"),
+                                    "b_recompute_huber": LaunchConfiguration("b_recompute_huber"),
+                                    "b_iterations": ParameterValue(LaunchConfiguration("b_iterations"), value_type=int),
+                                    "b_anchor_age_inflation": LaunchConfiguration("b_anchor_age_inflation"),
+                                    "b_anchor_age_scale_s": ParameterValue(LaunchConfiguration("b_anchor_age_scale_s"), value_type=float),
+                                    "b_map_outlier_min_excess_px": ParameterValue(LaunchConfiguration("b_map_outlier_min_excess_px"), value_type=float),
+                                    "factor_queue_depth": ParameterValue(LaunchConfiguration("factor_queue_depth"), value_type=int),
+                                    "b_info_ratio": ParameterValue(LaunchConfiguration("b_info_ratio"), value_type=float),
+                                    "b_prior_cov_inflation": ParameterValue(LaunchConfiguration("b_prior_cov_inflation"), value_type=float),
+                                    "subscribe_imu_propagate": LaunchConfiguration("subscribe_imu_propagate"),
+                                    "full_state_cross_coupling": LaunchConfiguration("full_state_cross_coupling"),
                                     "factor_trace_csv": factor_trace},
                           "time_offset": {"img_time_offset": offset}}],
              output="screen"),

@@ -97,6 +97,31 @@ inline Eigen::Matrix3d hat3(const Eigen::Vector3d& v) {
   return S;
 }
 
+// Super integrates IMU measurements after rotating them into the LiDAR axes,
+// and its nominal position is the LiDAR origin. FL2 instead propagates the IMU
+// origin and IMU-axis biases. body_omega_l is the angular velocity used by the
+// LiDAR-body ESKF. Gravity is already expressed in the common world frame and
+// needs no rotation.
+struct LidarAlignedState {
+  Eigen::Vector3d v_w_imu{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d bg_i{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d ba_i{Eigen::Vector3d::Zero()};
+};
+
+inline LidarAlignedState lidarStateToImu(
+    const Eigen::Isometry3d& T_wl, const Eigen::Isometry3d& T_il,
+    const Eigen::Vector3d& v_w_lidar, const Eigen::Vector3d& body_omega_l,
+    const Eigen::Vector3d& bg_lidar, const Eigen::Vector3d& ba_lidar) {
+  LidarAlignedState out;
+  const Eigen::Vector3d lever_l = T_il.linear().transpose() * T_il.translation();
+  // p_wi = p_wl - R_wl * lever_l, hence v_wi = v_wl - omega_w x lever_w.
+  out.v_w_imu = v_w_lidar -
+      T_wl.linear() * body_omega_l.cross(lever_l);
+  out.bg_i = T_il.linear() * bg_lidar;
+  out.ba_i = T_il.linear() * ba_lidar;
+  return out;
+}
+
 inline Eigen::Matrix<double, 6, 6> lidarImuPoseCovarianceJacobian(
     const Eigen::Isometry3d& T_wi, const Eigen::Isometry3d& T_il) {
   Eigen::Matrix<double, 6, 6> A = Eigen::Matrix<double, 6, 6>::Identity();

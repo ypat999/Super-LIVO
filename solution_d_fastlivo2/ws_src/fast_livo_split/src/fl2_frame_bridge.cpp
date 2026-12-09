@@ -106,6 +106,10 @@ fast_livo_split_msgs::msg::LioFrame makeFl2LioFrame(LIVMapper& m,
       for (int c = 0; c < 3; ++c)
         out.covariance[r * 3 + c] = pv.var(r, c);
     out.has_covariance = pv.var.allFinite();
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c)
+        out.body_covariance[r * 3 + c] = pv.body_var(r, c);
+    out.has_body_covariance = pv.body_var.allFinite();
     frame.points.push_back(out);
   }
   frame.map_mode = frame.MAP_POINT_VARS;

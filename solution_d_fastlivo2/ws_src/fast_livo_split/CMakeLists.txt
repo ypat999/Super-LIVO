@@ -72,6 +72,7 @@ ament_target_dependencies(fl2_image_time_relay rclcpp sensor_msgs std_msgs)
 install(TARGETS fl2_image_time_relay DESTINATION lib/${PROJECT_NAME})
 
 if(fast_livo_FOUND AND cv_bridge_FOUND)
+  find_package(rosbag2_cpp QUIET)
   message(STATUS "Building FAST-LIVO2 split nodes")
   get_target_property(_fl2_sophus_inc Sophus::Sophus INTERFACE_INCLUDE_DIRECTORIES)
   if(NOT _fl2_sophus_inc OR NOT EXISTS "${_fl2_sophus_inc}/sophus/se3.hpp")
@@ -85,18 +86,22 @@ if(fast_livo_FOUND AND cv_bridge_FOUND)
   ament_target_dependencies(fl2_frame_bridge rclcpp fast_livo fast_livo_split_msgs)
 
   include(CheckCXXSourceCompiles)
-  get_target_property(_fl2_hook_inc fast_livo::laser_mapping INTERFACE_INCLUDE_DIRECTORIES)
-  set(CMAKE_REQUIRED_INCLUDES "${fast_livo_INCLUDE_DIRS};${_fl2_hook_inc}")
+  # check_cxx_source_compiles does not inherit ament_target_dependencies().
+  # Link the same imported targets as fl2_lio_node so missing transitive ROS
+  # headers are not misdetected as an absent image_state_hook member.
+  set(CMAKE_REQUIRED_INCLUDES "${_fl2_sophus_inc}")
+  set(CMAKE_REQUIRED_LIBRARIES fast_livo::laser_mapping rclcpp::rclcpp)
   set(CMAKE_REQUIRED_FLAGS "-std=c++17")
   check_cxx_source_compiles("
     #include <LIVMapper.h>
     int main() {
-      LIVMapper m;
-      (void)m.image_state_hook;
+      LIVMapper* m = nullptr;
+      (void)m->image_state_hook;
       return 0;
     }" FAST_LIVO_HAS_IMAGE_STATE_HOOK)
   unset(CMAKE_REQUIRED_FLAGS)
   unset(CMAKE_REQUIRED_INCLUDES)
+  unset(CMAKE_REQUIRED_LIBRARIES)
 
   add_executable(fl2_lio_node src/fl2_lio_node.cpp)
   target_compile_definitions(fl2_lio_node PRIVATE FAST_LIVO_SPLIT_HAS_FL2=1)
@@ -115,6 +120,29 @@ if(fast_livo_FOUND AND cv_bridge_FOUND)
   target_compile_definitions(fl2_lio_rgb_node PRIVATE FAST_LIVO_SPLIT_HAS_FL2=1)
   target_link_libraries(fl2_lio_rgb_node fast_livo_split_types fast_livo::laser_mapping fast_livo::vio fast_livo::lio fast_livo::pre fast_livo::imu_proc fast_livo::utils ${OpenCV_LIBS} ${PCL_LIBRARIES} ${Sophus_LIBRARIES})
   ament_target_dependencies(fl2_lio_rgb_node rclcpp nav_msgs cv_bridge image_transport)
+
+  # Keep Eigen's aligned-allocation ABI identical to FL2 builds configured
+  # with FAST-LIVO2's native x86 flags. FL2 does not export those flags, so
+  # disable this option and rebuild FL2 with a matching Eigen configuration
+  # when linking a generic / non-native FL2 installation.
+  option(FAST_LIVO_SPLIT_FL2_NATIVE_FLAGS
+    "Match FAST-LIVO2 native x86 Eigen allocation flags" ON)
+  if(FAST_LIVO_SPLIT_FL2_NATIVE_FLAGS AND
+      CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    message(STATUS "Using native x86 flags for FL2 adapter Eigen ABI")
+    foreach(_fl2_adapter_target
+        fl2_frame_bridge fl2_lio_node fl2_vio_node fl2_lio_rgb_node)
+      target_compile_options(${_fl2_adapter_target} PRIVATE
+        -O3 -march=native -mtune=native -funroll-loops)
+    endforeach()
+  else()
+    message(STATUS "Not forcing native x86 flags for FL2 adapters; ensure Eigen ABI matches FL2")
+  endif()
+  foreach(_fl2_adapter_target
+      fl2_frame_bridge fl2_lio_node fl2_vio_node fl2_lio_rgb_node)
+    target_compile_definitions(${_fl2_adapter_target} PRIVATE
+      MP_EN MP_PROC_NUM=4 X86_ARCH)
+  endforeach()
 
   install(TARGETS fl2_frame_bridge
     EXPORT export_fast_livo_split
@@ -137,6 +165,11 @@ if(BUILD_TESTING)
   add_executable(test_rgb_map_accumulator tests/test_rgb_map_accumulator.cpp)
   target_link_libraries(test_rgb_map_accumulator fast_livo_split_types Eigen3::Eigen ${OpenCV_LIBS})
   add_test(NAME test_rgb_map_accumulator COMMAND test_rgb_map_accumulator)
+
+  find_package(Eigen3 REQUIRED)
+  add_executable(test_vio_match tests/test_vio_match.cpp)
+  target_link_libraries(test_vio_match fast_livo_split_types Eigen3::Eigen)
+  add_test(NAME test_vio_match COMMAND test_vio_match)
 endif()
 
 ament_package()

@@ -1,7 +1,7 @@
 # 一帧可用于 VIO 的 LIO 输出。header.stamp 为扫描尾时间（有效状态时刻）。
 std_msgs/Header header
 
-uint32 SCHEMA_VERSION = 3
+uint32 SCHEMA_VERSION = 4
 uint32 schema_version
 uint64 sequence
 string source

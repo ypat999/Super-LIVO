@@ -170,6 +170,23 @@ void testFailureReasonsAndBounds() {
         "query pixel outside configured image rejected before cloud scan");
   options.image_width = 1280;
 
+  // Retail scaled image is 640x512 even though 2*cy is only ~523. Points at
+  // the final legal row/column must not be rejected by a guessed bound.
+  DepthOptions retail_bounds;
+  retail_bounds.image_width = 640;
+  retail_bounds.image_height = 512;
+  check(depth_service_detail::insideImage(639.0, 511.0, retail_bounds),
+        "retail final pixel (639,511) is inside 640x512");
+  check(!depth_service_detail::insideImage(640.0, 511.0, retail_bounds),
+        "u=640 is outside 640-wide image");
+  check(!depth_service_detail::insideImage(639.0, 512.0, retail_bounds),
+        "v=512 is outside 512-high image");
+  check(!depth_service_detail::insideImage(-0.01, 10.0, retail_bounds),
+        "negative u remains outside image");
+  DepthOptions unknown_bounds;
+  check(depth_service_detail::insideImage(10000.0, 10000.0, unknown_bounds),
+        "unknown dimensions use explicit unbounded fallback");
+
   Eigen::Isometry3d bad_pose = T_wc;
   bad_pose.translation().x() = std::numeric_limits<double>::infinity();
   DepthSample bad_pose_sample =
@@ -306,12 +323,52 @@ void testWorldPointFromBearingAndCameraZ() {
         "infinite bearing rejected in world-point conversion");
 }
 
+void testInitHostPoseSelection() {
+  using History = std::vector<std::pair<double, Eigen::Isometry3d>>;
+  History h{{10.0, Eigen::Isometry3d::Identity()},
+            {10.1, Eigen::Isometry3d::Identity()},
+            {10.2, Eigen::Isometry3d::Identity()}};
+  auto s = selectInitHostPose(h, 10.15, 0.2);
+  check(s.valid && !s.used_latest && s.host_stamp == 10.15,
+        "bracketed init target uses interpolation interval");
+  s = selectInitHostPose(h, 10.0, 0.2);
+  check(s.valid && !s.used_latest && s.host_stamp == 10.0,
+        "exact first host pose is accepted without a left bracket");
+  s = selectInitHostPose(h, 10.2, 0.2);
+  check(s.valid && !s.used_latest && s.host_stamp == 10.2,
+        "exact latest host pose is accepted as exact, not future fallback");
+  s = selectInitHostPose(History{{10.0, Eigen::Isometry3d::Identity()}},
+                         10.0, 0.2);
+  check(s.valid && !s.used_latest,
+        "single host history accepts only its exact timestamp");
+  s = selectInitHostPose(h, 10.25, 0.2);
+  check(s.valid && s.used_latest && s.host_stamp == 10.2,
+        "near-future init target uses latest received pose");
+  s = selectInitHostPose(h, 10.4001, 0.2);
+  check(!s.valid && s.reason == "latest_host_pose_too_old" &&
+            s.host_stamp == 10.2,
+        "stale latest pose rejected without extrapolation");
+  s = selectInitHostPose(h, 9.999, 0.2);
+  check(!s.valid && s.reason == "host_pose_not_bracketed",
+        "target older than history rejected");
+  s = selectInitHostPose(h, 10.15, 0.05);
+  check(!s.valid && s.reason == "host_pose_gap",
+        "oversized bracket rejected");
+  h.push_back({10.2, Eigen::Isometry3d::Identity()});
+  s = selectInitHostPose(h, 10.21, 0.2);
+  check(!s.valid && s.reason == "invalid_history",
+        "duplicate host history rejected");
+  s = selectInitHostPose({}, 10.0, 0.2);
+  check(!s.valid, "empty host history rejected");
+}
+
 }  // namespace
 
 int main() {
   testPlaneHitWithNonUnitPoseChain();
   testFailureReasonsAndBounds();
   testWorldPointFromBearingAndCameraZ();
+  testInitHostPoseSelection();
 
   if (failures != 0) {
     std::cerr << failures << " depth service checks failed\n";

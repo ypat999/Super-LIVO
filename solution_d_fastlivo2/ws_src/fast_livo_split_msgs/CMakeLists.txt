@@ -14,6 +14,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/LioFrame.msg"
   "msg/VisualObservation.msg"
   "msg/VisualFactor.msg"
+  "msg/VioParityVoxel.msg"
+  "srv/ProcessVioFrame.srv"
   DEPENDENCIES std_msgs geometry_msgs nav_msgs sensor_msgs
 )
 

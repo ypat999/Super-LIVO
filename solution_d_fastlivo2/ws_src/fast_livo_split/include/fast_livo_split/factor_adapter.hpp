@@ -86,6 +86,7 @@ struct ReprojectionAccumulator {
   Eigen::Matrix<double, 6, 1> b{Eigen::Matrix<double, 6, 1>::Zero()};
   std::vector<Eigen::Matrix<double, 1, 6>> J_rows;
   std::vector<double> r_rows;
+  std::vector<size_t> used_observation_indices;
   // sqrt(weight) for UpdateObserveFull with R=I; H/b aggregates use weight.
   std::vector<double> sqrt_weights;
   // Diagnostic counts for the first rejected reason. These do not affect
@@ -143,18 +144,52 @@ inline ReprojectionAccumulator accumulateReprojection(
   std::vector<double> diagnostic_weights;
   std::vector<double> diagnostic_hubers;
   std::vector<double> diagnostic_obs_weights;
-  for (const auto& obs : msg.observations) {
-    if (!obs.valid) { ++out.rejected; continue; }
-    if (!factorFresh(msg.stamp, obs.stamp > 0.0 ? obs.stamp : msg.stamp,
-                     gate.max_age_s)) {
-      ++out.rejected;
-      ++out.stale_observations;
-      continue;
+  double relative_outlier_threshold = 0.0;
+  if (gate.relative_outlier_min_excess_px > 0.0) {
+    std::vector<double> residual_norms;
+    residual_norms.reserve(msg.observations.size());
+    for (const auto& obs : msg.observations) {
+      if (!obs.valid) continue;
+      const Eigen::Vector3d p_w(obs.point_w.x, obs.point_w.y, obs.point_w.z);
+      const Eigen::Vector2d uv(obs.u, obs.v);
+      const auto projected = reproject(p_w, uv, model);
+      if (projected.valid &&
+          projected.residual.norm() <= gate.max_residual_px) {
+        residual_norms.push_back(projected.residual.norm());
+      }
     }
+    if (residual_norms.size() >= 8) {
+      const size_t mid = residual_norms.size() / 2;
+      std::nth_element(residual_norms.begin(), residual_norms.begin() + mid,
+                       residual_norms.end());
+      const double median = residual_norms[mid];
+      std::vector<double> deviations;
+      deviations.reserve(residual_norms.size());
+      for (double value : residual_norms) {
+        deviations.push_back(std::abs(value - median));
+      }
+      std::nth_element(deviations.begin(), deviations.begin() + mid,
+                       deviations.end());
+      const double mad = deviations[mid];
+      const double robust_sigma = 1.4826 * mad;
+      relative_outlier_threshold =
+          median + std::max(gate.relative_outlier_min_excess_px,
+                            gate.relative_outlier_mad_scale * robust_sigma);
+    }
+  }
+  for (size_t observation_index = 0;
+       observation_index < msg.observations.size(); ++observation_index) {
+    const auto& obs = msg.observations[observation_index];
+    if (!obs.valid) { ++out.rejected; continue; }
+    // obs.stamp is the fixed map anchor's last support time for B, not a
+    // separate image factor. Its age inflates variance below; it must not be
+    // rejected by the factor transport-latency gate.
     const Eigen::Vector3d p_w(obs.point_w.x, obs.point_w.y, obs.point_w.z);
     const Eigen::Vector2d uv(obs.u, obs.v);
     auto projected = reproject(p_w, uv, model);
-    if (!projected.valid || projected.residual.norm() > gate.max_residual_px) {
+    if (!projected.valid || projected.residual.norm() > gate.max_residual_px ||
+        (relative_outlier_threshold > 0.0 &&
+         projected.residual.norm() > relative_outlier_threshold)) {
       ++out.rejected;
       if (projected.valid) {
         ++out.residual_outliers;
@@ -164,15 +199,34 @@ inline ReprojectionAccumulator accumulateReprojection(
       }
       continue;
     }
-    const double variance = std::max(gate.min_variance, obs.variance);
+    double variance = std::max(gate.min_variance, obs.variance);
+    if (gate.anchor_age_inflation && obs.stamp > 0.0) {
+      // For B, obs.stamp carries the fixed LiDAR anchor's last successful
+      // observation time. Do not confuse it with the factor exposure stamp.
+      const double age = std::max(0.0, msg.stamp - obs.stamp);
+      const double inflation = 1.0 + std::min(
+          gate.max_age_inflation, age / std::max(1e-3, gate.anchor_age_scale_s));
+      variance *= inflation * inflation;
+    }
     if (!std::isfinite(variance) || variance <= 0.0) {
       ++out.rejected;
       ++out.invalid_variance;
       continue;
     }
     const double norm = projected.residual.norm();
-    const double huber = norm <= 1.0 ? 1.0 : 1.0 / std::max(1.0, norm);
-    const double quality = std::clamp(msg.quality * obs.weight, 0.0, 1.0);
+    const double current_huber = 1.0 / std::max(1.0, norm);
+    const double huber = gate.recompute_huber
+        ? current_huber
+        : (gate.reuse_source_huber
+               ? std::clamp(obs.weight, 0.0, 1.0)
+               : current_huber);
+    // In either single-Huber mode obs.weight is not multiplied again. Other
+    // producers keep the legacy quality*obs.weight semantics.
+    const bool single_source_weight =
+        gate.reuse_source_huber || gate.recompute_huber;
+    const double quality = single_source_weight
+        ? std::clamp(msg.quality, 0.0, 1.0)
+        : std::clamp(msg.quality * obs.weight, 0.0, 1.0);
     const double weight = quality * huber / variance;
     if (!std::isfinite(weight) || weight <= 0.0) {
       ++out.rejected;
@@ -181,12 +235,16 @@ inline ReprojectionAccumulator accumulateReprojection(
     }
 
     const auto& J6 = projected.J_proj;
+    // J6 is d(predicted projection)/d(pose), while residual=observed-predicted.
+    // For minimize 0.5*||r||^2, grad=-J6^T r and H=J6^T J6; the descent
+    // normal equation H dx = b therefore uses b=+J6^T r.
     out.H += weight * J6.transpose() * J6;
     out.b += weight * J6.transpose() * projected.residual;
     out.J_rows.emplace_back(J6.row(0));
     out.J_rows.emplace_back(J6.row(1));
     out.r_rows.push_back(projected.residual.x());
     out.r_rows.push_back(projected.residual.y());
+    out.used_observation_indices.push_back(observation_index);
     out.sqrt_weights.push_back(std::sqrt(weight));
     out.sqrt_weights.push_back(std::sqrt(weight));
     diagnostic_variances.push_back(variance);
@@ -240,8 +298,8 @@ inline ReprojectionAccumulator accumulateReprojection(
 // One sequential information-form EKF update after the host's LIO update.
 // The current posterior is the prior mean, hence dx_prior=0; only a joint
 // in-LIO iteration would need the pre-LIO state_propagat residual term.
-// H6/b6 are J^T J and J^T r (r=observed-predicted), already whitened by
-// accumulateReprojection. The host owns state/time semantics.
+// H6/b6 are J^T J and +J^T r (J=d(predicted)/d(pose), r=observed-predicted),
+// already whitened by accumulateReprojection. The host owns state/time semantics.
 // FL2's state layout is R(0..2), p(3..5), exposure(6), velocity(7..9),
 // gyro bias(10..12), accel bias(13..15), gravity(16..18). A pose-6 measurement
 // must not add the solve's zeros/coupling values to slots 6..18.
@@ -282,13 +340,29 @@ inline void applyFl2PoseOnlyDelta(State& state,
   state.gravity = gravity_before;
 }
 
+// Experimental full-state counterpart. Pose uses the same small-angle-safe
+// commit as above; all other modelled error slots are applied additively.
+template <typename State>
+inline void applyFl2FullStateDelta(
+    State& state, const Eigen::Matrix<double, 19, 1>& dx) {
+  applyFl2PoseOnlyDelta(state, dx);
+  state.inv_expo_time += dx[6];
+  state.vel_end += dx.template segment<3>(7);
+  state.bias_g += dx.template segment<3>(10);
+  state.bias_a += dx.template segment<3>(13);
+  state.gravity += dx.template segment<3>(16);
+}
+
 template <int N>
-inline bool poseInformationUpdate(const Eigen::Matrix<double, N, N>& prior_cov,
-                                  const Eigen::Matrix<double, 6, 6>& H6,
-                                  const Eigen::Matrix<double, 6, 1>& b6,
-                                  Eigen::Matrix<double, N, 1>& dx,
-                                  Eigen::Matrix<double, N, N>& posterior_cov) {
+inline bool poseInformationUpdate(
+    const Eigen::Matrix<double, N, N>& prior_cov,
+    const Eigen::Matrix<double, 6, 6>& H6,
+    const Eigen::Matrix<double, 6, 1>& b6,
+    Eigen::Matrix<double, N, 1>& dx,
+    Eigen::Matrix<double, N, N>& posterior_cov,
+    const Eigen::Matrix<double, N, 1>* prior_error = nullptr) {
   if (!prior_cov.allFinite() || !H6.allFinite() || !b6.allFinite()) return false;
+  if (prior_error && !prior_error->allFinite()) return false;
   const Eigen::Matrix<double, N, N> P0 = 0.5 * (prior_cov + prior_cov.transpose());
   Eigen::LDLT<Eigen::Matrix<double, N, N>> ldlt(P0);
   if (ldlt.info() != Eigen::Success || !ldlt.isPositive()) return false;
@@ -298,11 +372,56 @@ inline bool poseInformationUpdate(const Eigen::Matrix<double, N, N>& prior_cov,
   Y.template topLeftCorner<6, 6>() += H6;
   const Eigen::Matrix<double, N, N> P = Y.inverse();
   if (!P.allFinite()) return false;
+  // Iterated EKF around x_i=x0+e_i:
+  //   (P0^-1 + H^T H) delta = H^T r - P0^-1 e_i.
+  // At the first iteration e_i=0 and this reduces to the original sequential
+  // post-LIO update. Omitting the prior term on later iterations would treat
+  // the accumulated correction as unconstrained by the LIO prior.
   Eigen::Matrix<double, N, 1> information = Eigen::Matrix<double, N, 1>::Zero();
-  information.template head<6>() = b6;
+  if (prior_error) information = -Y0 * (*prior_error);
+  information.template head<6>() += b6;
   dx = P * information;
   posterior_cov = 0.5 * (P + P.transpose());
   return dx.allFinite() && posterior_cov.allFinite();
+}
+
+// Covariance for committing only the six pose rows of the Kalman gain.
+// H6 = L^T L is the 6x6 pose information matrix. The full gain is
+// K = P0[:,0:6] L^T (I + L P0pp L^T)^-1; this function retains only K's
+// pose rows for the mean commit and uses the Joseph form over all N states.
+template <int N>
+inline bool poseOnlyJosephCovariance(
+    const Eigen::Matrix<double, N, N>& prior_cov,
+    const Eigen::Matrix<double, 6, 6>& H6,
+    Eigen::Matrix<double, N, N>& posterior_cov) {
+  const Eigen::Matrix<double, N, N> P0 = 0.5 * (prior_cov + prior_cov.transpose());
+  Eigen::LDLT<Eigen::Matrix<double, N, N>> ldlt(P0);
+  if (ldlt.info() != Eigen::Success || !ldlt.isPositive()) return false;
+  Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> es(H6);
+  const double eigen_scale = std::max(1.0, es.eigenvalues().cwiseAbs().maxCoeff());
+  if (es.info() != Eigen::Success ||
+      es.eigenvalues().minCoeff() < -1e-10 * eigen_scale) return false;
+  Eigen::Matrix<double, 6, 6> L = Eigen::Matrix<double, 6, 6>::Zero();
+  for (int i = 0; i < 6; ++i) {
+    if (es.eigenvalues()[i] <= 0.0) continue;
+    L.row(i) = std::sqrt(es.eigenvalues()[i]) * es.eigenvectors().col(i).transpose();
+  }
+  const Eigen::Matrix<double, 6, 6> P0pp = P0.template topLeftCorner<6, 6>();
+  const Eigen::Matrix<double, 6, 6> S =
+      Eigen::Matrix<double, 6, 6>::Identity() + L * P0pp * L.transpose();
+  const Eigen::Matrix<double, 6, 6> Sinv = S.inverse();
+  if (!Sinv.allFinite()) return false;
+  const Eigen::Matrix<double, N, 6> K_full =
+      P0.template leftCols<6>() * L.transpose() * Sinv;
+  Eigen::Matrix<double, N, 6> K = Eigen::Matrix<double, N, 6>::Zero();
+  K.template topRows<6>() = K_full.template topRows<6>();
+  Eigen::Matrix<double, N, N> KH = Eigen::Matrix<double, N, N>::Zero();
+  KH.template leftCols<6>() = K * L;
+  const Eigen::Matrix<double, N, N> I_KH =
+      Eigen::Matrix<double, N, N>::Identity() - KH;
+  posterior_cov = I_KH * P0 * I_KH.transpose() + K * K.transpose();
+  posterior_cov = 0.5 * (posterior_cov + posterior_cov.transpose());
+  return posterior_cov.allFinite();
 }
 
 }  // namespace fast_livo_split

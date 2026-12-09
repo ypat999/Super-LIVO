@@ -1,0 +1,53 @@
+# Synchronous, sequence-locked native FL2 VIO processing. No interpolation,
+# scan reuse, covariance reconstruction or asynchronous pose factors.
+uint32 SCHEMA_VERSION = 1
+uint32 schema_version
+uint64 sequence
+float64 image_time
+sensor_msgs/Image image
+
+# Full FL2 state: R(9), p(3), vel(3), bg(3), ba(3), gravity(3),
+# inv_expo(1) = 25. Covariance is the full 19x19 error-state matrix.
+float64[25] state
+float64[25] state_propagat
+float64[3] gravity
+float64[361] covariance
+float64[361] covariance_propagat
+
+# All pointWithVar fields: vectors are 3 per point, matrices 9 per point.
+float64[] pv_point_b
+float64[] pv_point_i
+float64[] pv_point_w
+float64[] pv_normal
+float64[] pv_var_nostate
+float64[] pv_var
+float64[] pv_body_var
+float64[] pv_point_crossmat
+
+fast_livo_split_msgs/VioParityVoxel[] voxels
+
+# Native rolling-shutter quantities computed by the LIO-side handleVIO shell.
+bool rs_enable
+float64[3] rs_omega_b
+float64[3] rs_accel_w
+
+---
+bool ok
+string error
+uint64 sequence
+
+# Full posterior state after the original processFrame call; 25 values in
+# the same order as the request.
+float64[25] state
+float64[25] state_propagat
+float64[361] covariance
+float64[361] covariance_propagat
+float64 td_step_pending
+float64 td_last_grad_sum
+float64 td_last_jac_sq_sum
+
+# Camera frame in world coordinates for the unchanged native color publishers.
+bool has_camera_pose
+float64[16] camera_t_f_w
+float64 camera_id
+int32 total_points

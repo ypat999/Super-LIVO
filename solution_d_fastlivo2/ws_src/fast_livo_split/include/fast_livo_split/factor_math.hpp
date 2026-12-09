@@ -113,6 +113,21 @@ struct FactorGateConfig {
   int min_observations{8};
   double min_variance{0.25};
   double max_information{1e12};
+  // B's snapshot.quality already contains its source Huber. Recomputing Huber
+  // at a different linearization point is optional; source Huber reuse avoids
+  // twice robustness downweighting for delayed B factors.
+  bool reuse_source_huber{false};
+  // Recompute Huber at the current relinearized residual. In this mode the
+  // exported obs.weight is not multiplied again; msg.quality remains outer weight.
+  bool recompute_huber{false};
+  bool anchor_age_inflation{false};
+  double anchor_age_scale_s{20.0};
+  double max_age_inflation{1.0};
+  // Relative map/association inconsistency filter. Zero disables it.
+  // An observation is suppressed when its residual exceeds the frame median
+  // by more than max(min_excess_px, mad_scale * robust_sigma).
+  double relative_outlier_min_excess_px{0.0};
+  double relative_outlier_mad_scale{6.0};
 };
 
 struct FactorGateStats {

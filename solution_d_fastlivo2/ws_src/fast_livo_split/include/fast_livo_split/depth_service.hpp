@@ -14,11 +14,13 @@
 // It is a local nearest-neighbour/z-buffer approximation, not a full
 // occlusion-aware reconstruction.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Geometry>
@@ -64,6 +66,76 @@ struct DepthMetadata {
   double host_stamp = 0.0;
   std::string source = "lio_scan";
 };
+
+// Select the host pose for C ref0 metric-depth queries. During synchronous C
+// initialization the next LIO frame is usually not available yet, so a target
+// slightly newer than the newest received pose may use that newest pose only
+// when target-newest_stamp <= max_age_s. There is no extrapolation. Targets
+// inside the history require a complete bracket with gaps <= max_age_s.
+struct HostPoseSelection {
+  bool valid = false;
+  bool used_latest = false;
+  double host_stamp = 0.0;
+  std::string reason;
+};
+
+inline HostPoseSelection selectInitHostPose(
+    const std::vector<std::pair<double, Eigen::Isometry3d>>& history,
+    double target_stamp, double max_age_s) {
+  HostPoseSelection out;
+  if (history.empty() || !std::isfinite(target_stamp) ||
+      !std::isfinite(max_age_s) || max_age_s <= 0.0) {
+    out.reason = "invalid_input";
+    return out;
+  }
+  for (std::size_t i = 0; i < history.size(); ++i) {
+    if (!std::isfinite(history[i].first) ||
+        !history[i].second.matrix().allFinite() ||
+        (i > 0 && history[i].first <= history[i - 1].first)) {
+      out.reason = "invalid_history";
+      return out;
+    }
+  }
+  if (target_stamp < history.front().first) {
+    out.reason = "host_pose_not_bracketed";
+    return out;
+  }
+  if (target_stamp > history.back().first) {
+    const double age = target_stamp - history.back().first;
+    if (age > max_age_s) {
+      out.reason = "latest_host_pose_too_old";
+      out.host_stamp = history.back().first;
+      return out;
+    }
+    out.valid = true;
+    out.used_latest = true;
+    out.host_stamp = history.back().first;
+    return out;
+  }
+  const auto upper = std::lower_bound(
+      history.begin(), history.end(), target_stamp,
+      [](const auto& item, double t) { return item.first < t; });
+  if (upper != history.end() && upper->first == target_stamp) {
+    out.valid = true;
+    out.host_stamp = target_stamp;
+    return out;
+  }
+  if (history.size() < 2 || upper == history.begin() ||
+      upper == history.end()) {
+    out.reason = "host_pose_boundary";
+    return out;
+  }
+  const auto left = std::prev(upper);
+  const double t0 = left->first;
+  const double t1 = upper->first;
+  if (!(t1 > t0) || t1 - t0 > max_age_s) {
+    out.reason = "host_pose_gap";
+    return out;
+  }
+  out.valid = true;
+  out.host_stamp = target_stamp;
+  return out;
+}
 
 namespace depth_service_detail {
 
