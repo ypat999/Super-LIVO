@@ -1,3 +1,6 @@
+# Local sensor recordings and verification reports
+/recordings/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

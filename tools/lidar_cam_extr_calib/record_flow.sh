@@ -15,6 +15,7 @@
 #   ./record_flow.sh test --trigger              # 相机用硬件触发（默认）
 #   ./record_flow.sh test --host-ts              # 雷达改用宿主收包时间（默认保留GPS设备时间）
 #   ./record_flow.sh test --exposure-us 9900     # 曝光显示初值（ae=off 时不改设备值）
+#   ./record_flow.sh test --binning 1            # 临时恢复全幅；默认 2x2 -> 640x512
 #   ./record_flow.sh test1 -d 0                  # 不限时，自己按 Ctrl+C 结束（会优雅收尾）
 #
 # 同步/帧内分析默认行为：
@@ -50,6 +51,7 @@ LIVOX_HOST_TS=0
 # exposure_us 仅用于初始化内部显示值，不会写入设备。录制后从相机日志核验快门。
 CAM_EXPOSURE_US=9900.0
 CAM_AE_MODE=off
+CAM_BINNING=2
 REC_PID=""
 INTERRUPTED=false
 
@@ -60,6 +62,13 @@ export CYCLONEDDS_URI=file:///home/ztl/cyclonedds.xml
 source "$LIVOX_DIR/install/local_setup.bash"
 export ROS_DOMAIN_ID=13
 export LIVOX_HOST_TS
+
+# ros2 CLI 可能自动孵化临时 daemon；记录启动前已有的实例，清理时只杀新增 PID，
+# 避免把系统常驻 ros2-daemon.service 一起杀掉，也避免残留进程拖住 systemd stop。
+ros2_daemon_pids() {
+  pgrep -f '^/usr/bin/python3 -c from ros2cli[.]daemon[.]daemonize import main' || true
+}
+ROS2_DAEMONS_BEFORE="$(ros2_daemon_pids)"
 
 # ========== 参数解析 ==========
 while [[ $# -gt 0 ]]; do
@@ -73,6 +82,7 @@ while [[ $# -gt 0 ]]; do
     --host-ts)    LIVOX_HOST_TS=1; export LIVOX_HOST_TS; shift ;;
     --device-ts)  LIVOX_HOST_TS=0; export LIVOX_HOST_TS; shift ;;
     --exposure-us) CAM_EXPOSURE_US="$2"; shift 2 ;;
+    --binning)   CAM_BINNING="$2"; shift 2 ;;
     --trigger)   USE_TRIGGER=true;  shift ;;
     --free-run)  USE_TRIGGER=false; shift ;;
     --no-camera) CAMERA=false;      shift ;;
@@ -96,6 +106,7 @@ OUT_BAG="$BAG_DIR/${NAME}"
 [[ -e "$OUT_BAG" ]] && { echo "错误: $OUT_BAG 已存在，请先删除或换名"; exit 1; }
 
 [[ -x "$CAM_BIN" ]] || { echo "错误: 找不到可执行文件 $CAM_BIN"; exit 1; }
+[[ "$CAM_BINNING" =~ ^(1|2|4)$ ]] || { echo "错误: --binning 只支持 1/2/4"; exit 1; }
 [[ -x "$LIVOX_DIR/start.sh" ]] || { echo "错误: 找不到 $LIVOX_DIR/start.sh"; exit 1; }
 
 
@@ -116,8 +127,17 @@ cleanup() {
   pkill -f msg_MID360_launch     2>/dev/null || true
   pkill -f livox_ros_driver2     2>/dev/null || true
   pkill -f "ros2 bag record"     2>/dev/null || true
-  # ros2 CLI daemon 不杀会导致 systemd 停止服务时等满 TimeoutStopSec
-  pkill -f "ros2cli.daemon.daemonize" 2>/dev/null || true
+  local pid before_pid already_running
+  for pid in $(ros2_daemon_pids); do
+    already_running=false
+    for before_pid in $ROS2_DAEMONS_BEFORE; do
+      if [[ "$pid" == "$before_pid" ]]; then already_running=true; break; fi
+    done
+    if [[ "$already_running" != true ]]; then
+      # ros2cli daemon 不处理 SIGTERM；只对本次新增的 PID 使用 SIGKILL。
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  done
   # 删除本次生成的临时 launch（若已生成）
   [[ -n "${LAUNCH_TMP:-}" && -f "${LAUNCH_TMP:-}" ]] && rm -f "$LAUNCH_TMP" 2>/dev/null || true
 }
@@ -139,7 +159,7 @@ else
   echo "  时长     : 不限时（Ctrl+C 结束）"
 fi
 echo "  输出     : $OUT_BAG (ros2 bag 目录)"
-echo "  相机     : $([[ $CAMERA == true ]] && echo 启 || echo 不启) $([[ $CAMERA == true ]] && [[ $USE_TRIGGER == true ]] && echo "(硬件触发)" || echo "") 曝光=${CAM_EXPOSURE_US}us AE=${CAM_AE_MODE}"
+echo "  相机     : $([[ $CAMERA == true ]] && echo 启 || echo 不启) $([[ $CAMERA == true ]] && [[ $USE_TRIGGER == true ]] && echo "(Line2硬件触发)" || echo "") binning=${CAM_BINNING} 曝光=${CAM_EXPOSURE_US}us AE=${CAM_AE_MODE}"
 echo "  雷达     : $([[ $LIVOX == true ]] && echo 启 || echo 不启) LIVOX_HOST_TS=${LIVOX_HOST_TS} $([[ $LIVOX_HOST_TS == 0 ]] && echo "(保留GPS设备时间)" || echo "(宿主收包时间)")"
 if [[ "$RECORD_ALL" == "true" ]]; then
   echo "  录制范围 : 全部话题 (-a)"
@@ -159,11 +179,19 @@ LIVOX_PID=""
 
 if [[ "$CAMERA" == "true" ]]; then
   TRIGGER_ARG="$USE_TRIGGER"
-  "$CAM_BIN" \
+  CAM_RT=()
+  if chrt -f 50 true >/dev/null 2>&1; then
+    CAM_RT=(chrt -f 50)
+  else
+    echo "  [警告] 无 SCHED_FIFO 50 权限，相机以普通优先级启动"
+  fi
+  "${CAM_RT[@]}" "$CAM_BIN" \
     --ros-args \
     -p trigger:="$TRIGGER_ARG" \
+    -p binning:="$CAM_BINNING" \
     -p max_fps:=0.0 \
     -p publish_image:=true \
+    -p shm_enable:=false \
     -p stamp_from_device:=true \
     -p "ae_mode:='$CAM_AE_MODE'" \
     -p exposure_us:="$CAM_EXPOSURE_US" \
@@ -316,12 +344,12 @@ REC_LOG="$LOG_DIR/record_${NAME}.log"
 
 # Humble 的 ros2 bag record 没有按时长自动停止的参数，用 sleep + SIGINT 结束
 # -s mcap：替代 sqlite3，顺序写入二进制文件，无事务/日志开销
-# --max-cache-size 5GB：写入前先缓存，尽量避免阻塞发布端
+# --max-cache-size 256MiB：与已验证的 120s bin2 录制一致，降低内存占用和收尾刷盘量
 # --qos-profile-overrides-path：把 /left_camera/image 强制成 reliable，和发布端 QoS 对齐
 QOS_OVERRIDES="$ROOT/FAST-Calib/config/bag_qos_overrides.yaml"
 BAG_COMMON_ARGS=(
   -s mcap
-  --max-cache-size 5000000000
+  --max-cache-size 268435456
   --qos-profile-overrides-path "$QOS_OVERRIDES"
 )
 if [[ "$RECORD_ALL" == "true" ]]; then
@@ -332,13 +360,25 @@ fi
 REC_PID=$!
 
 # 等 recorder 真正进入 Recording（订阅发现约需 4~5s），否则这段启动时间会吃掉录制时长
-for _ in $(seq 1 40); do
+REC_READY=false
+for _ in $(seq 1 100); do
+  if grep -q "Recording\.\.\." "$REC_LOG" 2>/dev/null; then
+    REC_READY=true
+    break
+  fi
+  if ! kill -0 "$REC_PID" 2>/dev/null; then
+    break
+  fi
   [[ "$INTERRUPTED" == true ]] && break
-  grep -q "Recording\.\.\." "$REC_LOG" 2>/dev/null && break
-  sleep 0.5 || true
+  sleep 0.1 || true
 done
+if [[ "$REC_READY" != true && "$INTERRUPTED" != true ]]; then
+  echo "错误: ros2 bag record 未能在 10s 内进入 Recording"
+  tail -30 "$REC_LOG" 2>/dev/null || true
+  exit 1
+fi
 
-# 录制计时：-d 0 表示不限时，只等 Ctrl+C
+# 录制计时：从进入 Recording 后开始；-d 0 表示不限时，只等 Ctrl+C
 ELAPSED=0
 while [[ "$INTERRUPTED" != true ]]; do
   if [[ "$DURATION" -gt 0 ]] && (( ELAPSED >= DURATION )); then
@@ -351,7 +391,7 @@ done
 if [[ "$INTERRUPTED" == true ]]; then
   # Ctrl+C 已同时送达 recorder，它正在自己刷缓存、写 metadata.yaml；
   # 这里绝不能再补发信号，否则可能打断收尾（再按 Ctrl+C 也一样）
-  echo "  [Ctrl+C] 提前结束，等待 recorder 刷缓存并写 metadata.yaml（5GB 缓存可能需要几秒）..."
+  echo "  [Ctrl+C] 提前结束，等待 recorder 刷缓存并写 metadata.yaml（请等待优雅退出）..."
 else
   # 到点正常结束
   kill -INT "$REC_PID" 2>/dev/null || true

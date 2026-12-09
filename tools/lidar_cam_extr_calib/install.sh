@@ -83,12 +83,14 @@ User=${RUN_USER}
 WorkingDirectory=${SCRIPT_DIR}
 Environment=HOME=${HOME_DIR}
 Environment=ROS_DOMAIN_ID=13
+# 与手动验证的录制流程一致，允许相机 SCHED_FIFO 50；无权限时脚本会自动降级。
+LimitRTPRIO=50
 
 ExecStart=${SCRIPT_DIR}/bag_record_service.sh ${DURATION}
 
 Restart=on-failure
 RestartSec=5
-# record_flow 优雅收尾（刷5GB缓存）最长需240s，默认90s会被SIGKILL导致metadata丢失
+# 预留 recorder 优雅刷盘时间；超时会被 SIGKILL，可能导致 metadata 不完整。
 TimeoutStopSec=300
 
 StandardOutput=journal
