@@ -1,0 +1,139 @@
+/**:
+  ros__parameters:
+    common:
+      img_topic: "/left_camera/image"
+      lid_topic: "/livox/lidar"
+      imu_topic: "/livox/imu"
+      img_en: 1
+      lidar_en: 1
+      ros_driver_bug_fix: false
+      livox_msg_type: "livox_ros_driver2"
+
+    extrin_calib:
+      # IMU -> LiDAR（MID360 内置 IMU 出厂外参）
+      extrinsic_T: [0.011, 0.02329, -0.04412]
+      extrinsic_R: [1., 0., 0.,
+                    0., 1., 0.,
+                    0., 0., 1.]
+      # LiDAR -> Camera：全量平移修正 (+0.048,-0.128,+0.080) 在轮拱处过冲，
+      # 这里保留 30%（静帧分区域边缘度量：车身不再恶化，整体仍改善）。
+      Rcl: [-0.012272, -0.999870, -0.010512,
+             0.480654,  0.003320, -0.876904,
+             0.876825, -0.015814,  0.480550]
+      Pcl: [0.032898, -0.189225, -0.016557]
+
+    time_offset:
+      imu_time_offset: 0.0
+      # 本 bag 固定钟差（图像 host 钟 -> 雷达设备钟），上次验证值
+      img_time_offset: -206700707.023952
+      img_time_scale: 1.0
+      exposure_time_init: 0.0
+
+    rolling_shutter:
+      enable: false
+      tr_readout: 0.0
+      anchor_factor: 0.5
+      debug_print: false
+      td_estimate_enable: true
+      td_step_alpha: 0.1
+      td_step_cap: 0.0005
+      td_lambda: 100.0
+      td_min_jac_sq: 1.0
+
+    camera:
+      undistort_en: true
+      dist_coeffs: [4.9717086700000000e-02, -4.8341262900000000e-02,
+                    -1.9732120000000000e-04, -1.3450570000000000e-04]
+
+    preprocess:
+      point_filter_num: 1
+      filter_size_surf: 0.0
+      lidar_type: 8
+      scan_line: 4
+      blind: 0.1
+
+    vio:
+      max_iterations: 5
+      outlier_threshold: 1000
+      img_point_cov: 100
+      max_frame_gap: 0.2
+      patch_size: 8
+      patch_pyrimid_level: 4
+      normal_en: true
+      raycast_en: false
+      inverse_composition_en: false
+      exposure_estimate_en: true
+      inv_expo_cov: 0.1
+
+    imu:
+      imu_en: true
+      imu_int_frame: 50
+      acc_cov: 0.1
+      gyr_cov: 0.1
+      b_acc_cov: 0.001
+      b_gyr_cov: 0.001
+
+    lio:
+      max_iterations: 5
+      dept_err: 0.02
+      beam_err: 0.15
+      min_eigen_value: 0.005
+      voxel_size: 0.5
+      max_layer: 2
+      max_points_num: 50
+      layer_init_num: [5, 5, 5, 5, 5]
+
+    local_map:
+      map_sliding_en: false
+      half_map_size: 100
+      sliding_thresh: 8.0
+
+    uav:
+      imu_rate_odom: false
+      gravity_align_en: true
+
+    publish:
+      dense_map_en: true
+      pub_effect_point_en: false
+      pub_plane_en: false
+      pub_scan_num: 1
+      blind_rgb_points: 0.0
+      keep_uncolored_points: true
+      # 只允许 1 <= I < 120 取色；强度门槛只改变颜色，不删除几何。
+      # 下限 1 保留低反射轮胎；上限 120 抑制车底/裙部的强反射杂波。
+      min_color_intensity: 1.0
+      max_color_intensity: 120.0
+      # rgb / depth / intensity。depth: 近蓝紫、远红，范围 1~12 m。
+      color_mode: "rgb"
+      depth_color_min: 1.0
+      depth_color_max: 12.0
+      intensity_color_max: 80.0
+      # 当前段图像的 z-buffer：被更近表面挡住的点不取前景色，几何保留。
+      occlusion_color_test: true
+      occlusion_depth_bias: 0.12
+      occlusion_rel_depth_bias: 0.02
+      # 相邻雷达段可匹配 150 ms 内最近图像（含已接收待处理图像），
+      # 只复制图像、不抢 VIO 队列；各段使用自身位姿与深度缓冲。
+      color_image_max_age: 0.15
+      # 实验：借用过去图像时按相邻LIO轨迹插值到图像时刻，仅影响染色。
+      color_pose_at_image_time: false
+      color_pose_interp_max_gap: 0.25
+      color_reject_future_image: false
+      color_debug_log: false
+      # 仅用于遮挡深度补全的最近几何窗口；不参与其他帧取色。
+      depth_history_window: 0.30
+
+    evo:
+      seq_name: "livo_121920"
+      pose_output_en: true
+
+    pcd_save:
+      pcd_save_en: true
+      type: 0
+      colmap_output_en: false
+      filter_size_pcd: 0.0
+      interval: -1
+
+    image_save:
+      img_save_en: false
+      interval: 1
