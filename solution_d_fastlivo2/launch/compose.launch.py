@@ -113,6 +113,7 @@ def generate_launch_description():
     enable_fl2_vio = LaunchConfiguration("enable_fl2_vio")
     parity_native_image_input = LaunchConfiguration("parity_native_image_input")
     native_parity = LaunchConfiguration("native_parity")
+    parity_native_output = LaunchConfiguration("parity_native_output")
     allow_b_vio = LaunchConfiguration("allow_b_vio")
     only_source_arg = LaunchConfiguration("only_source")
     factor_topic = LaunchConfiguration("factor_topic")
@@ -128,6 +129,10 @@ def generate_launch_description():
     factor_info_scale = LaunchConfiguration("factor_info_scale")
     max_dx_rot = LaunchConfiguration("max_dx_rot_rad")
     max_dx_pos = LaunchConfiguration("max_dx_pos_m")
+    pcd_max_points = LaunchConfiguration("pcd_max_points")
+    pcd_save_interval_frames = LaunchConfiguration("pcd_save_interval_frames")
+    pcd_save_uncolored = LaunchConfiguration("pcd_save_uncolored")
+    b_huber_delta_px = LaunchConfiguration("b_huber_delta_px")
     run_output = LaunchConfiguration("output_dir")
     rgb_pcd_path = LaunchConfiguration("rgb_pcd_path")
     rgb_pose_topic = LaunchConfiguration("rgb_pose_topic")
@@ -167,8 +172,10 @@ def generate_launch_description():
         "' == 'true' or '", parity_native_image_input,
         "' != 'true') and ('", visual, "' != 'b' or '",
         allow_b_vio, "' == 'true')"])
+    # Compare the raw source here: nesting the boolean PythonExpression above
+    # yields Python's "True"/"False", which must not be compared to "true".
     run_image_time_relay = PythonExpression([
-        "'", is_fl2, "' == 'true' and '", parity_native_image_input, "' != 'true'"])
+        "'", source, "' == 'fl2' and '", parity_native_image_input, "' != 'true'"])
 
     is_visual_a = PythonExpression(["'", visual, "' == 'a'"])
     is_visual_a_pipeline = PythonExpression(["'", visual, "' == 'a_pipeline'"])
@@ -181,9 +188,11 @@ def generate_launch_description():
 
     common_visual = {
         "pcd.save_interval_sec": -1.0,
-        "pcd.save_interval_frames": 0,
-        "pcd.max_points": 0,
-        "pcd.save_uncolored": False,
+        "pcd.save_interval_frames": ParameterValue(
+            pcd_save_interval_frames, value_type=int),
+        "pcd.max_points": ParameterValue(pcd_max_points, value_type=int),
+        "pcd.save_uncolored": ParameterValue(
+            pcd_save_uncolored, value_type=bool),
         "pcd.save_highlight": False,
         "pcd.save_frame": False,
         "pcd.nn_color_transfer": False,
@@ -303,6 +312,7 @@ def generate_launch_description():
         DeclareLaunchArgument("enable_fl2_vio", default_value="true"),
         DeclareLaunchArgument("parity_native_image_input", default_value="false"),
         DeclareLaunchArgument("native_parity", default_value="false"),
+        DeclareLaunchArgument("parity_native_output", default_value="false"),
         DeclareLaunchArgument("allow_b_vio", default_value="false",
                               description="Allow proxy VIO alongside B for color-pose diagnostics"),
         DeclareLaunchArgument("only_source", default_value="auto",
@@ -325,8 +335,21 @@ def generate_launch_description():
                               description="Reject a factor above this rotation step; 0 disables"),
         DeclareLaunchArgument("max_dx_pos_m", default_value="0.0",
                               description="Reject a factor above this position step; 0 disables"),
+        DeclareLaunchArgument("pcd_max_points", default_value="0",
+                              description="B/A visual colored-map point cap; 0 keeps the compose default"),
+        DeclareLaunchArgument("pcd_save_interval_frames", default_value="0",
+                              description="Write colored shards every N colored frames; 0 only final map"),
+        DeclareLaunchArgument("pcd_save_uncolored", default_value="false"),
         DeclareLaunchArgument("b_reuse_source_huber", default_value="false"),
+        # true: apply one Huber from the host's current residual and do not
+        #       multiply the exporter's stale per-track Huber a second time.
+        # false + reuse=false: legacy double weighting remains the default until
+        #       full-sequence trajectory evidence supports changing the baseline.
         DeclareLaunchArgument("b_recompute_huber", default_value="false"),
+        DeclareLaunchArgument("b_huber_delta_px", default_value="3.0",
+                              description="Host reprojection Huber delta in pixels; "
+                                          "3.0 keeps 2-4 px inliers at full weight while "
+                                          "still clipping 20-50 px outliers"),
         DeclareLaunchArgument("b_iterations", default_value="1"),
         DeclareLaunchArgument("b_anchor_age_inflation", default_value="false"),
         DeclareLaunchArgument("b_anchor_age_scale_s", default_value="20.0"),
@@ -397,7 +420,7 @@ def generate_launch_description():
         Node(package="fast_livo_split", executable="fl2_lio_node",
              condition=IfCondition(is_fl2),
              prefix=LaunchConfiguration("fl2_lio_launch_prefix"),
-             parameters=[cfg, split_cfg, extra_overrides,
+             parameters=[cfg, cam, split_cfg, extra_overrides,
                          {"parity": {"native_image_input": ParameterValue(
                                          parity_native_image_input, value_type=bool)},
                           "split": {"vio_update_en": False,
@@ -415,6 +438,8 @@ def generate_launch_description():
                                     "max_dx_pos_m": ParameterValue(max_dx_pos, value_type=float),
                                     "b_reuse_source_huber": LaunchConfiguration("b_reuse_source_huber"),
                                     "b_recompute_huber": LaunchConfiguration("b_recompute_huber"),
+                                    "b_huber_delta_px": ParameterValue(
+                                        b_huber_delta_px, value_type=float),
                                     "b_iterations": ParameterValue(LaunchConfiguration("b_iterations"), value_type=int),
                                     "b_anchor_age_inflation": LaunchConfiguration("b_anchor_age_inflation"),
                                     "b_anchor_age_scale_s": ParameterValue(LaunchConfiguration("b_anchor_age_scale_s"), value_type=float),
@@ -424,6 +449,8 @@ def generate_launch_description():
                                     "b_prior_cov_inflation": ParameterValue(LaunchConfiguration("b_prior_cov_inflation"), value_type=float),
                                     "subscribe_imu_propagate": LaunchConfiguration("subscribe_imu_propagate"),
                                     "full_state_cross_coupling": LaunchConfiguration("full_state_cross_coupling"),
+                                    "parity_native_output": ParameterValue(
+                                        parity_native_output, value_type=bool),
                                     "factor_trace_csv": factor_trace},
                           "time_offset": {"img_time_offset": offset}}],
              output="screen"),

@@ -39,21 +39,48 @@
       allow_external_full_state: false
       # FL2 19x19 is used directly when finite. For Super 18x18, or its degraded
       # 6x6 form, only the pose block is transported through the lidar->IMU
-      # lever arm. Pose/non-pose cross terms are zeroed; VIO's own non-pose
-      # covariance and all velocity/bias/gravity nominal values are preserved.
+      # lever arm. Pose/non-pose cross terms in the 19D state are zeroed;
+      # VIO's own non-pose covariance and velocity/bias/gravity nominal values
+      # are preserved. Within the 6D pose block, rotation-position coupling is
+      # also used when inflating each point's world covariance.
       # Missing/invalid/non-positive pose P falls back to the legacy 0.01 pose
       # prior; the VIO non-pose block is retained when finite.
       use_external_covariance: true
+      # Super bridge: export the LIO-downsampled scan. Plane inliers carry
+      # their measured world normal; other points remain depth-only. The VIO
+      # node independently reconstructs FL2 range/bearing covariance.
+      export_plane_points: true
+      use_fl2_point_covariance: true
+      use_pose_cross_covariance: true
+      # Optional experimental rebuild of FL2's native voxel/octo-tree plane
+      # map from the same points. Off by default: processFrame otherwise gets
+      # an empty plane table and retains its own sparse visual map.
+      enable_fl2_plane_map: false
+      # Normal source on the same exported downsampled points:
+      # super | pca_missing | pca_all. PCA keeps coordinates, point count and
+      # covariance unchanged; degenerate neighborhoods become depth-only.
+      normal_source: super
+      pca_normal_neighbors: 12
+      # Legacy full-cloud KNN/PCA replacement (changes the point set too).
+      force_world_pca: false
       # false keeps the external/LIO pose anchor while still running visual
       # tracking and map-point generation. Use for controlled RGB baselines;
       # it also suppresses FL2 VIO pose-factor publication.
       vio_pose_update_en: true
       # lio: colored scan geometry stays at each scan's own LIO world pose,
-      # matching native FL2's pcl_w_wait_pub. VIO still supplies the camera
-      # pose for projection. vio: experimental rigid application of the
-      # image-time VIO correction to each whole scan (can create double walls).
+      # matching native FL2's pcl_w_wait_pub. For body/dense points, image
+      # projection uses only T_il/T_cl; T_wi_vio does not affect pixel lookup.
+      # vio: experimental rigid application of the image-time VIO correction
+      # to each whole scan's OUTPUT world position (can create double walls).
       rgb_geometry_pose: "lio"
       inject: false
+      # Native FL2 parity RPC: optional restoration of native color image,
+      # colored world-cloud publication and end-of-run PCD accumulation on
+      # the LIO side. Default false keeps the lightweight state/covariance
+      # parity boundary. Requires matching camera YAML and only supports
+      # pcd_save_interval <= 0 with visual_map_window_sec == 0; periodic PCD
+      # volumes and rolling visual-map pruning stay VIO-side and are rejected.
+      parity_native_output: false
       # Current Super-LIO's observation/update and world_cloud use
       # T_state*p_lidar, so NavState is the scan's T_wl for this interface.
       # The bridge derives T_wi=T_wl*T_il^-1. Use imu only for a verified T_wi

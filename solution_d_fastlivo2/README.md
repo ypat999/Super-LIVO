@@ -42,8 +42,9 @@ BAG=/path/to/bag IMG_TIME_OFFSET=-205899321.184253 \
 `/tmp/fl2_split_review_final`）日志中 LIO 序列号至 350，VIO processed=92，
 no_points=0、bad_image=0、out_of_range=0；提前结束回放会截断计数，不应当作完整
 bag 的总帧数。这是**链路冒烟**，不是精度结论。当前代理 VIO 使用 `cloud-proxy`：
-消费逐帧点的世界坐标、法向和方差，但没有 FL2 完整八叉树平面
-`plane_var/radius`，因此不等价于原单体 VIO。`lio_source=ros` 的组合 launch 已验证
+消费逐帧点的世界坐标、法向和方差；`split.enable_fl2_plane_map=true` 时可增量维护
+FL2 原生体素平面表，但默认关闭，且仍不等于迁移了 Super 的全部地图、半径和平面
+不确定性，因此不自动等价于原单体 VIO。`lio_source=ros` 的组合 launch 已验证
 参数读取与帧话题接线。Super-LIO 桥在同一 bag、相同 QoS override 下输出 694 个
 统一帧，FL2 VIO processed=565，no_pose=16、no_points=0、bad_image=0
 （`/tmp/fl2_super_vio_qos_check`）；这仍不是精度或视觉因子注入闭环验证。
@@ -114,10 +115,12 @@ dense 云按 `NavState.timestamp` 在 20 ms 内匹配；独立 RGB 节点会短�
 在图像内。Super 输入的 `lio.sensor.blind/maxrange/intensity_filter_en`
 决定 `pc_full` 本身，若要连近距离/超远/低反射率点也保留，必须在回放参数中
 另行覆盖；它们与 RGB 深度门限不是同一层过滤。
-Super/FL2 proxy VIO 的 `split.rgb_geometry_pose` 默认 `lio`：每帧彩色点使用
-该扫描自己的 LIO 世界位姿，VIO 只提供相机投影位姿，与原版 FL2 保留
-`pcl_w_wait_pub` 的 LIO 世界坐标一致。`vio` 是实验模式，会把图像时刻的 VIO
-修正刚性应用到整圈扫描；修正随帧变化时可能产生双表面。
+Super/FL2 proxy VIO 的 `split.rgb_geometry_pose` 默认 `lio`：每帧彩色点的
+输出世界位置使用该扫描自己的 LIO 位姿，与原版 FL2 保留 `pcl_w_wait_pub`
+的 LIO 世界坐标一致。对已有 `point_b` 的 body/dense 点，像素投影只使用
+`T_il/T_cl`，不依赖 VIO 世界位姿；`T_wi_vio` 只影响输出 XYZ（以及仅提供
+`point_w` 时反算 body 点的回退路径）。`vio` 是实验模式，会把图像时刻的
+VIO 修正刚性应用到整圈扫描的输出世界位置；修正随帧变化时可能产生双表面。
 Super/C 的 `GetCov()` 返回临时 float 矩阵，必须经
 `materializeCovarianceDouble()` 立即转成拥有数据的 `MatrixXd`；不要用
 `auto P = GetCov().cast<double>()` 保存引用已销毁临时对象的惰性表达式。
@@ -127,7 +130,19 @@ Super/C 的 `GetCov()` 返回临时 float 矩阵，必须经
 `split.use_external_covariance=true` 时，FL2 自身 19×19 P 可直接采用；
 Super 的 18×18 P 或其降级 6×6 形式只取前 6×6 位姿块，经
 `T_wi=T_wl*T_il^-1` 的误差状态 Jacobian 变换后写入 FL2。位姿与其余状态的
-未知互协方差置零，但 FL2 自己的速度/曝光/bias/重力子块保留。P 缺失、非有限、
+未知互协方差置零，但 FL2 自己的速度/曝光/bias/重力子块保留。FL2→FL2 完整状态
+复制时还会传递有限且为正的 `inv_expo_time`。Super 桥的 `superlio-19` 消息会按
+`p_wi=p_wl-R_wl t_il`、`v_wi=v_wl-ω_w×(R_wl t_il)` 转换速度原点，并按
+`R_il` 转换 `bg/ba` 轴向；重力已是共同世界系。但其 `has_full_state=false`，
+且只有 6×6 位姿协方差，因此 VIO 默认仍不复制这些值，也不会用零值覆盖自身曝光、
+速度或 bias。只有后续补齐/明确允许非 pose 协方差并显式开启完整状态时，才会使用
+它们。逐点 `body_covariance` 是 LiDAR 系
+测距/角度噪声；`plane_residual_var` 是邻域平面拟合的 `Σd²/N`（m²），不是同一
+物理量，当前只传递留作平面质量实验，不叠加到测距噪声。`split.normal_source`
+支持 `super`、`pca_missing`、`pca_all`；后两者只在同一批导出点上替换法向，
+不改变点坐标、数量或协方差。`split.enable_fl2_plane_map=true` 时还会增量更新
+FL2 原生体素平面表，但这不等于已迁移 Super 的全部地图/半径/平面不确定性。
+P 缺失、非有限、
 严重不对称或位姿块非正定时不采用；此时位姿 6×6 回退到 `0.01I` 先验，
 有限的非位姿子块仍保留，不会把整份 19×19 P 重置成 `0.01I`。
 Super/C 桥按 `NavState.timestamp` 与雷达观测结束时间共同索引同一帧 P，
@@ -260,6 +275,212 @@ no_points=0，并写出 533 条 `vio_post.tum` 位姿；其轨迹与 Super LIO �
 `frame_topic`；VIO 节点也加载最终额外参数。Super runner 通过最后写入的
 `final_overrides.yaml` 固定同一话题。多组复用同一 ROS domain 曾导致
 `Failed to find a free participant index`，后续每组使用独立 domain。
+
+### FL2 LIO × C 与 FL2 VIO 的 Retail 参数扫描（2026-12-08）
+
+实验产物与冻结 launch/C 参数位于
+`/home/ywj/slam_data/output/fl2_c_vs_vio_20261208/`（`comparison.csv`、
+`factor_funnel.json`、`report_data.json`、`version_evidence.txt`）。
+本轮实际运行的是 2026-12-08 01:08 构建的独立 overlay；此后工作树中的
+`fl2_lio_node.cpp` 等文件继续被其他任务修改，**当前源码 hash 不等于已运行二进制**。
+旧组若没有 `imu_receive_backward.csv`，其传输有效性只能按日志判断，不能补造 0。
+
+主要边界：
+
+- FastDDS 高负载下多次出现独立 IMU 探针也能观察到的 header 时间回退。
+  CycloneDDS + 0.5× 回放 + domain 201–207/212–214 的健康组未再出现该问题；
+  Cyclone domain 219 可用，240/242 等会因端口越界启动失败。不得把这些失败组
+  用于参数比较，也不得把同 domain 的其他 bag/节点当成 C 参数效应。
+- 统一基线 `FC_cyc_base2`（age=0.5、depth radius=4 px、info=1、offset=0.1）
+  实际 LIO 覆盖约 69.1 s。68 个 C 快照中 23 个 `future_snapshot`、21 个
+  `metric_depth_unavailable`、24 个 published；`factor_trace.csv` 20 行结果为
+  9 applied、10 rejected、1 stale，`factor_debug.csv` 另含 19 行
+  （9 accepted、10 rejected，stale 无 debug 行）。成功因子的 dp 中位约 1.70 mm、最大 3.63 mm，dr 中位
+  约 3.77e-4 rad。该组 C 自身仍有跟踪失败、地图重建和轨迹跳变，不能据此宣称
+  毫米级修正提高了精度。
+- 单变量结果：info=3、offset=0.05/0.15、active points=1800、KF flow=8、
+  depth radius=8、pose gap=0.5 均未显示稳定的覆盖或轨迹改善。depth=8 把
+  深度命中从基线约 62% 提高到约 83%，但 published 24→39、accepted 9→2，
+  26 个 rejected 全是 `insufficient_valid_observations`，证明“有深度”并不等于
+  重投影几何可用。offset=0.15 的 49 个 rejected 中 35 个为
+  `image_pose_lookup_4`；pose gap=0.5 可消除本组 lookup 拒绝，但 published
+  仅 5、accepted 仅 2，且 31 个快照缺深度。
+- C 的 LIO 深度只在导出阶段作用于已有稀疏 landmark，不参与 C 前端跟踪、KF
+  选点或新地标深度初始化；FL2 proxy VIO 则把 LIO 点云送入自身
+  `processFrame()`。这是两者地图/深度模型的结构性差异。宿主 pose6 信息更新
+  只提交 6 维位姿，不等价于完整 19D 光度 ESKF。
+- 单独运行的 `FV_vio_cyc4`（Cyclone、0.5×、CPU 4–7、无并行 C）LIO 覆盖
+  约 79.2 s、最大速度 1.11 m/s，VIO 轨迹 407 行/78.3 s、最大速度 1.25 m/s；
+  `processed=397`、`no_points=0`、`bad_image=0`，但 `no_pose=207`、`gap=200`。
+  61 次非零视觉更新的 dp 中位约 26.8 mm、p90 约 52.4 mm、最大 62.0 mm；
+  全部 62 次 update 的 dr 中位约 2.92e-3 rad。这说明 proxy VIO 的光度路径能
+  持续产生远大于 C 毫米级 pose6 修正的状态变化，但 gap/no_pose 仍很多，且
+  没有真值，不能把较大修正解释为更准确。`FV_vio_cyc3` 与长 C 复核并行，
+  仅作为资源竞争下的受限样本；`FV_vio_cyc2` 零 `processed` 是启动/资源阻塞，
+  不能称为 VIO 跟踪失败。
+- `FC_cyc_long` 长复核实际覆盖 LIO 118.6 s、C 轨迹 108.8 s：134 个快照中
+  28 future、89 no-depth、17 published；host 仅 1 accepted、12 rejected、
+  1 stale，C 轨迹最大速度约 11.9 m/s。后段没有恢复有效跟踪，故停止继续扫描。
+- 旧原生 `FV_native6`（不同时间、start=20 s、50 s 播放窗口）有 362 组
+  VIO/LIO 同时间戳位姿差：dp 中位约 55.7 mm、dr 中位约 0.185°。它不是本轮
+  proxy VIO，也没有真值，不能解释为 VIO 的精度优势。
+
+后续优先级：先隔离回放传输和资源竞争；再让 LIO 深度/多参考几何进入 C 的
+跟踪与新地标初始化，并验证 host landmark 的跨 KF 一致性；`future_snapshot`
+可做有界、可过期的重试队列，pose gap 只作为明确的插值兜底。不要继续放大
+信息尺度、活跃点数或把 accepted/PCD 数量当精度收益。无真值时不做 ATE 排名。
+
+### FL2 LIO+C 有界重试、初始化深度与 VIO 匹配（2026-12-08 第二轮）
+
+实验根目录为 `/home/ywj/slam_data/output/fl2_c_vio_improvements_20261208/`。
+代码位于共享源码树中本任务拥有的文件，build/install/run 目录独立；本任务未提交、
+未暂存，也未回退其他 agent 的 A/B 改动。
+逐组 `manifest.txt` 记录启动时 source/binary hash；共享 install 后来被其他构建
+更新，因此**不要用当前 install hash 倒填早期 run**。`final_source_binary.sha256`
+只是汇总索引，逐组 manifest 才是运行版本的权威证据。实验结束后仅修正外部深度
+失败 trace 的 host_stamp 字段，并补上 init-host 精确首/末端点回归；最终编译/测试
+对应的 exporter 为 `57c775c9…`、LIO 为 `7e0fbd99…`（重建时拾取了并发 LIO
+源码变化），它们**未用于上述保存的回放**，最终 source/binary hash 已保存于
+`logs/final_postreview_source_binary.sha256`。
+
+#### C future_snapshot 有界重试
+
+`split.snapshot_retry_enabled` 默认 true；实验基线显式设为 false。其余参数为
+`split.snapshot_retry_capacity=8`、`max_wait_s=1.0`、`max_attempts=12`、
+定时器 50 ms、每批最多领取 2 个。只有 `no_history/future_snapshot` 可重试；
+深度、位姿、变换和观测转换失败立即终止。key 为 `(stamp, sequence)`，终态去重
+窗口 256；reset 会推进 generation，使旧 claim 不能在清历史后发布。原始 export
+trace 不删除，重试事件另写 `c_export_trace.csv.retry.csv`；重试成功记为
+`retry_published`，与首次 `published` 区分。宿主最终 `max_age_` 检查不变。
+
+`FCUR_retry90`（0.5×、180 墙钟秒、87.90 bag 秒）记录 30 scheduled、
+5 retry_published、4 completed、21 expired；5 个发布 sequence 均唯一，
+重复发布 sequence=0，host factor debug 重复 sequence 行=0。宿主健康，
+12 accepted/23 rejected，拒绝均为 `insufficient_valid_observations`。
+这证明等待历史可救回少量快照，**不证明 C 跟踪或精度整体改善**；该 run 与
+基线的 C 状态路径和 KF 数本来就有差异。
+
+#### C 新 KF 的 LIO 米制深度（默认关闭）
+
+D 侧使用 `c.external_depth_mode=off|init_only`，默认 `off`；另需 C 自身
+`depth.use_external_metric=true`，二者同时开启才会真正查询/使用。runner 在
+`final_overrides.yaml` 的 `/**/ros__parameters` 下同时写：
+
+```yaml
+c.external_depth_mode: init_only
+c.external_depth_max_scan_age_s: 0.20
+c.external_depth_pixel_radius: 2.0
+depth.use_external_metric: true
+depth.diagnostic_csv: true
+```
+
+只在 `stage_ == kVio` 的普通新 KF `ref0` 初始化查询，不用于 bootstrap、VO、
+远参考、mapping 或 reanchor。外部 z 必须有限且在 stereo min/max 内，随后仍走
+原有投影、9 点 patch、曝光归一化和 `accept_err` 光度检查；失败调用原
+`searchDepth()`。没有放宽光度、重投影、新鲜度、协方差或最少观测门限。
+
+坐标口径是 **C 单位 bearing**：后端使用 `p_c=bearing/rho`，所以光轴深度 z 的
+一般换算为 `rho=bearing.z/z`；`rho=1/z` 只在 `bearing.z=1`（主点归一化射线）
+时成立。D 与 C 使用相同 scale=0.5 的去畸变像素和 K，不重复缩放；LIO 点经
+`T_wc=T_wi*T_ic` 到当前 C 相机，不混用 C/LIO 世界系。
+
+同步初始化时，C 处理当前图像，下一个 LIO 右括号通常尚未到达。
+`selectInitHostPose()` 因此允许目标略新于最新已接收 host，但差值不得超过
+既有 `max_age_=0.5 s`，此时使用最新位姿而非外推；早于历史、大 bracket gap、
+乱序/重复/非有限历史仍拒绝。scan 优先按 `frameImageCutTime()` 选择，缺失时
+才退回 scan stamp，scan 新鲜度仍为 0.20 s。
+
+`FCUR_depth90` 的 40,281 次查询全部因 `host_pose_not_bracketed` miss，直接
+促成上述修复，不能作为“外部深度无效”的证据。修复后的 `FCUR_depth90b`：
+
+- C 共 33,306 次 external query，1,636 次 metric valid，12 次 external used，
+  1,624 次被原光度检查拒绝，1 次 metric reject，31,669 次 callback miss；
+  原搜索 fallback photo success=4,379，新 VIO 点=5,319。
+- D 完成记录中 1,637 次返回成功，z 中位约 9.54 m；主要 miss 为
+  no_fresh_lio_scan=20,222、latest_host_pose_too_old=6,096、
+  no_projection_hit=5,351。
+- 宿主覆盖 89.20 s、无 >1 m 跳变；10 accepted/13 rejected，重复 seq=0。
+
+同 LIO `63391a…`、同 exporter `8fd9b085…` 的关闭组 `FCUR_base90c` 虽覆盖
+88.90 s且宿主健康，但 C 600 帧全部 IMU-dominant、仅 1 KF、无导出快照；
+depth90b 则有 64 KF。两者 C 状态路径不可比，**不能据此声称外部深度增加了
+KF、accepted 或精度**，也没有通过重复运行挑选更有利的关闭基线。
+
+#### VIO 图像/LIO cut 匹配
+
+参数位于 `split:` 下：
+
+```yaml
+vio_pose_interpolation: true       # 节点默认 true
+vio_scan_reuse: true               # 节点默认 true；实验 base 显式 false
+vio_reuse_max_scan_age_s: 0.10
+vio_reuse_max_translation_m: 0.10
+vio_reuse_max_rotation_rad: 0.02
+```
+
+精确 image-cut 容差 5 ms；插值只接受完整、严格递增的 bracket 且间隙不超过
+既有 `max_pose_gap_s=0.25`。旧图像、未来图像、NaN、重复和乱序历史不会被钳到
+最新位姿。非 exact 图像必须同时允许 interpolation 与 scan reuse，否则拒绝；
+不存在“只插值位姿却仍使用左帧点云”的隐式路径。候选 scan 仅限前一/当前 scan、
+年龄 0.10 s、dp≤0.10 m、dr≤0.02 rad，每个 scan sequence 最多捐赠一次。
+选中的 FrameData 在锁内复制；点不足 10 个时不会标记为已用。
+
+旧 `FV_vio_cyc4` 的 41 个 gap 中 38 个在 5 ms 内没有对应成功 LIO cut，典型差
+约 99.84 ms；没有证据支持整体修改 +0.1 s 图像偏移。新 run 写
+`vio_match_trace.csv`，同一等待图像可能尝试多次，因此图像级统计必须按
+`image_stamp` 去重，原始行数另存。
+
+同 binary 的 `FVIO_matchbase90b`/`FVIO_matchcand90` 均为 0.5×、180 墙钟秒，
+LIO 覆盖 88.3/89.2 s且健康。去重后：
+
+- base：687 个图像 stamp，357 exact、318 `interpolation_disabled`、
+  11 empty-history、1 waiting；
+- candidate：672 个 stamp，378 exact、181 `bracket_gap_too_large`、
+  101 `no_bounded_unused_scan`、2 reused_scan、9 empty-history、1 waiting。
+
+两次复用的图像/scan 差约 99.84 ms，dp 最大 2.332 mm、dr 最大
+3.339e-4 rad，scan sequence 唯一。**安全兜底确实生效，但只直接恢复 2 张；
+主要瓶颈仍是上游 LIO 大间隙和合格 scan 不足**，不是靠放大 gap 或无限复用
+就能宣称解决。
+
+#### 地标一致性审计与复现
+
+`analyze_improvements.py` 从去重 landmark 行计算 host 年龄、scale/depth 交叉
+分层、obs/id、rho 相对变化、same-host rho、track fail 和 depth KF 计数；
+`landmark_examples.py` 输出代表 ID 的 host/rho/光轴 z 历史。以
+`FCUR_finalbase90` 为例，3,924 行、1,870 个 ID，host 年龄中位 0.200 s、
+P90 1.070 s、max 4.300 s；scale 有效 2,842、无效 1,082；单例 landmark
+1,001 个。投影/behind/photometric 失败分别为 22,505/22,854/7,392。
+
+调用链核实 `factor_host_stamps_` 按 host KF ID 缓存；reanchor 更新
+`lm->host/bearing/rho` 后查询新 host，`next_lm_id` 从不清零，未发现 ID 复用
+或旧 host stamp 错配。同一 host 内部分 rho 有较大变化，并与高 photometric
+cost、优化和边缘化时段重合；这是 BA 逆深度稳定性问题的线索，不是已证实的
+缓存缺陷。没有独立 map-rebuild 事件时不虚构前后对照，也未实施无证据的
+BA/边缘化重写。
+
+复现/汇总命令（在 WSL 中执行）：
+
+```bash
+OUT=/home/ywj/slam_data/output/fl2_c_vio_improvements_20261208
+python3 "$OUT/tools/analyze_improvements.py" "$OUT"/runs/FCUR_* "$OUT"/runs/FVIO_*
+python3 "$OUT/tools/landmark_examples.py" "$OUT/runs/FCUR_finalbase90"
+
+# retry-only；depth 组把最后一个参数改为 init_only：
+bash "$OUT/tools/run_c_sequence.sh" FCUR retry90 true off 216
+
+# VIO 候选（base 把两个 true 改为 false，使用新的 run tag）：
+RMW_IMPLEMENTATION=rmw_cyclonedds_cpp PLAY_SECONDS=180 START=0 RATE=0.5 \
+CPUS=4,5,6,7 ENABLE_VIO=true VISUAL=none INJECT=false SAVE_RGB=false \
+RETRY_ENABLED=false C_EXTERNAL_DEPTH=off \
+VIO_INTERPOLATION=true VIO_SCAN_REUSE=true \
+bash "$OUT/tools/run_group.sh" FVIO matchcand90 216
+```
+
+回退：`RETRY_ENABLED=false`；`C_EXTERNAL_DEPTH=off` 且将
+`depth.use_external_metric` 设为 false；`VIO_INTERPOLATION=false`、
+`VIO_SCAN_REUSE=false`。所有新增诊断 CSV 只写各自 run 目录。无真值，本轮没有
+ATE/精度排名，也没有把 applied factor、新点或 PCD 数量当作精度收益。
 
 ### FL2 LIO + C 图像修正的彩色 PCD（2026-12-07）
 
