@@ -1,0 +1,185 @@
+# 方案 A 轻量化、调试开关与缺陷修复 - 实施计划
+
+## Task 1: 冻结现场、建立隔离验证入口与基线
+- **Status**: `completed`
+- **Completion Evidence**:
+  - WIP patch、HEAD、子模块状态、文件 SHA256 和环境信息保存于 `/home/ywj/slam_data/output/a_lightweight_20261205/`。
+  - `taskset -c 8-13` 探针返回 affinity 8-13；隔离脚本 `run_isolated.sh` 已建立，attempt 独立目录且不覆盖历史。
+  - Retail/Bright FL2 参照已定位并完成初步 ATE/RPE 基线计算；Bright 最大误差与参考跳变待最终健康检查报告。
+- **Priority**: high
+- **Depends On**: None
+- **Description**:
+  - 保存当前 A 三处 WIP diff、`tools/run_livo_retail.sh` diff 和子模块状态到本次 attempt 目录；不回退、不覆盖。
+  - 在仓库外临时目录建立本轮验证脚本/分析脚本，输出到独立的 `a_lightweight_<timestamp>` attempt，不使用会删除旧结果的 `FORCE`。
+  - 所有本轮进程使用 `taskset -c 8-13`；记录节点及全部线程 affinity、CPU 模型、负载、commit/diff hash 和关键参数。
+  - 读取既有 Retail/Bright FL2 轨迹，完成时间范围、跳变、坐标和异常帧健康检查；锁定基准版本与共同时间支持。
+- **Acceptance Criteria Addressed**: AC-7, AC-9, FR-12
+- **Test Requirements**:
+  - `rule` TR-1.1: 启动空负载探针后，脚本及其子进程 affinity 均为 8-13；连续采样无越界，其他进程 affinity 不变。
+  - `rule` TR-1.2: attempt 目录包含 WIP patch、manifest、bag/FL2 路径与 SHA256（大 bag 可只记录大小和修改时间）、命令行和环境信息。
+  - `rubric` TR-1.3: FL2 参照可用性；scale 1-5；1=时间/坐标不可比，3=可比较但有少量离群帧，5=时间一致且异常段可明确识别；threshold >=3，异常帧列表与处理规则写入 metrics。
+- **Notes**: 不修改 `run_one.sh`；若使用现有脚本，只通过外部 `taskset` 包装并确保其 bag/record 子进程同集合，否则使用本轮独立入口。
+
+## Task 2: 统一 debug 与运行档位配置
+- **Status**: `completed`
+- **Completion Evidence**:
+  - 已加入 runtime.mode、debug 总/子开关、color.enable_output、runtime.cpu_set；WCM/DBGCOLOR/DBGACC、texture dump、视觉/退化/光度/纹理/彩色摘要与耗时均受对应开关控制。
+  - 发现并修复 YAML 重复 inject 键导致的覆盖歧义；retail_lio.yaml 的 A/B 视觉块已移除，验证副本也剥离视觉块。
+  - `retail_production_final_smoke_20261205_130150`：最终二进制 exit_rc=0，视觉帧=0，日志无彩色逐帧摘要/退化首帧/WCM；`retail_visual-debug_perf2_20261205_123513` 证明总开关+visual 打开后诊断恢复。
+  - `config_reject_test.sh`：inject/reinject 同开 rc=2；非法 mode 由 main 捕获并返回 2。
+- **Priority**: high
+- **Depends On**: Task 1
+- **Description**:
+  - 在 `VisualPipelineOptions` 和 app 参数加载中加入 `debug.enable`、`debug.visual`、`debug.pose`、`debug.texture_dump`、`debug.timing` 与 `runtime.mode`、`runtime.cpu_set`、`color.enable_output`。
+  - 将 WCM/DBGCOLOR/DBGACC 环境变量探针、texture dump、逐帧视觉诊断、位姿对比和耗时输出置于总开关及对应子开关下；保留限频警告和启动/退出必要状态。
+  - 处理现有 `texture_refine`/`fl2_compat` WIP：原样保留，不扩展；其新增高频日志归入 `debug.visual`，实验参数默认 false。
+  - 移除或门控只为调试存在的 `result.traces` 构造与全量诊断遍历；不改变特征 ID、跟踪状态和深度关联结果。
+  - 更新 A 的 YAML 明确 production 默认值与回放 `max_age_sec=0`、`clock_calib_en=false`；保留实时配置的独立覆盖入口。
+- **Acceptance Criteria Addressed**: AC-1, AC-2, AC-6, NFR-5
+- **Test Requirements**:
+  - `rule` TR-2.1: debug 总开关 false 时，即使子开关/dump 路径/timing 非默认，也无 WCM/DBG 输出和转储文件。
+  - `rule` TR-2.2: `runtime.mode` 非法值启动失败；production 不调用视觉定位模块；visual-debug 保留原诊断能力。
+  - `rule` TR-2.3: Retail/Bright 回放参数快照中 `image.max_age_sec=0`、`clock_calib_en=false`，图像不因墙钟龄期被丢弃。
+- **Notes**: 参数命名使用现有 `super_livo_visual.` 前缀；在启动日志打印实际生效的 mode/debug/inject/reinject/cpu_set。
+
+## Task 3: 修复视觉更新、互斥与 ESKF 注入一致性
+- **Status**: `in_progress`
+- **Completion Evidence**:
+  - 空/NaN/不足 min_constraints 的 H/b 已拒绝；待注入修正只在 ESKF inject 启用时生成。
+  - `visual_a_app.cpp` 的注入回调固定目标 `T_target=Rd*R_ref/p_target=Rd*p_ref+td`，每轮以当前状态重算剩余误差；不是复用首轮 r。
+  - 真实 `LI2Sup::ESKF::UpdateObserve` 测试 `/home/ywj/p2_tmp/a_lightweight/eskf_real_iteration_test.cpp`：当前构建 liblio 下，观测主导 P=0.01 时 4/8 次迭代平移误差 0.125 mm、旋转 0.00152°；强先验 P=1e-8 时部分修正且 4/8 次一致；全部有限。复用首轮残差的反例 8 次平移误差达 0.346 m。
+  - inject/reinject 同开已验证返回码 2。尚未构造真实视觉接受帧的端到端注入回放；时间补偿仍是最近位姿/近似，不宣称完整实测通过。
+- **Priority**: high
+- **Depends On**: Task 2
+- **Description**:
+  - 将有效块数量传入更新层；少于 `min_constraints`、H/b 非有限、求解失败或修正非有限时均拒绝，不产生 `inject_pending_`。
+  - `inject` 与 `reinject` 建立明确互斥：默认 false；同时 true 时拒绝启动（优先），不允许双重应用。
+  - 修改 A 的 `ExternalObserve`：优先使用固定信息项/固定残差的 `UpdateObserve` 路径，或保存固定目标位姿并在迭代中计算当前状态到该目标的误差；禁止每轮把同一个左增量再次乘到已更新状态。
+  - 保持 Super-LIO 公共 ESKF 数学不变，除非验证证明 A 侧无法实现；如必须改子模块，单独记录最小 diff 并重建两个工作区。
+  - 为注入增加一次性诊断计数（仅 debug 开启时逐帧），正常退出输出接受/拒绝/过期统计。
+- **Acceptance Criteria Addressed**: AC-3, AC-4, AC-9
+- **Test Requirements**:
+  - `rule` TR-3.1: 空 blocks、不足 min_constraints、NaN H 时 `accepted=false`、无待注入修正。
+  - `rule` TR-3.2: 纯平移/纯旋转固定目标测试在 4 与 8 次迭代后均满足 2 mm/0.2°容差，且无 NaN。
+  - `rule` TR-3.3: inject/reinject 同开时按约定启动失败；单独开启时另一个不会重复生效。
+  - `rubric` TR-3.4: 数学口径审查；scale 1-5；1=残差随迭代重复施加，3=固定观测一致但时间补偿仍近似，5=固定观测、时间基准和坐标系均有测试与注释；threshold >=4。
+
+## Task 4: 修复位姿缓存、轨迹输出与时间源解耦
+- **Status**: `in_progress`
+- **Completion Evidence**:
+  - 原始 LIO 曝光位姿是绝对修正参照；超过 `last_odom_stamp+0.15 s` 拒绝，位姿查询失败不再以单位矩阵进入投影。
+  - `correction_cache_` 保存绝对修正：首节点前单位、节点间 slerp/线性、末节点保持、按时间戳去重排序；原始 `pose_cache_` 不被改写。
+  - `T_wl_solve` 统一用于深度/T_wc/dx：reinject 查修正缓存，普通模式含 pose_offset_，inject 用当前 LIO；未接受帧保留 solve，接受后绝对修正写为 `T_out*T_lio_raw^-1`，inject 增量写为 `T_out*T_solve^-1`，pose_offset_ 也保存绝对偏移而非本次 dx。
+  - `flush` 在 color_output=false 时跳过不存在的彩色 barrier，避免 30 s 空等（独立审查发现，已修复）。
+  - `/home/ywj/p2_tmp/a_lightweight/pose_cache_regression.cpp` PASS，覆盖插值、>0.5 s 空洞、clamp、首节点前不追溯、旋转/平移修正、乱序去重。
+  - 最终 production 同 run 的 lio/visual TUM：Retail 1312、Bright 657 共同样本最大位置差均为 0、非零差 0。尚未完成 `color.use_own_odom` 开关对照的端到端同帧验证，也未用真实接受帧验证修正累计。
+- **Priority**: high
+- **Depends On**: Task 3
+- **Description**:
+  - 视觉基准查询始终使用明确的 LIO/修正轨迹，不受 `color.use_own_odom` 影响；无足够样本、间隔超限或时间倒退时跳过视觉帧。
+  - 回灌采用按时间戳的修正样本/修正量查询，不覆盖时间差不匹配的 `back()`；若保留缓存裁剪，保证插值顺序和时间单调性。
+  - 分离 `savePose` 的 LIO 与 visual 输出：默认分别命名 `lio_<seq>.tum`、`visual_<seq>.tum`；兼容旧配置时至少明确当前文件内容，不能把 LIO 写成 A own。
+  - 原始 LIO 轨迹在 production 下与 visual 相同；修正轨迹只在实际接受更新后变化。
+  - 检查图像时间戳与位姿时间域，禁止失败时以单位矩阵参与深度投影。
+- **Acceptance Criteria Addressed**: AC-5, AC-6, AC-9
+- **Test Requirements**:
+  - `rule` TR-4.1: 构造两个 LIO 样本及中间图像时刻，验证查询使用插值；无效空洞返回 false 且视觉更新被跳过。
+  - `rule` TR-4.2: 接受修正后，时间不匹配的最新 LIO 样本不被改写；`color.use_own_odom` 改变不影响同一视觉帧的 T_wc。
+  - `rule` TR-4.3: 两个 TUM 文件的时间戳、位姿来源和行数符合定义；production 下差异 ≤AC-2 容差。
+
+## Task 5: 精简主链路、重复复制与落盘负担
+- **Status**: `in_progress`
+- **Completion Evidence**:
+  - production 视觉帧/接受/约束计数均为 0；world cloud 与退化签名不复制提交；dense 点云按 move 接口提交，depth local map 只保存指针。
+  - LIO-only：`..._122215` 60 s 窗口彩色全 0、exit 0、RSS 285.7 MB；当前库 `retail_production_lioonly_final_20261205_140328` 再次验证 exit 0、无 flush 超时、彩色/PCD 全 0、RSS 265.0 MB（本轮 bag 播放有发现延迟，仅作退出/早退证据）。
+  - 完整 production：Retail final3 RSS 601.8 MB、约 8.50M 点；Bright final3 RSS 588.9 MB、约 4.18M 点。全量彩色地图仍驻留内存，未做前缀释放/流式合并。
+  - 彩色库不同步修复后：`bright_production_colorfix1_20261205_164117` 为 8.804M 点、RSS 696.0 MB；`retail_production_colorfix1_20261205_164554` 为 17.447M 点、RSS 874.9 MB。Retail 点数/RGB 统计已接近官方 18.903M 点彩色图，不能再沿用 600 MB 作为当前完整彩色模式结论。
+  - 本轮未保留新的内存优化：曾把 `adaptive_rgb/adaptive_valid` 改为按需分配，但写点处仍访问 `adaptive_valid[cp_index]`，关闭自适应时造成首帧越界 SIGSEGV；GDB 栈定位到 `accumulateColoredMap` 后已完整恢复原长度分配。depth buffer 容量复用也一并回退。最终代码不包含这两项实验优化；事故 attempt 为 `lightopt1`/`adaptopt1`，不得作为通过证据。
+  - 未完成修改前后逐点颜色集合等价对比；本轮只证明主链路默认关闭与轨迹一致，不宣称颜色数学逐点不变。
+- **Priority**: medium
+- **Depends On**: Task 2, Task 4
+- **Description**:
+  - production 下不创建/不调用 depth/reproj/gate/update 重计算；保留对象构造或按需延迟初始化以降低改动风险。
+  - 为 `color.enable_output=false` 增加早退：不做彩色图像镜像、点云复制、中位/去重/地图累积、NN 和 PCD 输出；LIO odom 与必要输入统计不受影响。
+  - 去掉 A app 对 dense 点云的冗余遍历/复制，尽量使用 `const auto&` 或移动接口；核实并只保留一个 `onDenseCloud` 数据来源，不改变时钟标定所需调用。
+  - `setLocalMap/setSweep` 避免按值复制大向量；无视觉定位时不缓存 world cloud。
+  - 未染色/高光/NN/中位/密度滤波/PNG/JPG 均按需开启；默认 production 只保留用户明确需要的彩色主图和低频必要日志。
+  - 评估分片模式下释放已写盘前缀；若改动风险高，本轮只报告内存占用，不强行改变最终合并图语义。
+- **Acceptance Criteria Addressed**: AC-2, AC-10, NFR-1
+- **Test Requirements**:
+  - `rule` TR-5.1: production 的 KLT/深度/重投影调用计数为 0；`color.enable_output=false` 时彩色地图计数和 PCD 文件为 0。
+  - `rule` TR-5.2: 相同输入下着色结果与修改前逐点一致（允许线程调度导致的地图点顺序差异，按体素/坐标集合比较），证明精简未改变颜色数学。
+  - `rubric` TR-5.3: 轻量化效果；scale 1-5；按 AC-10 的 80% 视觉算法耗时下降、输入丢弃不增加和内存改善证据评分；threshold >=4。
+
+## Task 6: 增加最小回归测试并完成 Release 构建
+- **Status**: `completed`
+- **Completion Evidence**:
+  - Release 单目标 `cmake --build build/super_livo_visual_a --target visual_a_app -j1` 成功并 install；`GetDiagnostics` 对修改 app/pipeline 返回 0 诊断，`git diff --check` 通过。final5 时 app SHA256 `25f4f5f5ac63a6eadd04e4f4cb5525baa404b3a6343c884d35282564a8eec364`；后续颜色库 Stats/原始图采样构建后，rawdist1 使用 app SHA256 `73636f4f42d139b848478314c487cfac3eaf631bfd9fdfda64ab17ffe2f6ab0e`、colorizer SHA256 `f9831fefd438d1bebc9acb16853d01a53071edb208794e1905341d2cddec858e`。为避免扩大 `ColorizerPipeline::Options` 的 ABI，畸变系数最终改为 `process` 的可选指针参数；最终重建 app SHA256 `64845b138c5b4d1267b01f38454b705698cfe701af79377bc8ab9cff976b2c40`、colorizer SHA256 `7a5158263eadc90861232b2e6618f639e593c9b814cf6e1bdbd8f3cb9a1883e2`。最终库同时导出四参数、旧五参数和新六参数 `process` 符号；`finalverify1` 在旧五参数版本上 exit 0、286 帧/3.806M 点，最终六参数版本重编译/回归通过，但尚未再做完整回放。
+  - 仓库外测试：`regression`（CPU 集合、空/NaN 约束、Jacobian）PASS；`pose_cache_regression` PASS；`eskf_real_iteration_test` PASS；`rawdist_regression` 对 6 个投影点验证 OpenCV `projectPoints` 畸变像素取色 PASS。
+  - 测试均不依赖 bag/网络/GPU；ESKF 测试链接当前 `third_party/Super-LIO/build` 的真实 liblio/basic。
+- **Priority**: high
+- **Depends On**: Task 3, Task 4, Task 5
+- **Description**:
+  - 在仓库外或现有测试基础设施中增加小型 C++ 数值测试，覆盖空约束、位姿插值、外参/左扰动 Jacobian 和固定目标更新；不引入新测试框架依赖。
+  - 使用 Release、`MAKEFLAGS=-j2 --parallel-workers 1` 或适合 6 核集合的并行度构建主工作区，避免 OOM；若改 Super-LIO，则同步构建子工作区。
+  - 运行测试与 `GetDiagnostics`/编译警告检查；记录实际二进制时间和 build 类型。
+- **Acceptance Criteria Addressed**: AC-3, AC-4, AC-5, NFR-2
+- **Test Requirements**:
+  - `rule` TR-6.1: 所有新增测试通过；Release 构建返回 0，无新增错误级诊断。
+  - `rule` TR-6.2: 测试不依赖真实 bag、网络、ROS DDS 或 GPU，可在 CPU 上重复执行。
+
+## Task 7: Retail 与 Bright 隔离回放及迭代修复
+- **Status**: `completed`
+- **Completion Evidence**:
+  - 当前最终库 Retail `retail_production_final5_20261205_141046`：exit 0，1309 着色帧，8,485,384 点，输入/排队丢弃 0，RSS 600.2 MB；ATE RMSE 0.0349 m、P95 0.0525 m，RPE5 0.0261 m；1312 TUM 样本，最大空洞 3.200 s，无时间倒退；LIO/visual 1312 共同样本位置差 0；first10s ATE 0.00174 m，initial10s-align-full 0.475 m。
+  - 当前最终库 Bright `bright_production_final5_20261205_141557`：exit 0，657 着色帧，4,372,470 点，输入/排队丢弃 0，RSS 559.1 MB；ATE RMSE 0.0226 m、P95 0.0392 m，RPE5 0.0302 m；657 TUM 样本，最大空洞 0.109 s，无时间倒退；LIO/visual 657 共同样本位置差 0；first10s ATE 0.01046 m，initial10s-align-full 0.0716 m。
+  - 此前完整 production 证据（final3/final4，用于跨跑范围）：
+    - `retail_production_final3_20261205_131014`：exit 0，1311 着色帧，8,497,111 点，输入/排队丢弃 0，RSS 601.8 MB；ATE SE(3) RMSE 0.0392 m、P95 0.0579 m，RPE5 RMSE 0.0277 m、RPE20 0.0506 m；最大速度 1.123 m/s、最大帧旋转 5.473°；1314 TUM 样本，最大空洞 3.200 s（1 次 >0.5 s，≤5 s），无时间倒退。
+    - `bright_production_final4_20261205_132037`：exit 0，657 着色帧，4,374,031 点，输入/排队丢弃 0，RSS 559.9 MB；ATE SE(3) RMSE 0.0210 m、P95 0.0392 m，RPE5 0.0303 m、RPE20 0.0285 m；657 TUM 样本，最大空洞 0.109 s，无时间倒退。
+  - 两 run 全部采样线程 affinity=8-13，liblio/libbasic 来自 frozen_libs，manifest 记录 HEAD/diff hash/二进制 SHA；FL2 仅作参考轨迹而非绝对 GT。
+  - 指标口径更正：`initial10s` 是“用前 10 s 估计 SE(3) 对齐后评估全程”，不是前 10 s 自身误差。Retail final4 的 initial10s=1.643 m（跨跑 0.75–3.55 m），但 `first10s_ate` RMSE 仅 0.00174 m；前者反映短初始段对齐外推的弱可观性/后续偏差，不能解读为初始段本身漂移数米。Bright final4 initial10s=0.0509 m、first10s_ate=0.0103 m；FL2 本身有速度尖峰。
+  - visual-debug 60 s 窗口 `perf2`：594 视觉帧、71,493 约束、接受 0；前端约 1.3–3.9 ms、深度约 1.8–11 ms、合计 4.2–15.1 ms，均为 tracking-only，不含重投影/更新开销。视觉修正的收益和真实 inject 端到端效果仍未证明。
+  - 2026-12-05 后续清晰度排查：colorfix1 的 Bright ATE SE(3) RMSE 0.02106 m、P95 0.03943 m、RPE5 0.02936 m，Retail 分别为 0.03922 m、0.05774 m、0.02775 m；LIO/visual 同 run 轨迹一致。5 cm 体素内 RGB std：Bright 8.437（11 月基线 8.192）、Retail 13.049（官方彩色图 12.60–12.63），说明颜色覆盖/统计已恢复，但该指标不能证明文字无重影。
+  - Bright 40–45 s 单变量短包：`rawdist1`（逐点原始图畸变采样）5.808M 点、exit 0、 assigned 约 11.4–11.8k/帧，OpenCV 投影回归 PASS；目视与整图 remap 同级，默认仍 false。`time001`/`time020` 将 `img_time_offset` 改为 0.0/0.2，均造成明显文字错位和体素 RGB std 升高（12.96/13.91，对照同段约 8），故保留 0.1。`photoema1` 帧间光度精修在运动段累计到 20–30 mrad、近 0.1 m 平移，保持默认关闭。离线 1/2 cm 首末体素选择会使点数降至 2.17M/0.62M 并产生孔洞，不作为默认去模糊手段。
+  - 历史 11 月 Bright 轨迹与当前 production 在运动段存在约 1–2° 姿态差、数厘米平移差；不同次当前回放之间通常仅约 0.02–0.08°。因此不能把历史某一版的观感直接当成同一条轨迹上的颜色算法差异，后续应优先做固定位姿/单帧颜色对照或改善 LIO 帧间一致性。
+  - 2026-12-05 深夜彩色特征-位姿实验（默认仍 `color.feature_pose_refine=false`）：production 增加独立 KLT/深度/固定世界锚点层，不运行重投影更新、退化门控或 ESKF 注入，不做回环/位姿图。首帧只建参考；后续检查固定锚点深度冲突、焦距归一化重投影和 11×11 patch NCC；留出集需同时满足 RMSE 上限、相对/绝对改善和训练集不恶化，旋转-only 为默认，顶到限幅的解拒绝。
+  - 关键时间链修复：早期路径把“最新 LIO 旧样本”以 `clamp_future=true` 写到曝光时刻，再由相机缓存跨帧插值；即使修正被拒绝，也会造成系统错色。`bright_production_gate1_20261205_222133` 仅 6 接受/370 帧，但 5 cm RGB std=12.62，而 `gatebase1_20261205_223051`=7.72。修复为严格 LIO 区间查询、短暂排队补算（≤1 s、≤12 帧、保持顺序）、彩色端按曝光时间精确取本帧结果，缺失时回退同刻 LIO；旧 visual-debug 插值语义不变。`timefix1` RGB std=7.75、0 超时；`pending2_20261205_225557` 385/385 绑定、89 接受/296 拒绝、0 位姿/排队丢弃，RGB std=7.733，LIO/visual 385 个共同时间戳差 0。
+  - `retail_production_finalpose1_20261205_230421`（130 s 窗口）：exit 0，1255 彩色位姿帧、383 接受/872 拒绝，1254 着色帧、3 次等待位姿超时，PCD 16,699,611 点；LIO/visual 1257 个共同时间戳位置差 0、视觉定位接受/约束仍 0。相邻接受帧（≤0.15 s）修正变化 P50/P90/P95/max：Bright pending2 为 0.100/0.182/0.220/0.352°（45 对），Retail 为 0.157/0.274/0.340/0.481°（179 对）。同代码同长度 `finalbase1_20261205_230952`：1253 着色帧、同样 3 次 LIO 空洞超时、16,687,271 点，LIO/visual 1256 个共同时间戳差 0；开启/关闭的 5 cm RGB std 分别为 12.8210/12.8223，差异可忽略。Retail 回访门店同视角渲染均可见多套招牌/玻璃文字边缘且目视基本相同，故未证明重影消除或高频位姿真实恢复，不开启默认值，也不继续扩大为全局 landmark/回环优化。
+  - 本轮最终库 SHA256：`libsuper_livo_visual_a_pipeline.so=a29c3b53c8614db0be77c4223652c5ccf3870caaa16a5a1e34769a85f521fff5`、`visual_a_app=d3be0dfdd1c9ebdd7e0cb8afb0cae104b22974e07dc86c822ba3276f5e9c8848`、`libpointcloud_colorizer.so=7a5158263eadc90861232b2e6618f639e593c9b814cf6e1bdbd8f3cb9a1883e2`。仓库外合成扰动测试 6DoF 与旋转-only 均 PASS（旋转误差 <0.03°，6DoF 平移误差 <5 mm，旋转模式光心位移 0）。最终线程归属修正后的 `bright_production_finalsmoke1_20261205_232232` exit 0，234 帧绑定、53 接受/181 拒绝，位姿/排队丢弃 0，flush 正常。
+  - 2026-12-06 SURF + RANSAC 对照实验（用户明确“先不考虑轻量”）：新增 `color.feature_backend=surf`、`surf_hessian_threshold/n_octaves/match_ratio/geometry_gate_px/max_features/ransac_px/min_matches/min_inliers/min_holdout`，默认后端仍为 klt、主开关 false。流程为当前帧 SURF/深度 → 描述子比例匹配上一帧世界点 → LIO 先验几何预筛 → 训练集 `solvePnPRansac` → 与 KLT 口径相同的限幅和留出验收；当前只做相邻帧，不是跨时刻回访地图。SURF 使用每帧检测序号，已禁止 `LidarDepthAssociation` 的 KLT feature-id recent-anchor 读写，避免不同特征共用错误旧深度。
+  - nonfree 环境：系统 OpenCV 4.5.4 无 xfeatures2d；在 `/home/ywj/p2_tmp/a_lightweight/surf_src` 克隆同版本 opencv/opencv_contrib，只构建 core/imgproc/features2d/flann/calib3d/video/imgcodecs/xfeatures2d，安装到 `/home/ywj/p2_tmp/a_lightweight/surf_install`。不能把实验头与 Debian `4.5d` 系统库混用（最小测试在 `cv::rectangle` 即 SIGSEGV），也不能只给 xfeatures2d 做 SONAME 兼容链接。实验构建统一使用该前缀，app 直接处理 BGR8/RGB8/MONO8 且不链接 cv_bridge；普通构建仍用系统 OpenCV + cv_bridge。复现：`cmake ... -DSURF_OPENCV_ROOT=/home/ywj/p2_tmp/a_lightweight/surf_install`，运行前 `SURF_COMPAT=/home/ywj/p2_tmp/a_lightweight/surf_install/lib`。
+  - 实测：`bright_production_surf2_20261206_013638` 未做几何预筛/限特征，~125–160 ms/帧，167 次绑定 0 接受、221 排队超时；`surf3_20261206_014728` 加入 600 点上限和 11.6 px 焦距归一化预筛后，292 次绑定 64 接受、95 排队超时，部分帧内点 80–160、holdout 4–6→2–4 px，但仍有大解被限幅拒绝。`surf4_20261206_015325` 修掉错误历史深度缓存，0.5x/45 s：217 次绑定、36 接受、0 排队/位姿超时，LIO/visual 214 个共同时间戳差 0。`retail_production_surf1_20261206_020204` 0.5x/150 s（约前 74 s 轨迹，未覆盖主要 80 s 后回访）：703 次绑定、132 接受，常见几何匹配 300–540、内点 170–360，快速段接受帧约 0.1–0.25°、4–28 mm；5 次 LIO 空洞超时、3 次排队丢弃，LIO/visual 692 个共同时间戳差 0，5 cm RGB std=12.4136。
+  - 完整回访对照：`retail_production_surfrev1_20261206_022828` 0.5x/270 s，exit 0，1309 个彩色位姿帧、299 接受/1010 拒绝，1300 个实际着色帧，3 次等位姿超时、2 次排队丢弃；LIO/visual 1304 个共同时间戳位置差 0，视觉定位接受/约束仍 0。PCD 17,279,528 点，5 cm RGB std=13.0489；532 条限频样本耗时 P50/P90/max=88.7/124.9/249.8 ms，RANSAC 内点 P50/P90/max=194/237/364，拒绝原因包括 holdout_ratio=74、correction_limit=94、few_geometry_matches=2。同代码同 OpenCV 的 `retail_production_surfrevbase1_20261206_023712`（`FEATURE_POSE=false`）exit 0，1303 个实际着色帧、17,330,518 点，同样 3 次等位姿超时和 2 次排队丢弃，1307 个共同时间戳位置差 0，5 cm RGB std=13.0243。t=946685563.3 同视角渲染中，两者招牌/玻璃文字重影目测基本相同，SURF 未见实质改善；不同次回放轨迹与覆盖并非逐点一致，因此这不是严格同轨迹 A/B，也不能据此声称定位精度或重影已经改善。当前 SURF 仅匹配相邻帧，不是跨时刻回访地图/回环；实验进程内仍可能由其他 ROS/PCL 依赖加载系统 `libopencv_core.so.4.5d`，不能声称 OpenCV ABI 完全隔离。
+  - 最终已恢复普通系统 OpenCV 构建：`SURF experiment backend disabled`，pipeline 不链接 xfeatures2d；本次复核 SHA256 `libsuper_livo_visual_a_pipeline.so=5f8525c44108178353a9eb3a5268650bf93dc9860d174b7efb7f75a806acbd4d`、`visual_a_app=fd9c0c952a473e5cff7153d321e572fa6686b4b9a0367421ffb30e3e4df825bc`。SURF 源码与可选 CMake 开关保留，默认 `feature_pose_refine=false`、`feature_backend=klt` 不变。
+  - 2026-12-06 重影五项归因实验（证据目录 `/home/ywj/p2_tmp/a_lightweight/ghost_evidence_rev3`）：① 门店固定区域 142 帧/254,378 点，多帧 P95–P5 法向厚度 13.96 cm、单帧中位 13.27 cm、层间均值 std 0.426 cm；同点跨帧投影去中位残差，相邻 250 对 med/P90=0.34/0.85 px，|dt|≤2 s 的 4,896 对 res_med 中位 1.36 px、res_p90 中位 3.01 px、较差对 16.85 px。说明招牌厚度主要来自真实凸起/单帧 footprint，跨时刻和少数差帧贡献局部切向重影，不能称“整体 LIO 米级漂移”。② 同点同图仅换取色位姿：KLT 基本零修正；SURF 接受帧最大像素差约 5.44 px，最差帧 RGB mean/P90=11.54/30.05、>15 占 19.94%；因果 EMA(τ=0.5 s) 后最差帧降至 4.53/10.68、6.22%，证明时间平滑可减轻颜色跳变但未证明消除地图重影。③ LOST t=484.299 当帧仍有 13,963 点上色并进入 A 地图，而 LIO map_write=false；`GHOST_DROP_T_RANGES` 实验开关可精确跳过该帧，默认不启用。相邻帧 NN 在 LOST 期未显示整体即刻崩溃，故是异常污染风险而非每次数米错图。④ bg 快照差在 10 m 的等效投影中位/P90/max=0.164/0.299/0.638 px，不是主因。⑤ 2×/splat/补洞改善颗粒和孔洞但不消除多套字边，渲染不是主因。补充局部直接光度精修（非完整 FL2 VIO）在目标段形成约 0.18° 的持续旋转修正，同点 RGB 变化均值约 6.0/255、P90 帧约 15.0/255；未做最终画质收益证明。
+- **Priority**: high
+- **Depends On**: Task 6
+- **Description**:
+  - 串行执行：LIO 对照、A production-color、A visual-debug（仅在需要验证修正时）；每个条件独立 attempt，固定 CPU 8-13、相同 bag/rate/落盘策略。
+  - 先 smoke 30-60 s 检查参数、图像覆盖、线程亲和性和退出，再跑完整 bag；若 1x 在 6 核上无法实时，使用记录的较低速率并做同速率对照。
+  - 计算 coverage、输入/输出帧数、队列丢弃、各阶段耗时、RSS、PCD 可读性和轨迹指标。
+  - 对发现的问题做最小修复并重跑受影响条件；不得通过删除异常时段、放宽所有门限或覆盖旧结果使指标“通过”。
+  - 对 FL2 坏帧保留原始结果与剔除规则敏感性；A 的异常时段必须保留。
+- **Acceptance Criteria Addressed**: AC-6, AC-8, AC-9, AC-10
+- **Test Requirements**:
+  - `rule` TR-7.1: 两数据集最终 production 均完整播放、正常退出、odom 覆盖 ≥95%、最大非预期空洞 ≤5 s、PCD/轨迹可读。
+  - `rule` TR-7.2: 每个 run 的全部本轮线程 affinity ⊆8-13，参数和版本可追溯。
+  - `rubric` TR-7.3: 按 AC-9 评分达到 >=4，且无新增跳变/持续单向漂移；若 visual-debug 不达标，记录为实验性不通过，production 仍可作为交付默认。
+  - `rubric` TR-7.4: 按 AC-10 评分达到 >=4，或明确列出未达到的内存目标及原因。
+
+## Task 8: 文档口径收敛与独立审查
+- **Status**: `completed`
+- **Completion Evidence**:
+  - 已更新 `solution_a_lightweight/README.md` 的 inject/reinject 默认值、互斥、production 语义、debug 开关、LIO/visual TUM 与修正缓存口径。
+  - 独立只读复查发现的拒绝帧丢失 pose_offset_、dx 基准不一致、pose_offset_ 被覆盖为本次 dx、LIO-only 等待彩色 barrier 均已修复并复核。最终结论：无仍可证实的 production 阻断；真实视觉接受帧的端到端 inject/累计效果未实测，Task 3/4 的完整 AC 仍不能标为全通过。
+- **Priority**: medium
+- **Depends On**: Task 7
+- **Description**:
+  - 仅更新现有 A README/配置注释中与实际行为不一致的 debug、mode、inject/reinject、轨迹文件和验证结论；不新建额外 Markdown 报告。
+  - 冻结最终 diff 与验证证据，交由全新上下文的只读审查者检查数学、线程、配置生效、兼容性和验收证据。
+  - 对审查发现建立 remediation issue，修复后重新构建/验证并发起新 Review。
+- **Acceptance Criteria Addressed**: AC-1 至 AC-10
+- **Test Requirements**:
+  - `rule` TR-8.1: README 中不再声称 A 默认仅 reinject 而实际可能 ESKF inject；参数名与代码一致。
+  - `rule` TR-8.2: 独立审查覆盖所有 AC，所有 actionable finding 均关闭或经用户明确取消；最终 review result=pass。
+  - `rubric` TR-8.3: 交付可复现性；scale 1-5；1=只有口头结论，3=有日志和指标但缺 diff/参数，5=diff、参数、CPU、覆盖率、轨迹和构建证据完整；threshold >=4。
