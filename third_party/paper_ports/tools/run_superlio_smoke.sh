@@ -6,6 +6,8 @@ BAG=${BAG:-/home/ywj/slam_data/lio_bag/livox_record_drone_1f}
 PLAY_SECONDS=${PLAY_SECONDS:-25}
 RATE=${RATE:-2.0}
 EPS=${EPS:-20.0}
+EPS_YAML=$EPS
+if [[ "$EPS_YAML" != *.* ]]; then EPS_YAML="${EPS_YAML}.0"; fi
 RUN=${RUN:-/tmp/paper_ports/runs/lio_${MODE}_$(date +%Y%m%d_%H%M%S)}
 mkdir -p "$RUN"
 set +u
@@ -29,7 +31,7 @@ cat > "$EXTRA" <<EOF
     paper.dalio.shadow_en: ${SHADOW:-true}
     paper.dalio.batch_en: false
     paper.dalio.suppression_en: false
-    paper.dalio.epsilon_d: ${EPS}
+    paper.dalio.epsilon_d: ${EPS_YAML}
     paper.map_diag_en: true
     paper.multimap.en: false
 EOF

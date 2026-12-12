@@ -24,7 +24,7 @@ run_one() {
       bin=$ORIGINAL_BIN
       root_dir=$ORIGINAL_ROOT
       ;;
-    port_off|port_aug)
+    port_off|port_row19|port_aug)
       bin=$PORT_BIN
       root_dir=$PORT_ROOT
       ;;
@@ -56,11 +56,13 @@ run_one() {
 EOF
   if [ "$variant" != original ]; then
     local aug=false rs_enable=false query_enable=false residual_enable=false
-    if [ "$variant" = port_aug ]; then
-      aug=true
+    if [ "$variant" = port_row19 ] || [ "$variant" = port_aug ]; then
       rs_enable=true
       query_enable=true
       residual_enable=true
+    fi
+    if [ "$variant" = port_aug ]; then
+      aug=true
     fi
     cat >> "$run/extra.yaml" <<EOF
     rs_trajectory:
@@ -97,6 +99,8 @@ EOF
   export ROS_DOMAIN_ID=193 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
   export RCUTILS_LOGGING_BUFFERED=0 ROS_LOG_DIR="$run/roslog"
   export LD_LIBRARY_PATH="$(dirname "$bin"):${LD_LIBRARY_PATH:-}"
+  if [ "${RS_DEBUG_LIDAR_GAP:-0}" = 1 ]; then export RS_DEBUG_LIDAR_GAP=1; fi
+  if [ "${RS_DEBUG_COVERAGE:-0}" = 1 ]; then export RS_DEBUG_COVERAGE=1; fi
 
   ros2 run demo_nodes_cpp parameter_blackboard --ros-args -r __node:=parameter_blackboard --params-file "$CAMERA" >"$run/blackboard.log" 2>&1 </dev/null &
   local bpid=$!
@@ -115,7 +119,31 @@ EOF
     --qos-profile-overrides-path "$QOS" --topics /livox/lidar /livox/imu /left_camera/image \
     --disable-keyboard-controls >"$run/play.log" 2>&1 </dev/null
   local brc=$?
-  sleep 2
+  if [ -f "$root_dir/Log/pcd/lidar_poses.txt" ]; then
+    cp "$root_dir/Log/pcd/lidar_poses.txt" "$run/lidar_poses.txt"
+  fi
+  if [ -f "$root_dir/Log/result/${SEQ_NAME:-Retail_Street}.txt" ]; then
+    cp "$root_dir/Log/result/${SEQ_NAME:-Retail_Street}.txt" "$run/evo_poses.txt"
+  fi
+  # A finished rosbag play process only means messages were published.  Wait
+  # until mapping diagnostics stop advancing so queued frames are not cut off.
+  local last_progress=-1 stable_rounds=0 current_progress=0 i
+  for i in $(seq 1 "${DRAIN_POLLS:-120}"); do
+    if ! kill -0 "$npid" 2>/dev/null; then break; fi
+    current_progress=$(cat "$run"/fl2_rs_frame_*.csv 2>/dev/null | wc -l)
+    if [ "${current_progress:-0}" -gt 0 ]; then
+      current_progress=$((current_progress - 1))
+    fi
+    if [ "$current_progress" = "$last_progress" ]; then
+      stable_rounds=$((stable_rounds + 1))
+    else
+      stable_rounds=0
+      last_progress=$current_progress
+    fi
+    if [ "$stable_rounds" -ge "${DRAIN_STABLE_ROUNDS:-3}" ]; then break; fi
+    sleep "${DRAIN_INTERVAL:-5}"
+  done
+  echo "$variant drain_progress=${current_progress:-0} stable_rounds=$stable_rounds"
   kill -INT "$npid" 2>/dev/null || true
   local i
   for i in $(seq 1 45); do kill -0 "$npid" 2>/dev/null || break; sleep 1; done
@@ -132,6 +160,10 @@ EOF
     mv "$f" "$run/"
     pcd_count=$((pcd_count + 1))
   done
+  [ -f "$root_dir/Log/pcd/lidar_poses.txt" ] && \
+    cp "$root_dir/Log/pcd/lidar_poses.txt" "$run/lidar_poses.txt"
+  [ -f "$root_dir/Log/result/${SEQ_NAME:-Retail_Street}.txt" ] && \
+    cp "$root_dir/Log/result/${SEQ_NAME:-Retail_Street}.txt" "$run/evo_poses.txt"
   {
     echo "play_rc=$brc"
     echo "node_rc=$nrc"
@@ -139,17 +171,20 @@ EOF
     echo "end_time=$(date -Is)"
   } > "$run/run_result.txt"
 
-  # Never label a map "augmented" just because the YAML requested it.
-  local activation_args=(--run "$run")
-  if [ "$variant" = port_aug ]; then
-    activation_args+=(--require-active)
-  elif [ "$variant" = port_off ]; then
-    activation_args+=(--require-inactive)
-  fi
-  if ! python3 "$(dirname "$0")/check_fl2_activation.py" "${activation_args[@]}" \
-      > "$run/activation_check.json"; then
-    echo "$variant ACTIVATION_CHECK_FAILED run=$run"
-    return 4
+  # Never label a port map "augmented" just because the YAML requested it.
+  # The original binary has no RS diagnostics stream.
+  if [ "$variant" != original ]; then
+    local activation_args=(--run "$run")
+    if [ "$variant" = port_aug ]; then
+      activation_args+=(--require-active)
+    elif [ "$variant" = port_off ] || [ "$variant" = port_row19 ]; then
+      activation_args+=(--require-inactive)
+    fi
+    if ! python3 "$(dirname "$0")/check_fl2_activation.py" "${activation_args[@]}" \
+        > "$run/activation_check.json"; then
+      echo "$variant ACTIVATION_CHECK_FAILED run=$run"
+      return 4
+    fi
   fi
   echo "$variant DONE play_rc=$brc node_rc=$nrc pcd=$pcd_count run=$run"
 }
