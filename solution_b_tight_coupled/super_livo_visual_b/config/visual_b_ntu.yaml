@@ -58,8 +58,6 @@
         reproj.max_pixel_error: 8.0
         reproj.sigma_pix: 1.5
         reproj.sigma_anchor: 0.05
-        update.prior_pos_sigma: 0.05
-        update.prior_rot_sigma: 0.02
 
         msckf.min_observations: 4
         msckf.max_track_length: 20
@@ -75,31 +73,12 @@
         photo.huber_delta: 1.0
         photo.max_intensity_error: 40.0
 
-        # 视觉注入：与仓库默认一致（已修好，可安全打开；收益判定见 yaml 注释）
+        # 单 ESKF 视觉因子：宿主负责 IMU 传播、先验与状态更新。
         update.enable: true
         est.visual_weight: 1.0
-        # 阶段2（放开信息上限）：原来 ratio=1.0 / pos_floor=0.02 让视觉最多只能
-        # 与 LiDAR 先验等权（cap = λmax(P⁻¹)），实际上视觉几乎改不动位姿。
-        # 这里放到 3 倍先验 + 5 mm 地板（退化时 10 倍 + 3 mm），仍保留绝对上限，
-        # 不会重演"一帧把协方差压到 1e-6"的塌缩。
         est.visual_info_ratio: 3.0
-        est.visual_rot_sigma_floor: 0.002
-        est.visual_pos_sigma_floor: 0.005
-        est.visual_info_ratio_degen: 10.0
-        est.visual_pos_sigma_floor_degen: 0.003
-        est.visual_pose_only: true
-        est.estimate_extrinsics: false
-        # 过程噪声要覆盖真实 IMU 噪声量级，否则协方差塌缩后（实测 σθ=0.0017 rad）
-        # 位姿先验（0.02 rad / 0.05 m）在信息形式更新里权重约 1e-4，几乎拉不动状态，
-        # 残余俯仰误差持续泄漏重力 → 速度自由漂移（实测 |v| 涨到 45 m/s、轨迹 km 级）。
-        est.gyro_noise: 0.01
-        est.acc_noise: 0.2
-        est.bias_gyro_noise: 0.0001
-        est.bias_acc_noise: 0.001
-        est.initial_covariance: 1.0
-
-        scheduler.enable: true
-        scheduler.max_pending: 3
+        est.visual_rot_sigma_floor: 0.005
+        est.visual_pos_sigma_floor: 0.01
 
         color.sync_max_offset: 0.05
         color.use_exposure_mid: true
@@ -109,7 +88,6 @@
         color.bilinear: true
         color.keep_best_quality: true
         color.min_quality: 0.2
-        color.use_own_odom: false
 
         pcd.save_dir: "/home/ywj/slam_data/pcd/ntu_b"
         # <=0 表示不做周期性落盘，只在退出时存一次：单线程 executor 下 4M 点落盘约 25 s，

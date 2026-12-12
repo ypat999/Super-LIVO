@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 // Matrix4d::inverse() 需要 LU 模块的 Inverse 求值特化，否则运行期无限递归。
 #include <Eigen/Geometry>
@@ -44,12 +45,41 @@ bool KeyframeManager::shouldCreateKeyframe(const Eigen::Matrix4d& T_wc, int trac
 void KeyframeManager::addKeyframe(const VisualKeyframe& keyframe) {
   keyframes_.push_back(keyframe);
 
-  // 滑窗裁剪：移除最旧关键帧，同时剔除只被它观测到的特征轨迹。
+  // 滑窗裁剪只移除关键帧索引。轨迹池还服务于非关键帧的连续跟踪，且关键帧的
+  // feature_ids 只是一份快照，不能据此无条件删除 tracks_。这里仅清理明确不再
+  // 被任何保留关键帧引用、并且超过 1 秒没有观测的轨迹；其余留给 updateTracks
+  // 按观测年龄统一淘汰，避免误删仍被新关键帧或当前帧使用的轨迹。
+  constexpr double kOrphanTrackMaxAgeSeconds = 1.0;
   while (static_cast<int>(keyframes_.size()) > options_.max_keyframes) {
     const VisualKeyframe removed = keyframes_.front();
     keyframes_.erase(keyframes_.begin());
+
+    std::unordered_set<int> retained_feature_ids;
+    for (const auto& retained_kf : keyframes_) {
+      retained_feature_ids.insert(retained_kf.feature_ids.begin(), retained_kf.feature_ids.end());
+    }
+
+    double latest_stamp = keyframe.stamp;
+    for (const auto& retained_kf : keyframes_) {
+      latest_stamp = std::max(latest_stamp, retained_kf.stamp);
+    }
+
     for (int feature_id : removed.feature_ids) {
-      tracks_.erase(feature_id);
+      if (retained_feature_ids.find(feature_id) != retained_feature_ids.end()) {
+        continue;
+      }
+      auto track_it = tracks_.find(feature_id);
+      if (track_it == tracks_.end() || track_it->second.observations.empty()) {
+        continue;  // 空轨迹的生命周期也交给 updateTracks，避免在关键帧路径误删。
+      }
+      const auto latest_obs = std::max_element(
+          track_it->second.observations.begin(), track_it->second.observations.end(),
+          [](const FeatureObservation& a, const FeatureObservation& b) {
+            return a.stamp < b.stamp;
+          });
+      if (latest_stamp - latest_obs->stamp > kOrphanTrackMaxAgeSeconds) {
+        tracks_.erase(track_it);
+      }
     }
   }
 }
@@ -102,18 +132,25 @@ void KeyframeManager::updateTracks(const std::vector<FeatureTrack>& tracks) {
   }
 }
 
-std::vector<FeatureTrack> KeyframeManager::constraintTracks(int min_observations,
-                                                            double min_parallax_deg) const {
+std::vector<FeatureTrack> KeyframeManager::constraintTracks(
+    int min_observations, double min_parallax_deg, double fx, double fy, double cx,
+    double cy) const {
   // 通过率通常远低于 100%（tracks_ 里大量是刚建立、观测数不足的轨迹），
   // 按 tracks_.size() 预留每次都要分配一份大缓冲并做深拷贝，改为小初值按需增长。
   std::vector<FeatureTrack> result;
   result.reserve(std::min<std::size_t>(tracks_.size(), 256));
   for (const auto& kv : tracks_) {
-    if (kv.second.readyForConstraint(min_observations, min_parallax_deg)) {
-      result.push_back(kv.second);
+    const auto& track = kv.second;
+    if (static_cast<int>(track.observations.size()) >= min_observations &&
+        track.parallaxDeg(fx, fy, cx, cy) >= min_parallax_deg) {
+      result.push_back(track);
     }
   }
   return result;
+}
+
+const std::unordered_map<int, FeatureTrack>& KeyframeManager::tracksById() const {
+  return tracks_;
 }
 
 KeyframeManager::TrackPoolStats KeyframeManager::trackPoolStats() const {

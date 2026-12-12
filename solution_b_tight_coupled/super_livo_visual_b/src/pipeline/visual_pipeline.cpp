@@ -2,6 +2,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 
 #include <algorithm>
 #include <chrono>
@@ -23,6 +24,7 @@
 #include <Eigen/Geometry>
 
 #include "super_livo_common/anisotropic_prior.hpp"
+#include "super_livo_visual_b/constraint/visual_factor.hpp"
 #include <Eigen/LU>
 
 namespace superlivo_b {
@@ -302,16 +304,19 @@ void probeHeaderSpan(ProbeAcc& acc, double& first, double& last, double stamp) {
 }  // namespace
 
 VisualPipeline::VisualPipeline(ParamSource& params,
-                               std::shared_ptr<ConstraintBridge> bridge)
-    : params_(params), bridge_(std::move(bridge)) {
+                               std::shared_ptr<VisualFactorMailbox> factor_mailbox)
+    : params_(params), factor_mailbox_(std::move(factor_mailbox)) {
   loadParameters();
   startWorkerThreads();
   // 启动自检：确认参数确实注入（分支式配置最容易静默失效）。
-  logf(LogLevel::kInfo,
-       "VisualPipeline 初始化完成：相机 %dx%d fx=%.2f fy=%.2f cx=%.2f cy=%.2f "
-       "img_time_offset=%.3f pcd=%s",
-       intrinsics_.width, intrinsics_.height, intrinsics_.fx, intrinsics_.fy,
-       intrinsics_.cx, intrinsics_.cy, img_time_offset_, pcd_save_dir_.c_str());
+  if (log_cb_) {
+    log_cb_(LogLevel::kInfo,
+            "VisualPipeline 初始化完成：相机 " +
+                std::to_string(intrinsics_.width) + "x" +
+                std::to_string(intrinsics_.height) + "，debug=" +
+                (debug_enable_ ? std::string("on") : std::string("off")) +
+                "，单 ESKF 迭代内视觉因子");
+  }
 }
 
 // ===========================================================================
@@ -429,6 +434,14 @@ std::string VisualPipeline::statsString() const {
 
 // ---- 日志 ----
 void VisualPipeline::logf(LogLevel level, const char* fmt, ...) const {
+  if (level == LogLevel::kInfo && !debug_frames_) {
+    // Performance probes are controlled by debug.perf, independently of the
+    // per-frame observation/feature logs. Format before the gate only for the
+    // literal prefix check; no observations are serialized here.
+    if (!(debug_perf_ && std::strncmp(fmt, "[PROBE-", 7) == 0)) {
+      return;
+    }
+  }
   char buf[2048];
   va_list args;
   va_start(args, fmt);
@@ -801,13 +814,19 @@ void VisualPipeline::shutdownAndSave() {
 
 VisualPipeline::~VisualPipeline() {
   shutdownAndSave();
-  probeReport();  // 收尾打一份完整探针汇总
+  if (debug_perf_) {
+    probeReport();  // 收尾打一份完整探针汇总
+  }
 }
 
 void VisualPipeline::loadParameters() {
-  // ---- 延时计时开关（仿 lio.eva.timer 口径；app 的 ParamSource 已带
-  //      super_livo_visual. 前缀，YAML/-p 用全名 super_livo_visual.timing）----
-  timing_en_ = params_.getBool("timing", false);
+  // ---- 统一调试开关：总开关关闭时，所有高频日志/转储/性能探针均关闭。 ----
+  debug_enable_ = params_.getBool("debug.enable", false);
+  debug_perf_ = debug_enable_ && params_.getBool("debug.perf", false);
+  debug_frames_ = debug_enable_ && params_.getBool("debug.frames", false);
+  debug_observations_ = debug_enable_ && params_.getBool("debug.observations", false);
+  debug_pose_csv_ = debug_enable_ && params_.getBool("debug.pose_csv", false);
+  timing_en_ = debug_perf_ && params_.getBool("timing", false);
   // ---- 相机内参与畸变（同方案 A，来自 camera_pinhole.yaml） --------------
   scale_ = params_.getDouble("scale", 0.5);
   intrinsics_.width = params_.getInt("cam_width", 640);
@@ -825,17 +844,7 @@ void VisualPipeline::loadParameters() {
   // 其状态本身就以 LiDAR 为 body，因此这里取单位阵即可（T_wi ≈ T_wl）。
   T_li_ = Eigen::Matrix4d::Identity();
 
-  // LiDAR 先验强度（D2）：先验越小越"信任" lio/odom，视觉修正越弱。
-  prior_pos_sigma_ = params_.getDouble("update.prior_pos_sigma", 0.05);
-  prior_rot_sigma_ = params_.getDouble("update.prior_rot_sigma", 0.02);
-  prior_vel_sigma_ = params_.getDouble("update.prior_vel_sigma", 0.25);
-  // 退化感知先验：退化方向松开、垂直方向收紧（详见头文件注释）
-  prior_directional_en_ =
-      params_.getBool("update.directional_prior_en", true);
-  prior_pos_sigma_healthy_ =
-      params_.getDouble("update.prior_pos_sigma_healthy", 0.005);
-  prior_pos_sigma_degen_ =
-      params_.getDouble("update.prior_pos_sigma_degen", 1.0);
+  // 只保留退化严重度映射，用于调整视觉因子的信息上限。
   // sev 对数映射标尺（本数据集实测）：健康段 cond_t≈25-40，必须映射为 sev≈0，
   // 否则先验在健康段就被无端松开一半（旧默认 10/100 使 cond_t=33 映射成 0.5）。
   // 完全退化（n_effect=0，cond=1e12）由 axes/active 硬触发直接置 1，不走该映射。
@@ -845,15 +854,6 @@ void VisualPipeline::loadParameters() {
       "gate.cond_hi", superlivo_common::DegeneracyScale{}.cond_hi);
   degen_timeout_ = params_.getDouble(
       "gate.degen_timeout", superlivo_common::DegeneracyScale{}.timeout_sec);
-
-  // 退化段守卫（Trust + 速度限幅）
-  guard_enable_ = params_.getBool("guard.enable", true);
-  guard_lio_jump_pos_ = params_.getDouble("guard.lio_jump_pos", 1.0);
-  guard_lio_jump_rot_ = params_.getDouble("guard.lio_jump_rot", 0.2618);
-  guard_sev_threshold_ = params_.getDouble("guard.sev_threshold", 0.9);
-  guard_vel_ratio_ = params_.getDouble("guard.vel_ratio", 1.5);
-  guard_vel_fallback_ = params_.getDouble("guard.vel_fallback", 3.0);
-  guard_vel_abs_cap_ = params_.getDouble("guard.vel_abs_cap", 3.0);
 
   // 默认值与官方 avia.yaml 一致（0.1 s），本数据集已通过 offset 扫描验证最优。
   img_time_offset_ = params_.getDouble("img_time_offset", 0.1);
@@ -906,6 +906,38 @@ void VisualPipeline::loadParameters() {
   lidar_visual_options_.max_pixel_error = params_.getDouble("reproj.max_pixel_error", 8.0);
   lidar_visual_options_.max_pixel_error_anchored =
       params_.getDouble("reproj.max_pixel_error_anchored", 60.0);
+  lidar_visual_options_.mismatch_pixel_error =
+      params_.getDouble("reproj.mismatch_pixel_error", 12.0);
+  lidar_visual_options_.mismatch_streak =
+      params_.getInt("reproj.mismatch_streak", 3);
+  lidar_visual_options_.mismatch_variance_scale =
+      params_.getDouble("reproj.mismatch_variance_scale", 4.0);
+  lidar_visual_options_.mismatch_global_fraction =
+      params_.getDouble("reproj.mismatch_global_fraction", 0.6);
+  lidar_visual_options_.recover_isolated_anchors =
+      params_.getBool("reproj.recover_isolated_anchors", false);
+  lidar_visual_options_.recover_unanchored_tracks =
+      params_.getBool("reproj.recover_unanchored_tracks", false);
+  lidar_visual_options_.refine_map_anchors =
+      params_.getBool("reproj.refine_map_anchors", false);
+  lidar_visual_options_.refinement_min_initial_error_px =
+      params_.getDouble("reproj.refinement_min_initial_error_px", 12.0);
+  lidar_visual_options_.refinement_retry_interval_s =
+      params_.getDouble("reproj.refinement_retry_interval_s", 1.0);
+  lidar_visual_options_.recovery_min_observations =
+      params_.getInt("reproj.recovery_min_observations", 4);
+  lidar_visual_options_.recovery_min_parallax_deg =
+      params_.getDouble("reproj.recovery_min_parallax_deg", 1.0);
+  lidar_visual_options_.recovery_max_fit_p80_px =
+      params_.getDouble("reproj.recovery_max_fit_p80_px", 4.0);
+  lidar_visual_options_.recovery_max_fit_max_px =
+      params_.getDouble("reproj.recovery_max_fit_max_px", 8.0);
+  lidar_visual_options_.recovery_max_holdout_px =
+      params_.getDouble("reproj.recovery_max_holdout_px", 5.0);
+  lidar_visual_options_.recovery_max_depth_m =
+      params_.getDouble("reproj.recovery_max_depth_m", 100.0);
+  lidar_visual_options_.recovery_variance_scale =
+      params_.getDouble("reproj.recovery_variance_scale", 4.0);
   // 测量噪声模型：没有它等价于 σ=1 px 且地图点无误差，一帧即可压塌协方差。
   lidar_visual_options_.sigma_pix = params_.getDouble("reproj.sigma_pix", 1.5);
   lidar_visual_options_.sigma_anchor = params_.getDouble("reproj.sigma_anchor", 0.05);
@@ -925,6 +957,10 @@ void VisualPipeline::loadParameters() {
   msckf_options_.use_nullspace_projection = params_.getBool("msckf.use_nullspace_projection", true);
   msckf_options_.sigma_pix = params_.getDouble("msckf.sigma_pix", 1.5);
   msckf_options_.sigma_track_pose = params_.getDouble("msckf.sigma_track_pose", 0.05);
+  msckf_options_.max_triangulation_error_px =
+      params_.getDouble("msckf.max_triangulation_error_px", 3.0);
+  msckf_options_.max_triangulation_depth_m =
+      params_.getDouble("msckf.max_triangulation_depth_m", 200.0);
   msckf_ = std::make_unique<MsckfConstraint>(msckf_options_);
 
   // ---- 光度约束 PhotometricConstraint（可选，默认关） ----------------------
@@ -940,40 +976,13 @@ void VisualPipeline::loadParameters() {
   photometric_ = std::make_unique<PhotometricConstraint>(photo_options_);
 
   // ---- 统一估计器 UnifiedEstimator ----------------------------------------
-  estimator_options_.enable_visual = params_.getBool("update.enable", true);
-  estimator_options_.visual_weight = params_.getDouble("est.visual_weight", 1.0);
-  estimator_options_.estimate_extrinsics = params_.getBool("est.estimate_extrinsics", false);
-  estimator_options_.gyro_noise = params_.getDouble("est.gyro_noise", 1.0e-3);
-  estimator_options_.acc_noise = params_.getDouble("est.acc_noise", 1.0e-2);
-  estimator_options_.bias_gyro_noise = params_.getDouble("est.bias_gyro_noise", 1.0e-5);
-  estimator_options_.bias_acc_noise = params_.getDouble("est.bias_acc_noise", 1.0e-4);
-  estimator_options_.initial_covariance = params_.getDouble("est.initial_covariance", 1.0);
-  // 视觉注入强度上限与信息耦合方式（详见 UnifiedEstimator::Options 注释）。
-  estimator_options_.visual_info_ratio = params_.getDouble("est.visual_info_ratio", 1.0);
-  estimator_options_.visual_rot_sigma_floor =
-      params_.getDouble("est.visual_rot_sigma_floor", 0.005);
-  estimator_options_.visual_pos_sigma_floor =
-      params_.getDouble("est.visual_pos_sigma_floor", 0.02);
-  // 退化时的视觉上限（LiDAR 已不可信，需让视觉真正接管）
-  estimator_options_.visual_info_ratio_degen =
-      params_.getDouble("est.visual_info_ratio_degen", 5.0);
-  estimator_options_.visual_pos_sigma_floor_degen =
-      params_.getDouble("est.visual_pos_sigma_floor_degen", 0.01);
-  estimator_options_.visual_pose_only = params_.getBool("est.visual_pose_only", true);
-  estimator_ = std::make_unique<UnifiedEstimator>(estimator_options_);
-
-  // ---- 延迟地图提交 MapCommitScheduler ------------------------------------
-  scheduler_options_.enable = params_.getBool("scheduler.enable", true);
-  scheduler_options_.max_pending = params_.getInt("scheduler.max_pending", 3);
-  scheduler_ = std::make_unique<MapCommitScheduler>(scheduler_options_);
+  visual_enabled_ = params_.getBool("update.enable", true);
+  visual_weight_ = params_.getDouble("est.visual_weight", 1.0);
+  quality_uses_residual_ = params_.getBool("reproj.quality_uses_residual", false);
+  // 信息上限在 app 的宿主 ESKF 注入侧读取；这里只控制因子生成与质量权重。
 
   // ---- 彩色点云 ColorizerPipeline（复用方案 A 的包） ----------------------
   colorizer_options_.intrinsics = intrinsics_;
-  // 着色轨迹源：默认 false=/lio/odom；true=统一估计器修正后的位姿（own_pose_cache_）。
-  color_use_own_odom_ = params_.getBool("color.use_own_odom", false);
-  // own 轨迹信任域（见 pushOwnPoseSample / 12.5）：残差超过上限按上限截断。
-  own_res_max_pos_ = params_.getDouble("color.own_res_max_pos", 0.5);
-  own_res_max_rot_ = params_.getDouble("color.own_res_max_rot", 0.035);
   // T_cl 在实现中的语义是 T_cw（作用于世界系点），逐帧变化，见 runColorizer。
   colorizer_options_.T_cl = Eigen::Matrix4d::Identity();
   colorizer_options_.sync.max_offset = params_.getDouble("color.sync_max_offset", 0.15);
@@ -991,6 +1000,8 @@ void VisualPipeline::loadParameters() {
   // 自建模式：map_gray_ 在 accumulateColoredMap 里随彩色地图累积（3 cm 体素 EMA）；
   // 两遍法：color.photo_anchor_pcd 非空时载入第一遍彩色地图，1 cm 体素、冻结不再更新。
   color_photo_map_anchor_ = params_.getBool("color.photo_map_anchor", false);
+  color_rotation_refine_enable_ =
+      params_.getBool("color.rotation_refine_enable", false);
   color_photo_anchor_pcd_ = params_.getString("color.photo_anchor_pcd", "");
   if (!color_photo_anchor_pcd_.empty()) {
     pcl::PointCloud<pcl::PointXYZRGB>::Ptr anchor(new pcl::PointCloud<pcl::PointXYZRGB>);
@@ -1030,6 +1041,33 @@ void VisualPipeline::loadParameters() {
   // 留空表示与 odom_topic 同源（旧行为）。订阅由 app 负责，这里只做提示。
   const std::string cam_odom_topic =
       params_.getString("color.cam_odom_topic", "");
+  color_map_uses_cam_pose_ =
+      params_.getBool("color.cam_pose_for_map", false) && !cam_odom_topic.empty();
+  const std::string reference_path =
+      params_.getString("color.reference_pose_csv", "");
+  if (!reference_path.empty()) {
+    std::ifstream ifs(reference_path);
+    std::string line;
+    while (std::getline(ifs, line)) {
+      if (line.empty() || line[0] == '#') continue;
+      std::replace(line.begin(), line.end(), ',', ' ');
+      std::istringstream ss(line);
+      double stamp, tx, ty, tz, qx, qy, qz, qw;
+      if (!(ss >> stamp >> tx >> ty >> tz >> qx >> qy >> qz >> qw)) continue;
+      const Eigen::Quaterniond q(qw, qx, qy, qz);
+      if (q.norm() < 1e-9) continue;
+      colorizer::PoseSample sample;
+      sample.stamp = stamp;
+      sample.T_wl = Eigen::Matrix4d::Identity();
+      sample.T_wl.block<3, 3>(0, 0) = q.normalized().toRotationMatrix();
+      sample.T_wl.block<3, 1>(0, 3) = Eigen::Vector3d(tx, ty, tz);
+      color_reference_poses_.push_back(sample);
+    }
+    std::sort(color_reference_poses_.begin(), color_reference_poses_.end(),
+              [](const auto& a, const auto& b) { return a.stamp < b.stamp; });
+    logf(LogLevel::kWarn, "彩色参考轨迹: %s（%zu 条，仅用于彩色）",
+         reference_path.c_str(), color_reference_poses_.size());
+  }
   if (!cam_odom_topic.empty()) {
     logf(LogLevel::kInfo,
          "相机位姿源: %s（点云世界变换仍用 odom_topic；订阅由 app 提供）",
@@ -1048,8 +1086,9 @@ void VisualPipeline::loadParameters() {
       params_.getInt("pcd.save_interval_frames", 0));
 
   // ---- E2 诊断落盘 --------------------------------------------------------
-  // 默认关闭；打开后只多写两个 CSV，不改变估计器输入输出。
-  e2_dump_enable_ = params_.getBool("e2.dump_enable", false);
+  // pose_csv 与 observations 分别控制位姿 CSV、像素观测 CSV；总开关关闭时
+  // 两者都不写。这里只做诊断，不改变估计器输入输出。
+  e2_dump_enable_ = debug_pose_csv_ || debug_observations_;
   e2_dump_dir_ = params_.getString("e2.dump_dir", "");
   if (e2_dump_enable_ && !e2_dump_dir_.empty()) {
     std::error_code ec;
@@ -1059,15 +1098,38 @@ void VisualPipeline::loadParameters() {
                    e2_dump_dir_.c_str(), ec.message().c_str());
     } else {
       const std::filesystem::path dir(e2_dump_dir_);
-      e2_pose_ofs_.open((dir / "e2_pose.csv").string());
-      e2_obs_ofs_.open((dir / "e2_obs.csv").string());
-      logf(LogLevel::kInfo, "E2 落盘开启: %s", e2_dump_dir_.c_str());
+      if (debug_pose_csv_) {
+        e2_pose_ofs_.open((dir / "e2_pose.csv").string());
+      }
+      if (debug_observations_) {
+        e2_obs_ofs_.open((dir / "e2_obs.csv").string());
+      }
+      logf(LogLevel::kInfo, "E2 落盘开启: %s (pose=%d obs=%d)",
+           e2_dump_dir_.c_str(), static_cast<int>(debug_pose_csv_),
+           static_cast<int>(debug_observations_));
+    }
+  }
+
+  const std::string lv_residual_csv = params_.getString("reproj.residual_csv", "");
+  if (!lv_residual_csv.empty()) {
+    lv_residual_ofs_.open(lv_residual_csv, std::ios::out | std::ios::trunc);
+    if (lv_residual_ofs_) {
+      lv_residual_ofs_ << std::setprecision(17)
+                       << "stamp,feature_id,source,depth_c,anchor_age_s,"
+                          "pixel_error_px,residual_x_px,residual_y_px,variance_px2,"
+                          "huber_weight,track_quality,anchor_x_w,anchor_y_w,anchor_z_w,"
+                          "u_observed,v_observed,u_pred,v_pred,"
+                          "twc_tx,twc_ty,twc_tz,twc_r00,twc_r01,twc_r02,"
+                          "twc_r10,twc_r11,twc_r12,twc_r20,twc_r21,twc_r22\n";
+      logf(LogLevel::kInfo, "LV residual diagnostics: %s", lv_residual_csv.c_str());
+    } else {
+      logf(LogLevel::kError, "无法打开 LV 残差诊断文件: %s", lv_residual_csv.c_str());
     }
   }
 
   // ---- 旋转后处理（P0-F RotationRefiner 移植，默认关）---------------------
   // 只做"旋转后处理"：R' = Exp(u)·R_lio，位置原样透传；不触碰 ESKF 状态与地图。
-  rot_refine_enable_ = params_.getBool("rot_refine.enable", false);
+  rot_refine_enable_ = false;  // 已证伪的独立后处理不再进入主流程。
   // 像素对门限默认 40：与 §36.14 离线回放一致（估计器内部另有 min_inl=25 的内点门）。
   rot_estimator_options_.min_inl =
       params_.getInt("rot_refine.min_pairs", 40);
@@ -1246,67 +1308,9 @@ void VisualPipeline::onOdom(const Eigen::Matrix4d& T_w_in, double stamp) {
   probeGap(g_probe.odom_gap, g_probe.t_odom, std::chrono::steady_clock::now());
   probeHeaderSpan(g_probe.odom_hgap, g_probe.first_odom, g_probe.last_odom, sample.stamp);
 
-  // own 着色轨迹与 /lio/odom 同频落缓存（残差零阶保持）。
-  // 只在视觉锚点写 own_pose_cache_ 是不够的：本数据集相机 1 Hz ⇒ 锚点间隔 1 s，
-  // 而 poseFromSamples 会拒绝相邻采样间隔 >0.5 s 的查询（kPoseHistoryMaxGapSec），
-  // 10 Hz 的点云因此基本查不到 own 位姿 —— 要么"位姿空洞"、要么等下一个锚点时
-  // 已超时/挤爆待着色队列，实测每 10 帧云只有约 1 帧能上色。
-  if (color_use_own_odom_ && own_anchor_t_ >= 0.0) {
-    pushOwnPoseSample(sample.stamp, sample.T_wl);
-  }
-
-  // 用首帧里程计初始化统一状态（否则滤波器从单位阵起步，长期追不上真实轨迹）。
-  if (!estimator_initialized_) {
-    State init;
-    init.R = T_wl.block<3, 3>(0, 0);
-    init.p = T_wl.block<3, 1>(0, 3);
-    init.T_ic = T_li_ * T_lc_;       // Camera -> IMU
-    init.T_il = T_li_.inverse();     // IMU -> LiDAR
-
-    // 加计单位归一化（对齐官方 IMU_Processing::IMU_init）：
-    //   静止段 mean_acc 主要由重力构成，|mean_acc|≈1g ⇒ scale=9.81/|mean_acc| 把 acc 变 m/s²；
-    //   世界系重力 = -R * mean_acc（加计静止时测的是比力 -R^T g）。
-    //   注意必须左乘 init.R：NTU 的 Super-LIO 初始姿态 roll≈180°，不旋会把 g 的 z 符号搞反，
-    //   传播里重力补偿变成 2g，轨迹立刻自由落体（实测 180 s 漂到 200 km）。
-    if (!imu_buffer_.empty()) {
-      Eigen::Vector3d mean_acc = Eigen::Vector3d::Zero();
-      Eigen::Vector3d mean_gyro = Eigen::Vector3d::Zero();
-      for (const auto& s : imu_buffer_) {
-        mean_acc += s.acc;
-        mean_gyro += s.gyro;
-      }
-      mean_acc /= static_cast<double>(imu_buffer_.size());
-      mean_gyro /= static_cast<double>(imu_buffer_.size());
-      const double norm = mean_acc.norm();
-      if (norm > 1e-3) {
-        imu_acc_scale_ = kGravityNorm / norm;
-        init.g = init.R * (-mean_acc / norm * kGravityNorm);
-      }
-      // 陀螺零偏必须用静止段均值初始化：NTU 的 VN100 零偏约 (0.40,0.20,0.11) °/s，
-      // 从 0 起估计会让姿态在 60 s 内漂 20~30°，重力泄漏成水平加速度后轨迹发散（实测 3 km）。
-      init.bg = mean_gyro;
-      logf(LogLevel::kInfo,
-                  "IMU 加计归一化: |mean_acc|=%.4f ⇒ acc_scale=%.4f, gravity=(%.2f,%.2f,%.2f), "
-                  "gyro_bias=(%.4f,%.4f,%.4f) rad/s",
-                  norm, imu_acc_scale_, init.g.x(), init.g.y(), init.g.z(),
-                  init.bg.x(), init.bg.y(), init.bg.z());
-    }
-
-    estimator_->resetState(init);
-    estimator_initialized_ = true;
-    imu_initialized_ = !imu_buffer_.empty();
-    if (imu_initialized_) {
-      const auto& last = imu_buffer_.back();
-      last_imu_stamp_ = last.stamp;
-      last_imu_acc_ = last.acc;
-      last_imu_gyro_ = last.gyro;
-    } else {
-      last_imu_stamp_ = sample.stamp;
-    }
-    logf(LogLevel::kInfo, "统一状态已用首帧 lio/odom 初始化");
-  }
-
-  // 新采样到齐后重试待处理视觉帧（t_pose 通常比 /lio/odom 的最新时刻还晚）。
+  // 宿主 LIO 位姿与图像/点云统一进入同一缓存。poseFromSamples 会拒绝相邻
+  // 采样间隔 >0.5 s 的查询，因此新位姿到齐后必须重试待处理视觉帧，避免
+  // 因短暂等待造成位姿空洞或待着色队列积压。
   if (!pending_visual_.empty()) {
     drainPendingVisualFrames();
   }
@@ -1512,18 +1516,15 @@ void VisualPipeline::onImu(const Eigen::Vector3d& acc, const Eigen::Vector3d& gy
     }
     tryAlign();
   }
-  ImuSample sample;
-  sample.stamp = stamp;
-  sample.acc = acc;
-  sample.gyro = gyro;
-  imu_buffer_.push_back(sample);
-  if (imu_buffer_.size() > max_imu_samples_) {
-    imu_buffer_.erase(imu_buffer_.begin(),
-                      imu_buffer_.begin() + (imu_buffer_.size() - max_imu_samples_));
-  }
+  // IMU 只用于启动时钟对齐；传播和零偏估计全部由 Super-LIO ESKF 负责。
+  (void)acc;
+  (void)gyro;
 }
 
 void VisualPipeline::probeMaybeReport() {
+  if (!debug_perf_) {
+    return;
+  }
   const auto now = std::chrono::steady_clock::now();
   if (g_probe.t0.time_since_epoch().count() == 0) {
     g_probe.t0 = now;
@@ -1595,13 +1596,11 @@ void VisualPipeline::probeReport() {
               p.color_defer);
   logf(LogLevel::kInfo,
               "[PROBE-Q] 队列 img=%zu pend_vis=%zu pend_cloud=%zu pend_color=%zu pose=%zu "
-              "imu=%zu 地图=%zu/%zu | 落盘 Δ=%zu n=%zu 快照ms=%.1f|%.1f | "
-              "守卫 先验否决=%zu 速度限幅=%zu | 输入队列溢出丢弃=%zu",
+              "地图=%zu/%zu | 落盘 Δ=%zu n=%zu 快照ms=%.1f|%.1f | 输入队列溢出丢弃=%zu",
               image_cache_.size(), pending_visual_.size(), pending_clouds_.size(),
-              pending_color_.size(), pose_cache_.size(), imu_buffer_.size(),
+              pending_color_.size(), pose_cache_.size(),
               map_points_.size(), max_map_points_,
               dt(p.n_save, p.prev_save), p.n_save, p.ms_save.avg(), p.ms_save.max,
-              stat_prior_veto_, stat_vel_clamp_,
               stat_input_dropped_.load(std::memory_order_relaxed));
   // 阻塞定位：排队延迟（入队→出队）按事件类型拆开，队列深度与工作线程占用时长。
   // 判读：某类延迟随窗口持续抬升 = 工作线程被前面的事件拖住；深度长期 >10 =
@@ -1686,10 +1685,7 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   //    真正的采集时刻在 LiDAR 钟上是 stamp + img_time_offset_。
   //    取位姿、发布 odom 都必须用这个时刻，否则整条轨迹恒落后 LIO 0.1 s。
   const double t_pose = stamp + img_time_offset_;
-  // 这里必须固定用 /lio/odom（pose_cache_），不能用 poseAtStamp：后者在
-  // color.use_own_odom=true 时查 own_pose_cache_，而 own_pose_cache_ 只在本函数
-  // 末尾（估计器更新后）才写入，两者构成循环依赖 —— own 模式下首帧永远等不到位姿，
-  // 视觉帧 0 条、own 缓存恒空，着色全部"等待位姿超时"，最终 0 点产物。
+  // 视觉、里程计和着色统一使用宿主 /lio/odom 的同一条轨迹。
   if (!poseFromSamples(pose_cache_, t_pose, T_wl_frame_)) {
     // 插值失败 = 位姿历史里有 >0.5 s 的空洞（Super-LIO 偶发丢帧，实测 20 处）。
     // 此时退回"最新位姿"会把视觉注入锚到最多 0.7 s 前的位姿上，实测造成 0.75 m
@@ -1791,7 +1787,49 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   const auto t_lv0 = std::chrono::steady_clock::now();
   lidar_visual_->setMapPoints(map_points_);
   const auto t_lv1 = std::chrono::steady_clock::now();
-  const auto lv_residuals = lidar_visual_->build(tracks, T_wc);
+  const auto lv_residuals = lidar_visual_->build(
+      tracks, T_wc, keyframe_manager_->tracksById());
+  if (lv_residual_ofs_.is_open()) {
+    const Eigen::Matrix4d T_cw = T_wc.inverse();
+    std::unordered_map<int, double> track_quality;
+    track_quality.reserve(tracks.size());
+    for (const auto& track : tracks) {
+      track_quality[track.id] = track.quality;
+    }
+    for (const auto& r : lv_residuals) {
+      const Eigen::Vector4d p_c = T_cw * r.p_world.homogeneous();
+      const double inv_z = p_c.z() > 1e-9 ? 1.0 / p_c.z() : 0.0;
+      const double u_pred = intrinsics_.fx * p_c.x() * inv_z + intrinsics_.cx;
+      const double v_pred = intrinsics_.fy * p_c.y() * inv_z + intrinsics_.cy;
+      lv_residual_ofs_ << stamp << ',' << r.feature_id << ',' << r.anchor_source
+                       << ',' << r.depth_c << ',' << r.anchor_age_s
+                       << ',' << r.residual.norm() << ',' << r.residual.x()
+                       << ',' << r.residual.y() << ',' << r.variance
+                       << ',' << r.weight << ',' << track_quality[r.feature_id]
+                       << ',' << r.p_world.x() << ','
+                       << r.p_world.y() << ',' << r.p_world.z() << ','
+                       << r.uv_observed.x() << ',' << r.uv_observed.y() << ','
+                       << u_pred << ',' << v_pred << ','
+                       << T_wc(0, 3) << ',' << T_wc(1, 3) << ',' << T_wc(2, 3)
+                       << ',' << T_wc(0, 0) << ',' << T_wc(0, 1) << ',' << T_wc(0, 2)
+                       << ',' << T_wc(1, 0) << ',' << T_wc(1, 1) << ',' << T_wc(1, 2)
+                       << ',' << T_wc(2, 0) << ',' << T_wc(2, 1) << ',' << T_wc(2, 2)
+                       << '\n';
+    }
+    lv_residual_ofs_.flush();
+  }
+  if (color_rotation_refine_enable_ && !lv_residuals.empty()) {
+    bool refined = false;
+    const Eigen::Matrix4d T_wc_color = refineColorRotation(lv_residuals, T_wc, refined);
+    if (refined) {
+      const std::uint64_t key =
+          static_cast<std::uint64_t>(std::llround(stamp * 1e6));
+      color_pose_overrides_[key] = T_wc_color * T_lc_.inverse();
+      if (color_pose_overrides_.size() > 400) {
+        color_pose_overrides_.erase(color_pose_overrides_.begin());
+      }
+    }
+  }
   const auto t_lv2 = std::chrono::steady_clock::now();
   Eigen::MatrixXd H_lv;
   Eigen::VectorXd b_lv;
@@ -1802,7 +1840,8 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   // 6) MSCKF 多帧轨迹约束
   const auto t_ct0 = std::chrono::steady_clock::now();
   const auto constraint_tracks = keyframe_manager_->constraintTracks(
-      msckf_options_.min_observations, msckf_options_.min_parallax_deg);
+      msckf_options_.min_observations, msckf_options_.min_parallax_deg,
+      msckf_options_.fx, msckf_options_.fy, msckf_options_.cx, msckf_options_.cy);
   const auto t_mk0 = std::chrono::steady_clock::now();
   const MultiFrameNormalEquations msckf_eq = msckf_->build(constraint_tracks);
   const auto t_mk1 = std::chrono::steady_clock::now();
@@ -1858,261 +1897,42 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   if (used_features > 0) {
     mean_pixel_error = std::sqrt(std::max(0.0, 2.0 * cost_vis / used_features));
   }
-  const double quality = std::clamp(
-      static_cast<double>(used_features) / (static_cast<double>(used_features) + 20.0) *
-          (1.0 / (1.0 + mean_pixel_error)),
-      0.0, 1.0);
+  const double coverage_quality = static_cast<double>(used_features) /
+                                  (static_cast<double>(used_features) + 20.0);
+  const double diagnostic_quality = std::clamp(
+      coverage_quality / (1.0 + mean_pixel_error), 0.0, 1.0);
+  const double quality = quality_uses_residual_
+                             ? diagnostic_quality
+                             : std::clamp(coverage_quality, 0.0, 1.0);
   const auto t_vis = std::chrono::steady_clock::now();
 
-  // 8) IMU 传播：把上次传播到本帧之间的 IMU 样本逐条积分
-  //    acc 乘 imu_acc_scale_ 归一化到 m/s²（见初始化处说明）。
-  const auto t_prop0 = std::chrono::steady_clock::now();
-  if (imu_initialized_) {
-    double t_prev = last_imu_stamp_;
-    Eigen::Vector3d acc_prev = last_imu_acc_;
-    Eigen::Vector3d gyro_prev = last_imu_gyro_;
-    for (const auto& s : imu_buffer_) {
-      if (s.stamp <= t_prev) {
-        continue;
-      }
-      if (s.stamp > t_pose) {
-        break;
-      }
-      const double imu_dt = s.stamp - t_prev;
-      if (imu_dt > 0.2) {
-        // 区间内出现 IMU 空洞（订阅丢包/回调被阻塞，实测 move 有一次 0.92 s）。
-        // 空洞**之后的**样本不能用旧姿态积分：空洞期间真实转过的角度已经丢失，
-        // 用陈旧 R 继续积分等价于凭空产生 |g|·sin(Δθ) 的水平伪加速度
-        // （实测 |v| 一帧内从 0.10 泵到 1.69 m/s、路径多出 1.2 m）。
-        // 因此整段剩余区间一律不积分，交给紧随其后的激光先验按该间隔重新锚定；
-        // 间隔由下面的 noteSkippedInterval(gap) 登记，先验才能放宽修正上限。
-        break;
-      }
-      estimator_->propagate(acc_prev * imu_acc_scale_, gyro_prev, imu_dt);
-      t_prev = s.stamp;
-      acc_prev = s.acc;
-      gyro_prev = s.gyro;
-    }
-    if (t_pose > t_prev) {
-      // 长间隔（回调被阻塞/IMU 丢包）不能用陈旧 acc 外推：dt 大 1 个量级，
-      // 速度误差就大 1 个量级且再也拉不回来。超过 0.2 s 视为中断，不积分。
-      const double gap = t_pose - t_prev;
-      if (gap > 0.2) {
-        // 不积分，但这段真实时间必须登记给先验的间隔换算：先验的修正上限按
-        // 0.1 s 标定，若仍按单帧上限逐帧追，姿态会持续落后 lio/odom，残差在
-        // 下一帧 propagate 里变成 |g|·sinΔθ ≈ 2.25 m/s² 的水平伪加速度。
-        estimator_->noteSkippedInterval(gap);
-        logfThrottled(LogLevel::kWarn, 2000,
-      "IMU 中断 %.3f s（%.3f→%.3f），该段不积分，交由激光先验按该间隔锚定",
-            gap, t_prev, t_pose);
-      } else {
-        estimator_->propagate(acc_prev * imu_acc_scale_, gyro_prev, gap);
-      }
-      t_prev = t_pose;
-    }
-    last_imu_stamp_ = t_prev;
-    last_imu_acc_ = acc_prev;
-    last_imu_gyro_ = gyro_prev;
-
-    static int acc_dbg_n = 0;
-    if (++acc_dbg_n % 10 == 1) {
-      const auto& st = estimator_->filterState().state;
-      const Eigen::Vector3d aw =
-          st.R * (acc_prev * imu_acc_scale_ - st.ba) + st.g;
-      logf(LogLevel::kInfo,
-                  "[传播] a_w=(%.2f,%.2f,%.2f) |a_w|=%.2f ba=(%.3f,%.3f,%.3f) "
-                  "bg=(%.4f,%.4f,%.4f) g=(%.2f,%.2f,%.2f) |v|=%.3f",
-                  aw.x(), aw.y(), aw.z(), aw.norm(), st.ba.x(), st.ba.y(), st.ba.z(),
-                  st.bg.x(), st.bg.y(), st.bg.z(), st.g.x(), st.g.y(), st.g.z(),
-                  st.v.norm());
-    }
-  } else {
-    // 一条 IMU 样本都没有（订阅失效/回调被阻塞）：没有任何惯性传播可用。
-    // 若只是跳过本段，滤波器既没有名义积分也没有过程噪声，P 被先验/视觉逐帧
-    // 收缩（σp→0.002、dxp=0.0000），先验增益→0 ⇒ 状态冻结在初值：
-    // 批量跑批实测 move/b path 1.33 m（SL 10.44 m），终点 (−0.07,−0.15,0.40)。
-    // 退化策略：把名义状态直接重置到本帧 lio/odom 的 IMU 位姿（速度取 lio 差分），
-    // 视觉更新仍在其后叠加 ⇒ 输出退化为"LIO + 有界视觉修正"，而不是停住不动。
-    State deg = estimator_->filterState().state;  // 保留重力/零偏/外参
-    const Eigen::Matrix4d T_wi = T_wl_frame_ * T_li_;  // T_wi = T_wl · T_li
-    deg.R = T_wi.block<3, 3>(0, 0);
-    deg.p = T_wi.block<3, 1>(0, 3);
-    Eigen::Vector3d v_lio;
-    if (lioVelocity(t_pose, v_lio)) {
-      deg.v = v_lio;
-    }
-    estimator_->resetState(deg);
-    ++stat_no_imu_;
-    logfThrottled(LogLevel::kWarn, 5000,
-      "未收到任何 IMU 样本：按 lio/odom 位姿重置状态（退化模式，累计 %zu 帧）",
-        stat_no_imu_);
-  }
-  g_probe.ms_imu_prop.add(probeMs(t_prop0));
-
-  // 9) LiDAR 更新（D2）：把 lio/odom 位姿当强先验注入
-  //    Trust 守卫：退化段上游解算会被带飞，lio/odom 若出现单帧大跳变，
-  //    本帧撤销激光先验（判据与 Super-LIO 一致），只保留 IMU 传播结果，
-  //    避免把跳变当作观测吃进滤波器。
-  bool lio_trusted = true;
-  if (guard_enable_ && last_trust_stamp_ > 0.0) {
-    const Eigen::Vector3d dp = T_wl_frame_.block<3, 1>(0, 3) -
-                               last_trust_T_wl_.block<3, 1>(0, 3);
-    const Eigen::Matrix3d dR = T_wl_frame_.block<3, 3>(0, 0) *
-                               last_trust_T_wl_.block<3, 3>(0, 0).transpose();
-    const double dtheta = so3Log(dR).norm();
-    // 阈值必须按两次视觉帧的间隔缩放：图像空洞（move 实测 2.62 s）后正常运动
-    // 就能累积到 0.37 m / 29.6°，用"单帧"阈值会把最需要先验的那一帧直接否决
-    // （实测 |v| 恰在该帧冲到 2.2 m/s，随后被 IMU 残差持续泵到 3 m/s 上限）。
-    const double scale_dt = std::max(1.0, (t_pose - last_trust_stamp_) / 0.1);
-    if (dp.norm() > guard_lio_jump_pos_ * scale_dt ||
-        dtheta > guard_lio_jump_rot_ * scale_dt) {
-      lio_trusted = false;
-      ++stat_prior_veto_;
-      logfThrottled(LogLevel::kWarn, 2000,
-      "[Guard] lio/odom 单帧跳变 %.2f m / %.2f deg 超阈值（间隔 %.2f s），本帧撤销"
-          "激光先验（累计 %zu 次）",
-          dp.norm(), dtheta * 57.29577951308232, t_pose - last_trust_stamp_, stat_prior_veto_);
-    }
-  }
-  if (guard_enable_) {
-    last_trust_T_wl_ = T_wl_frame_;
-    last_trust_stamp_ = t_pose;
-  }
-  const auto t_prior0 = std::chrono::steady_clock::now();
-  if (lio_trusted) {
-    Eigen::MatrixXd H_prior;
-    Eigen::VectorXd b_prior;
-    buildLidarPrior(T_wl_frame_, t_pose, H_prior, b_prior);
-    estimator_->lidarUpdate(H_prior, b_prior, 0.0);
-  }
-  g_probe.ms_prior.add(probeMs(t_prior0));
-
-  // 10) 视觉更新
+  // 8) 单 ESKF：T_wl_frame_ 是宿主在图像时刻的后验位姿。
+  // 9) 视觉因子只生成观测，不修改任何导航状态。
   const auto t_vupd0 = std::chrono::steady_clock::now();
-  if (estimator_options_.enable_visual) {
-    VisualUpdateInput vin;
-    vin.H = H_vis;
-    vin.b = b_vis;
-    vin.cost = cost_vis;
-    vin.quality = quality;
-    vin.used_features = used_features;
-    vin.degen_severity = degen_sev;
-    vin.degen_dir_w = degen_u;
-    estimator_->visualUpdate(vin);
+
+  if (visual_enabled_) {
+    // 只投递独立的 LiDAR/持久地图锚点。MSCKF 三角化使用了含当前帧的轨迹，
+    // 若再把三角化点当固定三维点重复加入当前帧，会绕过零空间边缘化并重复
+    // 使用同一批像素观测；多帧 MSCKF 方程仍保留在上方诊断/质量统计中。
+    lv_residuals_for_factor_ = lv_residuals;
+    quality_for_factor_ = quality;
+    quality_coverage_for_factor_ = coverage_quality;
+    quality_diagnostic_for_factor_ = diagnostic_quality;
+    degen_sev_for_factor_ = degen_sev;
+    degen_dir_for_factor_ = degen_u;
     publishVisualConstraint(t_pose);
   }
   g_probe.ms_vis_upd.add(probeMs(t_vupd0));
 
-  // 10.5) 退化段速度守卫
-  //  完全退化时（Super-LIO n_effect=0 → cond=1e12）激光先验在退化方向被放松，
-  //  速度只剩 IMU 积分，实测 |v| 从 2.4 涨到 60 m/s。退化严重度高时给 |v| 设上限：
-  //  上限 = 健康段观测到的最大速度 × guard.vel_ratio（无健康样本时用 fallback）。
-  if (guard_enable_ && estimator_initialized_) {
-    const double vn = estimator_->filterState().state.v.norm();
-    double cap = 0.0;
-    if (std::isfinite(vn) && vn > guard_vel_abs_cap_) {
-      // 绝对物理上限无条件生效。旧写法把它挂在 degen_sev >= sev_threshold 分支里，
-      // 而 Super-LIO 默认不发布 /lio/degeneracy ⇒ sev 恒为 0 ⇒ 整条守卫是死代码
-      // （§34：|v| 一路涨到 125 m/s、"速度限幅=0"，own 位姿飘出图像，上色率归零）。
-      cap = guard_vel_abs_cap_;
-    } else if (degen_sev >= guard_sev_threshold_) {
-      // 退化段收紧：上限 = 健康段观测到的最大速度 × guard.vel_ratio（无样本用 fallback）。
-      // 视觉 spike 一旦混进 vel_ref，ratio 上限会跟着失守，故再压到绝对上限之下。
-      cap = vel_ref_valid_ ? vel_ref_ * guard_vel_ratio_ : guard_vel_fallback_;
-      cap = std::min(cap, guard_vel_abs_cap_);
-    }
-    if (cap > 0.0) {
-      if (estimator_->clampSpeed(cap) > 0.0) {
-        ++stat_vel_clamp_;
-        logfThrottled(LogLevel::kWarn, 2000,
-      "[Guard] 速度 %.2f m/s 超上限 %.2f m/s（sev=%.2f），限幅（累计 %zu 次）",
-            vn, cap, degen_sev, stat_vel_clamp_);
-      }
-    } else {
-      // 只从物理可信的速度学习参考值，超过绝对上限的样本一律不学。
-      if (degen_sev < guard_sev_threshold_ && std::isfinite(vn)) {
-        vel_ref_ = vel_ref_valid_ ? std::max(vel_ref_, vn) : vn;
-        vel_ref_valid_ = true;
-      }
-    }
-  }
-
-  // 11) 延迟地图提交：状态更新后再用新位姿把本帧点云写入本地地图
+  // 11) 本地地图只消费宿主 world cloud，不再用图像位姿重写历史扫描。
   const auto t_commit0 = std::chrono::steady_clock::now();
-  Eigen::Matrix4d T_wl_updated = T_wl_;
-  {
-    const FilterState& fs = estimator_->filterState();
-    T_wl_updated = Eigen::Matrix4d::Identity();
-    T_wl_updated.block<3, 3>(0, 0) = fs.state.R;
-    T_wl_updated.block<3, 1>(0, 3) = fs.state.p;
 
-    if (scheduler_options_.enable && !body_points_.empty()) {
-      PendingCloud pending;
-      pending.points = body_points_;
-      pending.T_wl = T_wl_updated;
-      pending.stamp = body_stamp_;
-      scheduler_->stage(pending);
-    }
-    // flush 返回的点仍以 LiDAR 系存储，这里用更新后的位姿变换到世界系后并入地图。
-    for (const auto& cloud : scheduler_->flush(T_wl_updated)) {
-      for (const auto& p : cloud.points) {
-        const Eigen::Vector4d pw = T_wl_updated * Eigen::Vector4d(p.x(), p.y(), p.z(), 1.0);
-        map_points_.emplace_back(pw.head<3>());
-      }
-    }
-    if (map_points_.size() > max_map_points_) {
-      map_points_.erase(map_points_.begin(),
-                        map_points_.begin() + (map_points_.size() - max_map_points_));
-    }
-  }
-
-  // 12) 发布：以统一估计器的位姿为准（视觉修正后的结果）
+  // 12) 发布宿主同一位姿轨迹在图像时刻的插值结果；视觉修正已由 ESKF 完成。
   const auto t_update = std::chrono::steady_clock::now();
   g_probe.ms_map_commit.add(probeMs(t_commit0));
-  publishOdomAndPath(T_wl_updated, t_pose);
+  publishOdomAndPath(T_wl_frame_, t_pose);
   g_probe.ms_pub.add(probeMs(t_update));
 
-  // 12.5) 记录本锚点的融合残差（own ⊖ lio，世界系），并按信任域截断。
-  // own 轨迹 = lio 轨迹 ⊕ 该残差（见 onLivOdom 里的同频落缓存）：滤波器给的是
-  // 相对 lio 的修正量，残差小且慢变，比直接插值 1 Hz 的锚点位姿稳得多；
-  // 残差越界（滤波器发散）时截断，own 退化为 lio，地图不会整段作废。
-  if (color_use_own_odom_) {
-    Eigen::Vector3d dp =
-        T_wl_updated.block<3, 1>(0, 3) - T_wl_frame_.block<3, 1>(0, 3);
-    const Eigen::Matrix3d dR_full = T_wl_updated.block<3, 3>(0, 0) *
-                                    T_wl_frame_.block<3, 3>(0, 0).transpose();
-    const double dp_raw = dp.norm();
-    bool clip_p = false;
-    if (own_res_max_pos_ > 0.0 && dp.norm() > own_res_max_pos_) {
-      dp *= own_res_max_pos_ / dp.norm();
-      clip_p = true;
-    }
-    Eigen::Matrix3d dR = dR_full;
-    const double ang_raw = Eigen::AngleAxisd(dR_full).angle();
-    bool clip_r = false;
-    if (own_res_max_rot_ > 0.0) {
-      Eigen::AngleAxisd aa(dR_full);
-      if (std::abs(aa.angle()) > own_res_max_rot_) {
-        aa.angle() = std::copysign(own_res_max_rot_, aa.angle());
-        dR = aa.toRotationMatrix();
-        clip_r = true;
-      }
-    }
-    // 诊断：锚点残差 = 融合位姿相对 lio/odom 的偏移，own 口径整段地图按它平移/旋转。
-    // 若 |dp| 达到分米级，1 Hz 的分段刚体位移就是"分层"的直接来源。
-    Eigen::Vector3d v_lio = Eigen::Vector3d::Zero();
-    const bool has_v = lioVelocity(t_pose, v_lio);
-    logfThrottled(LogLevel::kInfo, 0,
-                         "[own残差] |dp|=%.3f(截=%d) ang=%.2fdeg(截=%d) "
-                         "|v|=%.2f v_lio=%.2f(%d)",
-                         dp_raw, clip_p ? 1 : 0, ang_raw * 180.0 / M_PI,
-                         clip_r ? 1 : 0, estimator_->filterState().state.v.norm(),
-                         v_lio.norm(), has_v ? 1 : 0);
-    own_anchor_dp_ = dp;
-    own_anchor_dR_ = dR;
-    own_anchor_t_ = t_pose;
-    pushOwnPoseSample(t_pose, T_wl_frame_);
-  }
 
   if (!body_points_.empty() && world_cloud_valid_) {
     runColorizer();
@@ -2123,27 +1943,23 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
     return std::chrono::duration<double, std::milli>(b - a).count();
   };
 
-  const UnifiedEstimator::VisualDiagnostics& vd = estimator_->visualDiagnostics();
   const auto tp = keyframe_manager_->trackPoolStats();
   logfThrottled(
       LogLevel::kInfo, 1000,
       "视觉帧: obs=%zu tracks=%zu lv=%zu mscfk=%d used=%d quality=%.2f | "
       "退化 sev=%.2f dir=(%+.2f %+.2f %+.2f) | "
-      "注入 λ=%.2e cap=%.2e scale=%.4f dxθ=%.4frad dxp=%.4fm σp=%.3fm σθ=%.4frad |v|=%.2fm/s | "
+      "因子: lv=%zu | "
       "耗时 ms: 前端=%.1f 约束=%.1f 更新=%.1f 彩色=%.1f 合计=%.1f | "
       "约束细分 ms: 拷贝地图=%.1f 投影建栅格=%.1f 法方程=%.1f 选轨=%.1f mscfk=%.1f | "
-      "轨迹池=%zu 观测=%zu 最长=%zu 配对=%zu | "
-      "地图点数=%zu | 守卫: 先验否决=%zu 速度限幅=%zu",
+      "轨迹池=%zu 观测=%zu 最长=%zu 配对=%zu | 地图点数=%zu",
       obs.size(), constraint_tracks.size(), lv_residuals.size(), msckf_eq.used_features,
-      used_features, quality, degen_sev, degen_u.x(), degen_u.y(), degen_u.z(),
-      vd.info_lambda, vd.cap_lambda, vd.scale, vd.dx_rot, vd.dx_pos,
-      vd.sigma_pos,
-      vd.sigma_rot, vd.vel_norm,
+      used_features, diagnostic_quality, degen_sev, degen_u.x(), degen_u.y(), degen_u.z(),
+      lv_residuals.size(),
       ms(t_start, t_front), ms(t_front, t_vis), ms(t_vis, t_update),
       ms(t_update, t_end), ms(t_start, t_end),
       ms(t_lv0, t_lv1), ms(t_lv1, t_lv2), ms(t_lv2, t_lv3), ms(t_ct0, t_mk0),
       ms(t_mk0, t_mk1), tp.num_tracks, tp.total_obs, tp.max_obs, tp.pair_work,
-      map_points_.size(), stat_prior_veto_, stat_vel_clamp_);
+      map_points_.size());
 
   // ---- 探针：把本帧分段/规模计入窗口（2 s 汇总打印一次）----
   g_probe.ms_front.add(ms(t_start, t_front));
@@ -2166,45 +1982,41 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
 }
 
 void VisualPipeline::publishVisualConstraint(double stamp) {
-  if (!bridge_) {
+  if (!factor_mailbox_ || lv_residuals_for_factor_.empty()) {
     return;
   }
-  const auto& applied = estimator_->appliedVisual();
-  if (!applied.valid || applied.H.rows() != 6 || applied.H.cols() != 6 ||
-      applied.b.size() != 6) {
-    return;
+  VisualFactorSnapshot snapshot;
+  snapshot.valid = true;
+  snapshot.stamp = stamp;
+  snapshot.created_wall_s = steadyNowSec();
+  snapshot.R_wb = T_wl_frame_.block<3, 3>(0, 0);
+  snapshot.p_wb = T_wl_frame_.block<3, 1>(0, 3);
+  snapshot.R_bc = T_lc_.block<3, 3>(0, 0);
+  snapshot.t_bc = T_lc_.block<3, 1>(0, 3);
+  snapshot.fx = lidar_visual_options_.fx;
+  snapshot.fy = lidar_visual_options_.fy;
+  snapshot.cx = lidar_visual_options_.cx;
+  snapshot.cy = lidar_visual_options_.cy;
+  snapshot.quality = std::clamp(visual_weight_ * quality_for_factor_, 0.05, 1.0);
+  snapshot.quality_coverage = quality_coverage_for_factor_;
+  snapshot.quality_diagnostic = quality_diagnostic_for_factor_;
+  if (debug_enable_) {
+    std::vector<double> source_norms;
+    source_norms.reserve(lv_residuals_for_factor_.size());
+    for (const auto& r : lv_residuals_for_factor_) {
+      source_norms.push_back(r.residual.norm());
+    }
+    if (!source_norms.empty()) {
+      std::nth_element(source_norms.begin(), source_norms.begin() + source_norms.size() / 2,
+                       source_norms.end());
+      snapshot.source_median_px = source_norms[source_norms.size() / 2];
+    }
   }
-  if (!applied.H.allFinite() || !applied.b.allFinite()) {
-    return;
-  }
-
-  // 白化：H = Σ w Jᵀ R⁻¹ J 为信息矩阵，令 H = L Lᵀ，则 J_w = Lᵀ、观测噪声 R_w = I。
-  Eigen::LLT<Eigen::MatrixXd> llt(applied.H);
-  if (llt.info() != Eigen::Success) {
-    return;
-  }
-  const Eigen::MatrixXd L = llt.matrixL();  // 下三角
-  const Eigen::MatrixXd JwT = L;            // J_wᵀ
-  // B 的 b = JᵀR⁻¹(预测-观测)，本滤波器 Update 的 r 约定是 (观测-预测)，故取负。
-  const Eigen::VectorXd r6 = -(L.triangularView<Eigen::Lower>().solve(applied.b));
-  if (!r6.allFinite()) {
-    return;
-  }
-
-  // 世界系左扰动 ξ -> ESKF 机体系右扰动 δ：ξ = R_wi · δ，旋转块右乘当前姿态。
-  const Eigen::Matrix3d R_wi = estimator_->filterState().state.R;
-  Eigen::MatrixXd H18 = Eigen::MatrixXd::Zero(6, 18);
-  H18.block<3, 3>(0, 0) = JwT.block<3, 3>(0, 0) * R_wi;
-  H18.block<3, 3>(0, 3) = JwT.block<3, 3>(0, 3);
-  H18.block<3, 3>(3, 0) = JwT.block<3, 3>(3, 0) * R_wi;
-  H18.block<3, 3>(3, 3) = JwT.block<3, 3>(3, 3);
-
-  VisualObs obs;
-  obs.stamp = stamp;
-  obs.H = std::move(H18);
-  obs.r = r6;
-  obs.R = Eigen::MatrixXd::Identity(6, 6);
-  bridge_->push(std::move(obs));
+  snapshot.degen_severity = degen_sev_for_factor_;
+  snapshot.degen_dir_w = degen_dir_for_factor_;
+  snapshot.observations = lv_residuals_for_factor_;
+  factor_mailbox_->push(std::move(snapshot));
+  lv_residuals_for_factor_.clear();
 }
 
 void VisualPipeline::runColorizer() {
@@ -2354,7 +2166,7 @@ void VisualPipeline::drainPendingColorization() {
   const auto t_begin = std::chrono::steady_clock::now();
   // 与 camPoseAtStamp 取同一个缓存，判断"位姿是否已覆盖 t_img"才准。
   const auto& cache = cam_pose_cache_.empty()
-                          ? (color_use_own_odom_ ? own_pose_cache_ : pose_cache_)
+                          ? pose_cache_
                           : cam_pose_cache_;
   const double newest = cache.empty() ? -std::numeric_limits<double>::max()
                                       : cache.back().stamp;
@@ -2414,14 +2226,17 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
   if (!camPoseAtStamp(t_img, T_wl_img)) {
     return false;  // 未来时刻的位姿还没发布，稍后重试
   }
-
+  const auto override_it = color_pose_overrides_.find(
+      static_cast<std::uint64_t>(std::llround(frame.t_pair * 1e6)));
+  if (override_it != color_pose_overrides_.end()) {
+    T_wl_img = override_it->second;
+  }
   colorizer::ColorizerPipeline::Options options = colorizer_options_;
   Eigen::Matrix4d T_wc_img = T_wl_img * T_lc_;
 
-  // ---- 地图锚定（移植自 A 臂 photo_map_anchor）：当前帧图像与灰度锚点地图做
-  // 直接法对齐。绝对参考不含逐帧差分，慢漂移显式出现在残差里；精修位姿同时
-  // 用于取色与建图累积，避免"取色/几何分家"产生纹理与几何的系统性错位。 ----
-  Eigen::Matrix4d T_wl_use = Eigen::Matrix4d::Identity();
+  // ---- 地图锚定（可选）：当前帧图像与灰度锚点地图做直接法对齐。
+  // 精修位姿只用于当前图像采样；几何累积仍使用宿主 LIO 在 t_cloud 的位姿。
+  // 只有通过光度误差下降门限的修正才会被采用。 ----
   std::vector<colorizer::PoseSample> anchor_poses;
   bool pose_refined = false;
   if (color_photo_map_anchor_ && !frame.image.empty() && !map_gray_.empty()) {
@@ -2433,9 +2248,11 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
     bool ok = false;
     T_wc_img = refineColorPoseMap(gray_anchor, T_wl_cloud, frame.points_lidar, T_wc_img, ok);
     if (ok) {
-      T_wl_use = T_wc_img * T_lc_.inverse();
-      anchor_poses.push_back(colorizer::PoseSample{t_cloud - 1e-3, T_wl_use});
-      anchor_poses.push_back(colorizer::PoseSample{t_cloud + 1e-3, T_wl_use});
+      // 精修只服务于当前图像取色。几何点已经由宿主 LIO 去畸变并统一到
+      // t_cloud；若用图像光度位姿重写累积地图，会把图像域误差变成墙面重影。
+      const Eigen::Matrix4d T_wl_color = T_wc_img * T_lc_.inverse();
+      anchor_poses.push_back(colorizer::PoseSample{t_cloud - 1e-3, T_wl_color});
+      anchor_poses.push_back(colorizer::PoseSample{t_cloud + 1e-3, T_wl_color});
       pose_refined = true;
     }
   }
@@ -2455,9 +2272,24 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
 
   const colorizer::ColorizerPipeline pipeline(options);
   const auto t_pipe0 = std::chrono::steady_clock::now();
+  std::vector<colorizer::PoseSample> local_reference_poses;
+  if (!color_reference_poses_.empty()) {
+    // ColorizerPipeline 内部只保留最近 200 个样本；完整 TUM 必须按帧截取窗口。
+    const double t_begin = t_cloud - 1.0;
+    const double t_end = t_cloud + 1.0;
+    auto it = std::lower_bound(
+        color_reference_poses_.begin(), color_reference_poses_.end(), t_begin,
+        [](const colorizer::PoseSample& p, double t) { return p.stamp < t; });
+    for (; it != color_reference_poses_.end() && it->stamp <= t_end; ++it) {
+      local_reference_poses.push_back(*it);
+    }
+  }
+  const auto& color_poses = !local_reference_poses.empty()
+                                ? local_reference_poses
+                                : (color_map_uses_cam_pose_ ? cam_pose_cache_ : pose_cache_);
   const std::vector<colorizer::ColoredPoint> colored =
       pipeline.process(frame.points_lidar, point_stamps, images_for_frame,
-                       pose_refined ? anchor_poses : pose_cache_);
+                       pose_refined ? anchor_poses : color_poses, nullptr, nullptr);
   g_probe.ms_colorize.add(probeMs(t_pipe0));
   if (colored.empty()) {
     logfThrottled(LogLevel::kWarn, 5000,
@@ -2481,12 +2313,102 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
 
   g_probe.ms_colored_pts.add(static_cast<double>(colored_count));
   const auto t_acc0 = std::chrono::steady_clock::now();
-  accumulateColoredMap(colored, t_cloud, pose_refined ? &T_wl_use : nullptr);
+  accumulateColoredMap(colored, t_cloud);
   g_probe.ms_accum_map.add(probeMs(t_acc0));
   const auto t_pub0 = std::chrono::steady_clock::now();
   publishColoredCloud(colored, t_cloud);
   g_probe.ms_pub_cloud.add(probeMs(t_pub0));
   return true;
+}
+
+Eigen::Matrix4d VisualPipeline::refineColorRotation(
+    const std::vector<VisualResidual>& observations, const Eigen::Matrix4d& T_wc_init,
+    bool& ok) {
+  ok = false;
+  if (observations.size() < 20) return T_wc_init;
+  Eigen::Matrix4d T_wc = T_wc_init;
+  double initial_median = 0.0;
+  double final_median = 0.0;
+  double total_rot = 0.0;
+  constexpr int kMinUsed = 20;
+  constexpr double kMaxTotalRad = 0.02;
+
+  const auto median_error = [&](const Eigen::Matrix4d& pose) {
+    const Eigen::Matrix4d T_wl = pose * T_lc_.inverse();
+    superlivo_b::VisualPose vp;
+    vp.R_wb = T_wl.block<3, 3>(0, 0);
+    vp.p_wb = T_wl.block<3, 1>(0, 3);
+    vp.R_bc = T_lc_.block<3, 3>(0, 0);
+    vp.t_bc = T_lc_.block<3, 1>(0, 3);
+    std::vector<double> errors;
+    errors.reserve(observations.size());
+    for (const auto& obs : observations) {
+      const auto proj = superlivo_b::projectVisualPoint(
+          vp, obs.p_world, intrinsics_.fx, intrinsics_.fy, intrinsics_.cx,
+          intrinsics_.cy);
+      if (!proj.valid) continue;
+      const Eigen::Vector2d residual = superlivo_b::visualReprojectionResidual(
+          obs.uv_observed.x(), obs.uv_observed.y(), proj);
+      if (residual.allFinite()) errors.push_back(residual.norm());
+    }
+    if (errors.size() < static_cast<std::size_t>(kMinUsed)) {
+      return std::numeric_limits<double>::infinity();
+    }
+    std::nth_element(errors.begin(), errors.begin() + errors.size() / 2, errors.end());
+    return errors[errors.size() / 2];
+  };
+
+  initial_median = median_error(T_wc);
+  if (!std::isfinite(initial_median)) return T_wc_init;
+
+  for (int iter = 0; iter < 5; ++iter) {
+    const Eigen::Matrix4d T_wl = T_wc * T_lc_.inverse();
+    superlivo_b::VisualPose vp;
+    vp.R_wb = T_wl.block<3, 3>(0, 0);
+    vp.p_wb = T_wl.block<3, 1>(0, 3);
+    vp.R_bc = T_lc_.block<3, 3>(0, 0);
+    vp.t_bc = T_lc_.block<3, 1>(0, 3);
+    Eigen::Matrix3d H = Eigen::Matrix3d::Zero();
+    Eigen::Vector3d b = Eigen::Vector3d::Zero();
+    int used = 0;
+    for (const auto& obs : observations) {
+      const auto proj = superlivo_b::projectVisualPoint(
+          vp, obs.p_world, intrinsics_.fx, intrinsics_.fy, intrinsics_.cx,
+          intrinsics_.cy);
+      if (!proj.valid) continue;
+      const Eigen::Vector2d residual = superlivo_b::visualReprojectionResidual(
+          obs.uv_observed.x(), obs.uv_observed.y(), proj);
+      const double norm = residual.norm();
+      if (!residual.allFinite() || norm > 60.0) continue;
+      const double huber = norm <= 1.0 ? 1.0 : 1.0 / norm;
+      const double w = huber / std::max(0.25, obs.variance);
+      // projectVisualPoint 的旋转列是 body 右扰动；φ_world = R_wb δθ_body。
+      const Eigen::Matrix<double, 2, 3> J =
+          proj.jacobian.block<2, 3>(0, 0) * vp.R_wb.transpose();
+      H += w * J.transpose() * J;
+      b += w * J.transpose() * residual;
+      ++used;
+    }
+    if (used < kMinUsed) break;
+    const Eigen::Vector3d delta = H.ldlt().solve(b);
+    if (!delta.allFinite()) break;
+    const double step_norm = delta.norm();
+    if (step_norm < 1e-5) break;
+    const double scale = std::min(1.0, 0.004 / step_norm);
+    if (total_rot + step_norm * scale > kMaxTotalRad) break;
+    const Eigen::Vector3d step = delta * scale;
+    total_rot += step.norm();
+    T_wc.block<3, 3>(0, 0) = so3Exp(step) * T_wc.block<3, 3>(0, 0);
+    T_wc.block<3, 3>(0, 0) =
+        Eigen::Quaterniond(T_wc.block<3, 3>(0, 0)).normalized().toRotationMatrix();
+  }
+  final_median = median_error(T_wc);
+  ok = std::isfinite(final_median) && final_median < 0.90 * initial_median;
+  if (!ok) return T_wc_init;
+  logfThrottled(LogLevel::kInfo, 1000,
+                "彩色旋转对齐: median %.2f→%.2f px, rotation %.2f°", initial_median,
+                final_median, total_rot * 180.0 / M_PI);
+  return T_wc;
 }
 
 /// 地图锚定光度对齐（移植自 A 臂 refineColorPoseMap，逐行等价）：
@@ -2538,6 +2460,26 @@ Eigen::Matrix4d VisualPipeline::refineColorPoseMap(
   double bias = 0.0;  // 曝光/增益偏差（灰度级）
   double total_rot = 0.0, total_trans = 0.0;
   int used = 0;
+  const auto photometric_cost = [&](const Eigen::Matrix4d& pose, double exposure) {
+    double cost = 0.0;
+    int count = 0;
+    for (std::size_t i = 0; i < pts_w.size(); ++i) {
+      const Eigen::Vector3d p1 =
+          pose.block<3, 3>(0, 0) * pts_w[i] + pose.block<3, 1>(0, 3);
+      if (p1.z() < 0.3) continue;
+      const float u = static_cast<float>(intrinsics_.fx * p1.x() / p1.z() + intrinsics_.cx);
+      const float v = static_cast<float>(intrinsics_.fy * p1.y() / p1.z() + intrinsics_.cy);
+      if (u < 3 || v < 3 || u > gray_cur.cols - 4 || v > gray_cur.rows - 4) continue;
+      const float iv = sampleGrayBilinear(gray_cur, u, v);
+      if (iv < 0.0F) continue;
+      const double r = static_cast<double>(iv) - ref_gray[i] - exposure;
+      const double ar = std::abs(r);
+      cost += ar <= 15.0 ? 0.5 * r * r : 15.0 * (ar - 7.5);
+      ++count;
+    }
+    return count >= 200 ? cost / count : std::numeric_limits<double>::infinity();
+  };
+  const double initial_cost = photometric_cost(T_cw, 0.0);
   // 步长/总量限幅（A 臂默认：每步 rot 0.02 rad / trans 3 cm，单帧 rot 0.05 / trans 30 cm）。
   constexpr double kMaxStepRad = 0.02, kMaxTotalRad = 0.05;
   constexpr double kMaxStepTrans = 0.03, kMaxTotalTrans = 0.30;
@@ -2611,138 +2553,40 @@ Eigen::Matrix4d VisualPipeline::refineColorPoseMap(
     }
   }
 
-  ok = used >= 200;
-  if (!ok) return T_wc_init;
+  const double final_cost = photometric_cost(T_cw, bias);
+  // 只有在同一全分辨率光度目标上确实降误差时才接受。重复纹理/曝光变化时
+  // 优化可能沿错误梯度移动；宁可保留 LIO 位姿，也不把错误修正带入地图。
+  ok = used >= 200 && std::isfinite(initial_cost) && std::isfinite(final_cost) &&
+       final_cost < 0.98 * initial_cost;
+  if (!ok) {
+    logfThrottled(LogLevel::kWarn, 2000,
+                  "B[地图对齐] 拒绝：cost %.1f→%.1f 内点=%d", initial_cost,
+                  final_cost, used);
+    return T_wc_init;
+  }
   logfThrottled(LogLevel::kInfo, 1000,
-                "B[地图对齐] 转角=%.1f mrad 平移=%.1f mm 偏置=%.1f 内点=%d",
-                total_rot * 1000.0, total_trans * 1000.0, bias, used);
+                "B[地图对齐] 接受：cost %.1f→%.1f 转角=%.1f mrad 平移=%.1f mm "
+                "偏置=%.1f 内点=%d",
+                initial_cost, final_cost, total_rot * 1000.0, total_trans * 1000.0,
+                bias, used);
   return T_cw.inverse();
-}
-
-void VisualPipeline::pushOwnPoseSample(double stamp, const Eigen::Matrix4d& T_wl_lio) {
-  colorizer::PoseSample own;
-  own.stamp = stamp;
-  own.T_wl = Eigen::Matrix4d::Identity();
-  own.T_wl.block<3, 3>(0, 0) = own_anchor_dR_ * T_wl_lio.block<3, 3>(0, 0);
-  own.T_wl.block<3, 1>(0, 3) = T_wl_lio.block<3, 1>(0, 3) + own_anchor_dp_;
-  // 锚点采样可能落在两次 odom 采样之间，按时刻有序插入，别破坏插值前提。
-  auto pos = std::lower_bound(
-      own_pose_cache_.begin(), own_pose_cache_.end(), stamp,
-      [](const colorizer::PoseSample& s, double t) { return s.stamp < t; });
-  if (pos != own_pose_cache_.end() && std::abs(pos->stamp - stamp) < 1e-6) {
-    pos->T_wl = own.T_wl;  // 同一时刻：锚点的精修结果覆盖零阶保持值
-  } else {
-    own_pose_cache_.insert(pos, own);
-  }
-  if (own_pose_cache_.size() > max_pose_samples_) {
-    own_pose_cache_.erase(own_pose_cache_.begin(),
-                          own_pose_cache_.begin() +
-                              (own_pose_cache_.size() - max_pose_samples_));
-  }
 }
 
 bool VisualPipeline::poseAtStamp(double stamp, Eigen::Matrix4d& T_wl) const {
   // 查询时刻晚于最新采样时必须拒绝：插值器会直接用最后一个采样顶替，
   // 那等于把 t_img 的位姿退化成 t_cloud 的位姿，offset 就白加了。
   // 轨迹源由 color.use_own_odom 决定：默认 /lio/odom；true 时用统一估计器修正位姿。
-  return poseFromSamples(color_use_own_odom_ ? own_pose_cache_ : pose_cache_, stamp, T_wl);
+  return poseFromSamples(pose_cache_, stamp, T_wl);
 }
 
 bool VisualPipeline::camPoseAtStamp(double stamp, Eigen::Matrix4d& T_wl) const {
+  if (!color_reference_poses_.empty()) {
+    return poseFromSamples(color_reference_poses_, stamp, T_wl);
+  }
   if (cam_pose_cache_.empty()) {
     return poseAtStamp(stamp, T_wl);  // 未配置独立相机位姿源：沿用旧行为
   }
   return poseFromSamples(cam_pose_cache_, stamp, T_wl);
-}
-
-void VisualPipeline::buildLidarPrior(const Eigen::Matrix4d& T_wl,
-                                  double t_pose,
-                                  Eigen::MatrixXd& H,
-                                  Eigen::VectorXd& b) const {
-  // D2：把 lio/odom 当作 LiDAR 观测，在 30 维状态的 R/p（以及 v）块上注入强先验。
-  // 法方程（信息形式）：b = H·(x_cur ⊖ x_prior)，配合 dx = -P·b 会把状态拉回先验。
-  H = Eigen::MatrixXd::Zero(StateLayout::kSize, StateLayout::kSize);
-  b = Eigen::VectorXd::Zero(StateLayout::kSize);
-  if (!estimator_initialized_) {
-    return;
-  }
-
-  const double sr = std::max(1e-6, prior_rot_sigma_);
-  const double sp = std::max(1e-6, prior_pos_sigma_);
-  const Eigen::Matrix3d Hr = Eigen::Matrix3d::Identity() / (sr * sr);
-  Eigen::Matrix3d Hp = Eigen::Matrix3d::Identity() / (sp * sp);
-
-  // 退化感知：沿退化方向把位置先验松开到 σ_degen，垂直方向收紧到 σ_healthy。
-  // 没有这一步，LiDAR 退化时"每帧把状态拉回漂移中的 lio/odom"会抵消视觉修正，
-  // 视觉最多把漂移速率减半（旧上限 50/50），无法真正接管。
-  double sev = 0.0;
-  Eigen::Vector3d u = Eigen::Vector3d::Zero();
-  (void)degeneracySignature(sev, u);
-  if (prior_directional_en_) {
-    // 沿退化方向松开、垂直方向收紧，再按 sev 与各向同性基线插值（A/B 共用实现）。
-    Hp = superlivo_common::directionalPositionInformation(
-        Hp, sev, u, prior_pos_sigma_healthy_, prior_pos_sigma_degen_);
-  }
-
-  // 状态是 IMU 位姿：T_wi = T_wl · T_li（T_li 单位阵时 T_wi = T_wl）。
-  const Eigen::Matrix4d T_wi_prior = T_wl * T_li_;
-  const State& s = estimator_->filterState().state;
-
-  // 旋转误差（左扰动）：δ = Log(R_cur · R_prior^T)，则 dx ≈ -δ。
-  const Eigen::Vector3d rot_err =
-      so3Log(s.R * T_wi_prior.block<3, 3>(0, 0).transpose());
-  const Eigen::Vector3d pos_err = s.p - T_wi_prior.block<3, 1>(0, 3);
-
-  H.block<3, 3>(StateLayout::kRot, StateLayout::kRot) = Hr;
-  H.block<3, 3>(StateLayout::kPos, StateLayout::kPos) = Hp;
-  b.segment<3>(StateLayout::kRot) = Hr * rot_err;
-  b.segment<3>(StateLayout::kPos) = Hp * pos_err;
-
-  // 速度观测：视觉是 pose_only（dx 的速度块恒为 0），先验又只约束 R/p，
-  // 状态速度此前完全不可观 —— IMU 传播留下的加速度残差没人纠，|v| 自由随机游走
-  // （实测 130 s 到 120 m/s，own 位姿飘出图像 → 上色率 0、地图只剩前 57 s）。
-  // 用 lio/odom 的差分速度补上这一维观测（刚体上 IMU 原点的位置差分即其速度）。
-  if (prior_vel_sigma_ > 0.0) {
-    Eigen::Vector3d v_lio = Eigen::Vector3d::Zero();
-    const bool vel_ok = lioVelocity(t_pose, v_lio);
-    if (vel_ok) {
-      const double sv = std::max(1e-3, prior_vel_sigma_);
-      const Eigen::Matrix3d Hv = Eigen::Matrix3d::Identity() / (sv * sv);
-      H.block<3, 3>(StateLayout::kVel, StateLayout::kVel) = Hv;
-      b.segment<3>(StateLayout::kVel) = Hv * (s.v - v_lio);
-    }
-    static int vel_dbg_n = 0;
-    if (++vel_dbg_n % 10 == 1) {
-      logf(LogLevel::kInfo,
-                  "[先验] vel_ok=%d |v_lio|=%.3f |v_cur|=%.3f t_pose=%.3f cache=%zu",
-                  vel_ok ? 1 : 0, v_lio.norm(), s.v.norm(), t_pose, pose_cache_.size());
-    }
-  }
-}
-
-bool VisualPipeline::lioVelocity(double t_pose, Eigen::Vector3d& v_lio) const {
-  const double kBaseline = 0.10;  // 差分基线（s）：太短被位姿噪声主导，太长切弯
-  const colorizer::PoseSample* a = nullptr;
-  const colorizer::PoseSample* b = nullptr;
-  for (const auto& s : pose_cache_) {
-    if (s.stamp <= t_pose - kBaseline) {
-      a = &s;
-    }
-    if (s.stamp <= t_pose) {
-      b = &s;
-    }
-  }
-  if (a == nullptr || b == nullptr || b->stamp <= a->stamp) {
-    return false;
-  }
-  const double dt = b->stamp - a->stamp;
-  if (dt < 0.05 || dt > 0.30) {
-    return false;  // 位姿空洞：差分速度不可信
-  }
-  const Eigen::Vector3d p_a = (a->T_wl * T_li_).block<3, 1>(0, 3);
-  const Eigen::Vector3d p_b = (b->T_wl * T_li_).block<3, 1>(0, 3);
-  v_lio = (p_b - p_a) / dt;
-  return v_lio.allFinite() && v_lio.norm() < 10.0;
 }
 
 std::vector<FeatureTrack> VisualPipeline::assembleTracks(
@@ -2803,10 +2647,15 @@ void VisualPipeline::accumulateColoredMap(const std::vector<colorizer::ColoredPo
   Eigen::Matrix4d T_wl = Eigen::Matrix4d::Identity();
   if (T_wl_override != nullptr) {
     T_wl = *T_wl_override;
-  } else if (!poseAtStamp(stamp, T_wl)) {
+  } else if ((color_map_uses_cam_pose_ || !color_reference_poses_.empty())
+                 ? !camPoseAtStamp(stamp, T_wl)
+                 : !poseAtStamp(stamp, T_wl)) {
     logfThrottled(LogLevel::kWarn, 5000,
                          "彩色[丢弃] 累积位姿插值失败: %.4f 缓存=%zu", stamp,
-                         pose_cache_.size());
+                         !color_reference_poses_.empty()
+                             ? color_reference_poses_.size()
+                             : (color_map_uses_cam_pose_ ? cam_pose_cache_.size()
+                                                          : pose_cache_.size()));
     return;
   }
 

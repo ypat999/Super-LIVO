@@ -38,7 +38,8 @@
 #include "super_livo_common/calibration_source.hpp"
 #include "super_livo_common/degeneracy_signature.hpp"
 
-#include "super_livo_visual_b/bridge/constraint_bridge.hpp"
+#include "super_livo_visual_b/bridge/visual_factor_snapshot.hpp"
+#include "super_livo_visual_b/constraint/visual_factor.hpp"
 #include "super_livo_visual_b/pipeline/visual_pipeline.hpp"
 
 namespace {
@@ -189,13 +190,196 @@ builtin_interfaces::msg::Time toRosStamp(double sec) {
 /// 约束写回与视觉输入直推都放在这里，super_lio 内部不出现任何视觉概念。
 class VisualBSuperLIO : public LI2Sup::SuperLIO {
  public:
-  /// enable=false 或 bridge 为空时 ExternalObserve() 立即返回，
-  /// 整条链路与纯 LIO 逐位一致（回归口径）。
-  void setConstraintBridge(const std::shared_ptr<superlivo_b::ConstraintBridge>& bridge,
-                           bool enable, double max_dt) {
-    bridge_ = bridge;
+  /// 视觉因子在宿主同一次 LiDAR ESKF 迭代中累加，不再事后二次更新。
+  void setVisualFactorMailbox(
+      const std::shared_ptr<superlivo_b::VisualFactorMailbox>& mailbox, bool enable,
+      double max_dt, double info_ratio, double pos_sigma_floor,
+      double rot_sigma_floor) {
+    mailbox_ = mailbox;
     inject_enable_ = enable;
     inject_max_dt_ = max_dt;
+    info_ratio_ = info_ratio;
+    pos_sigma_floor_ = pos_sigma_floor;
+    rot_sigma_floor_ = rot_sigma_floor;
+  }
+
+  IterativePoseObservation computeVisualFactor(
+      const LI2Sup::ESKF::KFState& kf_state, int iteration) {
+    IterativePoseObservation out;
+    if (!inject_enable_ || !mailbox_ || !eskf()->IsInitialized()) {
+      return out;
+    }
+    if (iteration == 0) {
+      current_pose_valid_ = false;
+      current_factor_good_ = false;
+      uncompensated_norms_.clear();
+      snapshot_pose_norms_.clear();
+      superlivo_b::VisualFactorSnapshot snapshot;
+      if (mailbox_->takeLatest(last_sequence_, snapshot)) {
+        ++factor_frames_;
+        current_snapshot_ = std::move(snapshot);
+        current_pose_valid_ = true;
+      }
+    }
+    if (!current_pose_valid_ || (iteration > 0 && !current_factor_good_)) {
+      return out;
+    }
+    const auto& snapshot = current_snapshot_;
+    const double now = eskf()->GetTime();
+    const double age = now - snapshot.stamp;
+    if (std::abs(age) > inject_max_dt_) {
+      if (iteration == 0) {
+        ++stale_;
+        if (age < 0.0) ++stale_future_;
+        last_age_ms_ = 1000.0 * age;
+      }
+      current_pose_valid_ = false;
+      return out;
+    }
+
+    // 视觉快照是图像时刻的位姿，而 ESKF 正在更新扫描尾时刻。首轮直接固定
+    // 两者已经由 LIO/IMU 传播得到的相对运动；后续迭代让源位姿随当前状态 correction
+    // 联动。不再用匀速模型外推，避免速度方向/坐标系误差被放大成几十像素。
+    const Eigen::Matrix3d R_wc = kf_state.pose.R_.cast<double>();
+    const Eigen::Vector3d p_wc = kf_state.pose.t_.cast<double>();
+    if (iteration == 0) {
+      current_relative_.R_cs = R_wc.transpose() * snapshot.R_wb;
+      current_relative_.t_cs = R_wc.transpose() * (snapshot.p_wb - p_wc);
+      last_pose_dt_m_ = (p_wc - snapshot.p_wb).norm();
+      last_pose_dr_deg_ =
+          Eigen::AngleAxisd(snapshot.R_wb.transpose() * R_wc).angle() * 180.0 / M_PI;
+    }
+
+    superlivo_b::VisualPose current_pose;
+    current_pose.R_wb = R_wc;
+    current_pose.p_wb = p_wc;
+    current_pose.R_bc = snapshot.R_bc;
+    current_pose.t_bc = snapshot.t_bc;
+    const superlivo_b::VisualPose pose =
+        superlivo_b::delayedSourcePose(current_pose, current_relative_);
+    const Eigen::Matrix<double, 6, 6> source_to_current =
+        superlivo_b::delayedSourceStateTransform(R_wc, current_relative_);
+
+    Eigen::Matrix<double, 6, 6> H = Eigen::Matrix<double, 6, 6>::Zero();
+    Eigen::Matrix<double, 6, 1> b = Eigen::Matrix<double, 6, 1>::Zero();
+    std::vector<double> residual_norms;
+    if (debug_diagnostics_) {
+      residual_norms.reserve(snapshot.observations.size());
+    }
+    int used = 0;
+    int outliers = 0;
+    for (const auto& obs : snapshot.observations) {
+      if (!obs.valid) {
+        continue;
+      }
+      auto projection = superlivo_b::projectVisualPoint(
+          pose, obs.p_world, snapshot.fx, snapshot.fy, snapshot.cx, snapshot.cy);
+      if (debug_diagnostics_ && iteration == 0) {
+        const auto snapshot_projection = superlivo_b::projectVisualPoint(
+            superlivo_b::VisualPose{snapshot.R_wb, snapshot.p_wb, snapshot.R_bc,
+                                    snapshot.t_bc},
+            obs.p_world, snapshot.fx, snapshot.fy, snapshot.cx, snapshot.cy);
+        if (snapshot_projection.valid) {
+          snapshot_pose_norms_.push_back(
+              (Eigen::Vector2d(obs.uv_observed.x(), obs.uv_observed.y()) -
+               Eigen::Vector2d(snapshot_projection.residual.x(),
+                               snapshot_projection.residual.y()))
+                  .norm());
+        }
+        const auto raw_projection = superlivo_b::projectVisualPoint(
+            superlivo_b::VisualPose{kf_state.pose.R_.cast<double>(),
+                                    kf_state.pose.t_.cast<double>(), snapshot.R_bc,
+                                    snapshot.t_bc},
+            obs.p_world, snapshot.fx, snapshot.fy, snapshot.cx, snapshot.cy);
+        if (raw_projection.valid) {
+          uncompensated_norms_.push_back(
+              (Eigen::Vector2d(obs.uv_observed.x(), obs.uv_observed.y()) -
+               Eigen::Vector2d(raw_projection.residual.x(), raw_projection.residual.y()))
+                  .norm());
+        }
+      }
+      if (!projection.valid) {
+        ++outliers;
+        continue;
+      }
+      const Eigen::Vector2d residual = superlivo_b::visualReprojectionResidual(
+          obs.uv_observed.x(), obs.uv_observed.y(), projection);
+      const double pixel_norm = residual.norm();
+      if (!residual.allFinite() || pixel_norm > 60.0) {
+        ++outliers;
+        continue;
+      }
+      const double huber =
+          pixel_norm <= 1.0 ? 1.0 : 1.0 / std::max(1.0, pixel_norm);
+      const double age_inflation = 1.0 + std::min(1.0, obs.anchor_age_s / 20.0);
+      // variance 已包含像素噪声与三维锚点深度/关联误差；不能再退回固定 σ_pix，
+      // 否则远处 LiDAR 锚点会被当成精确三维点而获得过高权重。
+      const double variance = std::max(0.25, obs.variance) * age_inflation * age_inflation;
+      const double w = snapshot.quality * huber / variance;
+      const Eigen::Matrix<double, 2, 6> J = projection.jacobian * source_to_current;
+      H += w * J.transpose() * J;
+      // J = ∂(预测像素)/∂δ，residual = 观测 - 预测。
+      // 与 LiDAR 的 HTVr = -Jᵀ·w·error（error=预测-观测）完全一致。
+      b += w * J.transpose() * residual;
+      if (debug_diagnostics_ && iteration == 0) {
+        residual_norms.push_back(pixel_norm);
+      }
+      ++used;
+    }
+    if (used < 8 || !H.allFinite() || !b.allFinite()) {
+      if (iteration == 0) ++rejected_;
+      current_factor_good_ = false;
+      return out;
+    }
+    current_factor_good_ = true;
+
+    // 绝对噪声地板 + 相对当前协方差的整体信息上限。只限制异常大的单帧信息，
+    // 不裁剪状态步长；方向上的退化放权由快照 severity 控制。
+    const Eigen::MatrixXf P_float = eskf()->GetCov();
+    const Eigen::MatrixXd P18 = P_float.cast<double>();
+    const Eigen::Matrix<double, 6, 6> P = P18.topLeftCorner<6, 6>();
+    const double p_rot = std::max(1e-12, P.block<3, 3>(0, 0).diagonal().maxCoeff());
+    const double p_pos = std::max(1e-12, P.block<3, 3>(3, 3).diagonal().maxCoeff());
+    const double sev = std::clamp(snapshot.degen_severity, 0.0, 1.0);
+    const double ratio = info_ratio_ * (1.0 + 4.0 * sev);
+    const double cap_rot = std::min(ratio / p_rot, 1.0 / (rot_sigma_floor_ * rot_sigma_floor_));
+    const double cap_pos = std::min(ratio / p_pos, 1.0 / (pos_sigma_floor_ * pos_sigma_floor_));
+    const double h_rot = H.block<3, 3>(0, 0).norm();
+    const double h_pos = H.block<3, 3>(3, 3).norm();
+    double scale = 1.0;
+    if (h_rot > cap_rot * std::sqrt(3.0)) scale = std::min(scale, cap_rot * std::sqrt(3.0) / h_rot);
+    if (h_pos > cap_pos * std::sqrt(3.0)) scale = std::min(scale, cap_pos * std::sqrt(3.0) / h_pos);
+    if (scale < 1.0) {
+      H *= scale;
+      b *= scale;
+    }
+
+    out.valid = true;
+    out.stamp = snapshot.stamp;
+    out.H = H;
+    out.r = b;
+    if (iteration == 0) ++applied_;
+    last_used_ = used;
+    last_outliers_ = outliers;
+    last_scale_ = scale;
+    last_age_ms_ = 1000.0 * age;
+    last_source_residual_px_ = snapshot.source_median_px;
+    if (iteration == 0 && !residual_norms.empty()) {
+      std::nth_element(residual_norms.begin(),
+                       residual_norms.begin() + residual_norms.size() / 2,
+                       residual_norms.end());
+      last_residual_px_ = residual_norms[residual_norms.size() / 2];
+    }
+    if (iteration == 0 && debug_diagnostics_) {
+      const auto median = [](std::vector<double>& values) {
+        if (values.empty()) return 0.0;
+        std::nth_element(values.begin(), values.begin() + values.size() / 2, values.end());
+        return values[values.size() / 2];
+      };
+      last_uncompensated_residual_px_ = median(uncompensated_norms_);
+      last_snapshot_pose_residual_px_ = median(snapshot_pose_norms_);
+    }
+    return out;
   }
 
   /// 单体化：视觉流水线（裸指针；生命周期由 main 中的 shared_ptr 保证）。
@@ -203,99 +387,41 @@ class VisualBSuperLIO : public LI2Sup::SuperLIO {
     pipeline_.store(pipeline, std::memory_order_release);
   }
 
-  long applied() const { return applied_; }
-  long rejected() const { return rejected_; }
-  long stale() const { return stale_; }
-  /// 探针：ExternalObserve 的调用次数 / 间隔（= LIO 雷达帧处理节奏），以及
-  /// 约束被取用时的时差（>0 表示约束落后于 ESKF）。
-  long extCalls() const { return ext_calls_; }
-  double extGapAvgMs() const { return gap_n_ > 0 ? gap_sum_ms_ / static_cast<double>(gap_n_) : 0.0; }
-  double extGapMaxMs() const { return gap_max_ms_; }
-  double takeAgeAvgMs() const { return age_n_ > 0 ? 1000.0 * age_sum_ / static_cast<double>(age_n_) : 0.0; }
-  double takeAgeAbsMaxMs() const { return 1000.0 * age_abs_max_; }
-  /// 取用时的 |age| 直方图：<0.1 / <0.2 / <0.3 / <0.4 / ≥0.4 s。
-  const std::array<long, 5>& takeAgeHist() const { return age_hist_; }
-
-  /// 每帧雷达观测（含信任域裁决）之后、建图与输出之前调用。
-  /// 视觉约束通过 eskf()->UpdateObserveFull(H, r, R) 在此写入。
-  void ExternalObserve() override {
-    if (!inject_enable_ || !bridge_) {
-      return;
-    }
-    // ---- 探针：调用节奏。ExternalObserve 挂在 LIO 的 process() 之后、每帧雷达
-    // 观测调用一次，因此它和上一帧的间隔就是 LIO 主干的"处理间隙"；间隙被拉长
-    // 说明主线程被阻塞（视觉回调抢占 / 建图 / 落盘），此时视觉约束会被拖旧。
-    {
-      const auto now = std::chrono::steady_clock::now();
-      if (last_call_.time_since_epoch().count() != 0) {
-        const double gap =
-            std::chrono::duration<double, std::milli>(now - last_call_).count();
-        gap_sum_ms_ += gap;
-        gap_max_ms_ = std::max(gap_max_ms_, gap);
-        ++gap_n_;
-      }
-      last_call_ = now;
-      ++ext_calls_;
-    }
-    superlivo_b::VisualObs obs;
-    if (!bridge_->take(obs)) {
-      return;
-    }
-    // 约束取用时的时差：正值表示约束时间戳落后 ESKF 当前时刻。
-    {
-      const double age = eskf()->GetTime() - obs.stamp;
-      age_sum_ += age;
-      age_abs_max_ = std::max(age_abs_max_, std::abs(age));
-      ++age_n_;
-      const double a = std::abs(age);
-      ++age_hist_[a < 0.1 ? 0 : (a < 0.2 ? 1 : (a < 0.3 ? 2 : (a < 0.4 ? 3 : 4)))];
-    }
-    const double dt = eskf()->GetTime() - obs.stamp;
-    // 视觉帧异步于雷达帧：时间差过大说明这条约束已过期，直接丢弃（不重试）。
-    if (std::abs(dt) > inject_max_dt_) {
-      ++stale_;
-      return;
-    }
-    // 一阶时间补偿：约束 push 后平均 ~105ms 才被 ExternalObserve 取用，期间 ESKF
-    // 名义状态已按 [ωdt, vdt] 前推。残差 = 观测 ⊖ 预测，预测前推了 Δx，
-    // 故 whitened 残差相应收缩：Δr_w = Lᵀ·Δx，Δx = [ω_body·dt ; Rᵀv·dt]
-    // （体系误差坐标，L = chol(H6) 即白化雅可比 J_wᵀ）。不补偿时每帧注入
-    // ~v·dt 的系统性拉偏，实测 0.25s 门限下轨迹发散（dy P90 4.1 m）。
-    Eigen::VectorXd r_comp = obs.r;
-    if (dt > 0.0 && dt < 0.5) {
-      const auto dyn = eskf()->GetDynamicState();
-      Eigen::Matrix<double, 6, 1> dx;
-      dx << dyn.w.cast<double>() * dt,
-          dyn.R.cast<double>().transpose() * dyn.v.cast<double>() * dt;
-      const Eigen::Matrix<double, 6, 6> H6c = obs.H.leftCols<6>();
-      Eigen::LLT<Eigen::Matrix<double, 6, 6>> llt(H6c);
-      if (llt.info() == Eigen::Success) {
-        r_comp -= llt.matrixL().transpose() * dx;
-      }
-    }
-    // 生产分支 ESKF 只保留信息形式 UpdateObserve(ObsFunc)：回调填 6 维信息项
-    // HT_Vinv_H / HT_Vinv_r（对应误差状态 [δθ(0:3) δp(3:6)]，内部放入 HTRH 0:6 块）。
-    // B 的 VisualObs 是 6x18 白化雅可比（R 已白化为 I），只取 [δθ,δp] 列块：
-    //   HT_Vinv_H = H6ᵀ R⁻¹ H6，HT_Vinv_r = H6ᵀ R⁻¹ r
-    // 残差符号：publishVisualConstraint 已把 b 取负为 (观测-预测) 约定，与此处一致。
-    Eigen::Matrix<double, 6, 6> H6 = obs.H.leftCols<6>();
-    Eigen::Matrix<double, 6, 6> Ri = Eigen::Matrix<double, 6, 6>::Identity();
-    if (obs.R.rows() == 6 && obs.R.cols() == 6 && obs.R.allFinite()) {
-      Ri = obs.R.inverse();
-    }
-    const bool ok = eskf()->UpdateObserve(
-        [&H6, &Ri, &r_comp](const auto& /*kf_state*/,
-                            Eigen::Matrix<float, 6, 6>& HT_Vinv_H,
-                            Eigen::Matrix<float, 6, 1>& HT_Vinv_r) {
-          HT_Vinv_H = (H6.transpose() * Ri * H6).cast<float>();
-          HT_Vinv_r = (H6.transpose() * Ri * r_comp).cast<float>();
-        });
-    if (ok) {
-      ++applied_;
-    } else {
-      ++rejected_;
-    }
+  ~VisualBSuperLIO() {
+    setVisualPipeline(nullptr);
+    LI2Sup::SuperLIO::setGlobalIterativePoseObservationFn({});
   }
+
+  void setDebugDiagnostics(bool enable) { debug_diagnostics_ = enable; }
+
+  long applied() const { return applied_.load(std::memory_order_relaxed); }
+  long rejected() const { return rejected_.load(std::memory_order_relaxed); }
+  long stale() const { return stale_.load(std::memory_order_relaxed); }
+  long staleFuture() const { return stale_future_.load(std::memory_order_relaxed); }
+  long factorFrames() const { return factor_frames_.load(std::memory_order_relaxed); }
+  int lastUsed() const { return last_used_.load(std::memory_order_relaxed); }
+  int lastOutliers() const { return last_outliers_.load(std::memory_order_relaxed); }
+  double lastScale() const { return last_scale_.load(std::memory_order_relaxed); }
+  double lastAgeMs() const { return last_age_ms_.load(std::memory_order_relaxed); }
+  double lastResidualPx() const { return last_residual_px_.load(std::memory_order_relaxed); }
+  double lastSourceResidualPx() const {
+    return last_source_residual_px_.load(std::memory_order_relaxed);
+  }
+  double lastUncompensatedResidualPx() const {
+    return last_uncompensated_residual_px_.load(std::memory_order_relaxed);
+  }
+  double lastSnapshotPoseResidualPx() const {
+    return last_snapshot_pose_residual_px_.load(std::memory_order_relaxed);
+  }
+  double lastPoseTranslationDelta() const {
+    return last_pose_dt_m_.load(std::memory_order_relaxed);
+  }
+  double lastPoseRotationDeltaDeg() const {
+    return last_pose_dr_deg_.load(std::memory_order_relaxed);
+  }
+
+  /// 每帧结束后的轻量摘要；不再在这里做第二次 ESKF 更新。
+  void ExternalObserve() override {}
 
  protected:
   /// 每帧输出线程取到 OutputData 后调用：位姿 + 世界系点云 + 退化签名。
@@ -362,21 +488,35 @@ class VisualBSuperLIO : public LI2Sup::SuperLIO {
 
  private:
   std::atomic<superlivo_b::VisualPipeline*> pipeline_{nullptr};
-  std::shared_ptr<superlivo_b::ConstraintBridge> bridge_;
+  std::shared_ptr<superlivo_b::VisualFactorMailbox> mailbox_;
   bool inject_enable_{false};
   double inject_max_dt_{0.2};
-  long applied_{0};
-  long rejected_{0};
-  long stale_{0};
-  long ext_calls_{0};
-  long gap_n_{0};
-  double gap_sum_ms_{0.0};
-  double gap_max_ms_{0.0};
-  long age_n_{0};
-  double age_sum_{0.0};
-  double age_abs_max_{0.0};
-  std::array<long, 5> age_hist_{};
-  std::chrono::steady_clock::time_point last_call_{};
+  double info_ratio_{1.0};
+  double pos_sigma_floor_{0.02};
+  double rot_sigma_floor_{0.005};
+  std::uint64_t last_sequence_{0};
+  superlivo_b::VisualFactorSnapshot current_snapshot_;
+  bool current_pose_valid_{false};
+  bool current_factor_good_{false};
+  superlivo_b::DelayedRelativePose current_relative_;
+  std::atomic<long> factor_frames_{0};
+  std::atomic<long> applied_{0};
+  std::atomic<long> rejected_{0};
+  std::atomic<long> stale_{0};
+  std::atomic<long> stale_future_{0};
+  std::atomic<int> last_used_{0};
+  std::atomic<int> last_outliers_{0};
+  std::atomic<double> last_scale_{1.0};
+  std::atomic<double> last_age_ms_{0.0};
+  std::atomic<double> last_residual_px_{0.0};
+  std::atomic<double> last_source_residual_px_{0.0};
+  std::atomic<double> last_uncompensated_residual_px_{0.0};
+  std::atomic<double> last_snapshot_pose_residual_px_{0.0};
+  std::atomic<double> last_pose_dt_m_{0.0};
+  std::atomic<double> last_pose_dr_deg_{0.0};
+  bool debug_diagnostics_{false};
+  std::vector<double> uncompensated_norms_;
+  std::vector<double> snapshot_pose_norms_;
 };
 
 /// 单体化模式的 IO 句柄：外部输入订阅 + 视觉输出发布 + 周期落盘。
@@ -614,12 +754,26 @@ int main(int argc, char** argv) {
       getOrDeclare<bool>(*wrapper, "inject", true);
   const double inject_max_dt =
       getOrDeclare<double>(*wrapper, "inject_max_dt", 0.2);
+  const double info_ratio = getOrDeclare<double>(*wrapper, "est.visual_info_ratio", 3.0);
+  const double pos_floor =
+      getOrDeclare<double>(*wrapper, "est.visual_pos_sigma_floor", 0.01);
+  const double rot_floor =
+      getOrDeclare<double>(*wrapper, "est.visual_rot_sigma_floor", 0.005);
+  const bool debug_app = getOrDeclare<bool>(*wrapper, "debug.enable", false);
+  lio->setDebugDiagnostics(debug_app);
 
-  std::shared_ptr<superlivo_b::ConstraintBridge> bridge;
+  std::shared_ptr<superlivo_b::VisualFactorMailbox> factor_mailbox;
   if (embed_visual && inject_visual) {
-    bridge = std::make_shared<superlivo_b::ConstraintBridge>();
+    factor_mailbox = std::make_shared<superlivo_b::VisualFactorMailbox>();
   }
-  lio->setConstraintBridge(bridge, bridge != nullptr, inject_max_dt);
+  lio->setVisualFactorMailbox(factor_mailbox, factor_mailbox != nullptr, inject_max_dt,
+                              info_ratio, pos_floor, rot_floor);
+  if (factor_mailbox) {
+    LI2Sup::SuperLIO::setGlobalIterativePoseObservationFn(
+        [lio](const LI2Sup::ESKF::KFState& state, int iteration) {
+          return lio->computeVisualFactor(state, iteration);
+        });
+  }
 
   std::shared_ptr<MonolithVisualIo> io;
   if (!embed_visual) {
@@ -630,7 +784,8 @@ int main(int argc, char** argv) {
     // 标定源覆盖：camera_intrinsic.yaml 内参 + FAST-Calib 外参优先于数据集 yaml。
     const auto calib = loadCalibrationOverlay(*wrapper);
     CalibrationOverlayParamSource overlay_source(param_source, calib);
-    pipeline = std::make_shared<superlivo_b::VisualPipeline>(overlay_source, bridge);
+    pipeline =
+        std::make_shared<superlivo_b::VisualPipeline>(overlay_source, factor_mailbox);
     io = setupMonolithIo(*wrapper, pipeline, lio);
     lio->setVisualPipeline(pipeline.get());
     RCLCPP_INFO(wrapper->get_logger(),
@@ -643,33 +798,26 @@ int main(int argc, char** argv) {
       [lio]() { lio->process(); },
       wrapper->getProcessCallbackGroup());
 
-  // 1Hz 周期任务：看门狗 + 60s 性能窗口（每 10s 顺带打印注入通路统计）
+  // 1Hz 周期任务：看门狗 + 60s 性能窗口；注入统计仅随 debug.enable 输出。
   auto report_timer = wrapper->create_wall_timer(
-      std::chrono::seconds(1),
-      [lio, bridge]() {
+      std::chrono::seconds(1), [lio, factor_mailbox, debug_app]() {
         lio->periodicTimeReport();
-        static int tick = 0;
-        if (bridge && (++tick % 10) == 0) {
-          const auto [pushed, taken] = bridge->stats();
-          RCLCPP_INFO(
-              rclcpp::get_logger("visual_b_app"),
-              "[注入] push=%ld take=%ld 生效=%ld 被拒=%ld 过期=%ld | 覆盖=%ld "
-              "| 取用时差ms avg=%.1f absmax=%.1f | ExternalObserve次数=%ld 间隔ms avg=%.1f max=%.1f",
-              pushed, taken, lio->applied(), lio->rejected(), lio->stale(),
-              bridge->overwritten(), lio->takeAgeAvgMs(), lio->takeAgeAbsMaxMs(),
-              lio->extCalls(), lio->extGapAvgMs(), lio->extGapMaxMs());
-          // 同一趟数据内的 |age| 分布：直接读出不同门限能多接多少条约束。
-          const auto& h = lio->takeAgeHist();
-          const long tot = h[0] + h[1] + h[2] + h[3] + h[4];
-          RCLCPP_INFO(
-              rclcpp::get_logger("visual_b_app"),
-              "[年龄] n=%ld <0.1=%.1f%% <0.2=%.1f%% <0.3=%.1f%% <0.4=%.1f%% >=0.4=%.1f%%",
-              tot, tot ? 100.0 * h[0] / tot : 0.0, tot ? 100.0 * h[1] / tot : 0.0,
-              tot ? 100.0 * h[2] / tot : 0.0, tot ? 100.0 * h[3] / tot : 0.0,
-              tot ? 100.0 * h[4] / tot : 0.0);
+        if (debug_app && factor_mailbox) {
+          const auto stats = factor_mailbox->stats();
+          RCLCPP_INFO(rclcpp::get_logger("visual_b_app"),
+                      "[视觉因子] 生成=%lu 取用=%lu 覆盖=%lu 生效=%ld 拒绝=%ld "
+                      "过期=%ld(超前=%ld) | used=%d 外点=%d 源/快照位姿/补偿/未补偿=%.1f/%.1f/%.1f/%.1fpx "
+                      "scale=%.4f age=%.0fms | 源-当前运动 dt=%.3fm dr=%.2f°",
+                      static_cast<unsigned long>(stats.pushed),
+                      static_cast<unsigned long>(stats.consumed),
+                      static_cast<unsigned long>(stats.overwritten), lio->applied(),
+                      lio->rejected(), lio->stale(), lio->staleFuture(), lio->lastUsed(),
+                      lio->lastOutliers(), lio->lastSourceResidualPx(),
+                      lio->lastSnapshotPoseResidualPx(), lio->lastResidualPx(),
+                      lio->lastUncompensatedResidualPx(), lio->lastScale(), lio->lastAgeMs(),
+                      lio->lastPoseTranslationDelta(), lio->lastPoseRotationDeltaDeg());
         }
-      },
-      wrapper->getReportCallbackGroup());
+      }, wrapper->getReportCallbackGroup());
 
   rclcpp::on_shutdown([lio, pipeline]() {
     lio->printTimeRecord();
@@ -688,8 +836,19 @@ int main(int argc, char** argv) {
   executor.add_node(wrapper);
   executor.spin();
 
-  // 断开钩子，避免 lio 线程在 pipeline 析构后仍访问它。
+  // 先停住可能回调到派生对象的全局钩子，再断开视觉 pipeline。
+  // wrapper 与 lio 互相持有 shared_ptr，不能依赖析构顺序清理这些裸连接。
+  LI2Sup::SuperLIO::setGlobalIterativePoseObservationFn({});
   lio->setVisualPipeline(nullptr);
+  if (factor_mailbox) {
+    const auto stats = factor_mailbox->stats();
+    RCLCPP_INFO(rclcpp::get_logger("visual_b_app"),
+                "[视觉因子最终] 生成=%lu 取用=%lu 覆盖=%lu 生效=%ld 拒绝=%ld 过期=%ld(超前=%ld)",
+                static_cast<unsigned long>(stats.pushed),
+                static_cast<unsigned long>(stats.consumed),
+                static_cast<unsigned long>(stats.overwritten), lio->applied(), lio->rejected(),
+                lio->stale(), lio->staleFuture());
+  }
 
   // 兜底：shutdown 钩子挂在全局 context 上，与主线程的退出时序不保证有序
   // （实测两者可能并发）。这里再同步保存一次；shutdownAndSave() 幂等且

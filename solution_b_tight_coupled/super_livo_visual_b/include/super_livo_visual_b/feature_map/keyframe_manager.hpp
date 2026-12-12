@@ -48,8 +48,13 @@ class KeyframeManager {
   /// 维护特征轨迹：合并新观测、剔除失效轨迹、更新索引。
   void updateTracks(const std::vector<FeatureTrack>& tracks);
 
-  /// 取当前可参与多帧约束的轨迹（观测数足够、视差足够）。
-  std::vector<FeatureTrack> constraintTracks(int min_observations, double min_parallax_deg) const;
+  /// 取当前可参与多帧约束的轨迹（观测数足够、归一化视差足够）。
+  std::vector<FeatureTrack> constraintTracks(int min_observations, double min_parallax_deg,
+                                             double fx = 0.0, double fy = 0.0,
+                                             double cx = 0.0, double cy = 0.0) const;
+
+  /// 全部活跃轨迹的只读索引，供可选的失配锚点恢复按 ID 查询历史观测。
+  const std::unordered_map<int, FeatureTrack>& tracksById() const;
 
   /// 轨迹池规模（耗时排查用）：条数、观测总数、单条最长观测数、观测对总数上限。
   struct TrackPoolStats {

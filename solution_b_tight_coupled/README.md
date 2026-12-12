@@ -1,6 +1,17 @@
 # 方案 B：紧耦合 LiDAR-Visual-Inertial（相对稳定可靠）
 
-> 当前状态：**已实现并接入 ROS2 节点**（统一 ESIKF、测量噪声模型与信息量上限已补齐，估计器修过 IMU 初始化），已在 NTU VIRAL `eee_03` 做过早期评测（ATE 0.681 m，IMU 初始化修复后未重测，见 `docs/HANDOVER_2026-11-08.md`）。退化对抗实验（走廊裁剪、`Y_HALF=1.2`）已用 **8 次重复单跑**验证：B 8/8 次不劣于同 bag LIO，并把终点误差的跨跑散布从 LIO 的 14~794 m 压到 8~128 m；抑制幅度按口径为均值 −73% / 中位数 −50%（单次数字不可复现，勿引用）。机制与结论见 §9，选轨耗时修复见 §9.6。下文架构与接口约定仍然有效。
+> **2026-12 当前实现：单 ESKF 迭代内视觉因子。** VisualPipeline 只负责特征、锚点、关键帧和
+> 重投影观测，不再运行第二估计器、速度/重力守卫或延迟地图提交。视觉 H/r 在 Super-LIO 的
+> 同一次 LiDAR ESKF 迭代中累加；图像时刻源位姿与当前扫描尾位姿的相对运动固定，后续迭代
+> 通过完整 6×6 变换联动。下文 §1–§5 已按当前链路更新；§9 保留为历史实验记录，其中关于
+> `b_own`、独立先验/速度守卫、UnifiedEstimator 和旧二次更新的数字不适用于当前版本。
+>
+> 复现入口：`experiments/scripts/paper_matrix/run_b_isolated.sh`（支持 CPU 亲和性、
+> 独立 ROS_DOMAIN_ID、SMOKE、INJECT、DEBUG、RECORD）。轨迹汇总：
+> `python3 experiments/scripts/paper_matrix/b_traj_report.py <run_dir>`。
+> B 与 C++20 的 Super-LIO 链接，独立构建时也必须使用 C++20。
+
+> 历史状态：**已实现并接入 ROS2 节点**（统一 ESIKF、测量噪声模型与信息量上限已补齐，估计器修过 IMU 初始化），已在 NTU VIRAL `eee_03` 做过早期评测（ATE 0.681 m，IMU 初始化修复后未重测，见 `docs/HANDOVER_2026-11-08.md`）。退化对抗实验（走廊裁剪、`Y_HALF=1.2`）已用 **8 次重复单跑**验证：B 8/8 次不劣于同 bag LIO，并把终点误差的跨跑散布从 LIO 的 14~794 m 压到 8~128 m；抑制幅度按口径为均值 −73% / 中位数 −50%（单次数字不可复现，勿引用）。机制与结论见 §9，选轨耗时修复见 §9.6。下文架构与接口约定仍然有效。
 
 > 2026-11 更新：Patch 前端改**金字塔 LK**（§9.7）；`b_own` 速度观测 / 守卫 / 10 Hz 同频三层修复，恢复全程彩色点云（§9.8）；新增**旋转后处理通道**（默认关）与 `odom_rot_refined`（§9.9）；Retail_Street 现状态三轮跑批 66.80–66.83 m / 闭环 23–35 mm（§9.10）。
 
@@ -22,13 +33,12 @@ MID360 + IMU ─┐
                            │ 多帧特征轨迹
               ┌────────────┴────────────┐
               ▼                         ▼
-   LiDAR 地图辅助 2D-3D 约束      MSCKF 多帧轨迹约束
+   LiDAR/持久地图锚点 2D-3D 因子     MSCKF 多帧方程（当前仅质量/诊断）
               │                         │
-              └────────────┬────────────┘
-                           ▼
-                 统一 ESIKF（传播 + LiDAR + Visual）
+              ▼                         └──► 视觉质量统计，不写入 ESKF
+   宿主 ESKF 同迭代累加（IMU + LiDAR + Visual）
                            │
-                   延迟地图提交 → OctVox / Visual Map
+                宿主 OctVox 地图 / 位姿 / 输出
                            ▼
                    统一轨迹 + 彩色点云
 ```
@@ -47,10 +57,10 @@ solution_b_tight_coupled/
 │   │   ├── constraint/lidar_visual_constraint.hpp  # 2D-3D 重投影（地图辅助）
 │   │   ├── constraint/msckf_constraint.hpp         # 多帧重投影 + 零空间投影
 │   │   ├── constraint/photometric_constraint.hpp   # 可选 Patch 光度残差
-│   │   ├── estimator/unified_estimator.hpp         # 统一 ESIKF 封装
-│   │   ├── estimator/rotation_estimator.hpp        # 深度辅助的相对旋转估计（视觉增量）
-│   │   ├── estimator/rotation_refiner.hpp          # 旋转滑窗鲁棒融合（后处理，默认关）
-│   │   └── estimator/map_commit_scheduler.hpp      # 延迟地图提交
+│   │   ├── constraint/visual_factor.hpp            # 宿主位姿投影、Jacobian、延迟相对运动
+│   │   ├── bridge/visual_factor_snapshot.hpp       # 视觉线程 → LIO 线程单槽快照
+│   │   ├── estimator/rotation_estimator.hpp        # 深度辅助的相对旋转估计（非主链路）
+│   │   └── estimator/rotation_refiner.hpp          # 旋转后处理（默认关，不参与定位）
 │   ├── src/                                     # 与头文件一一对应的实现
 │   ├── src/pipeline/visual_pipeline.cpp         # ROS 无关的视觉支路（前端+约束+着色+落盘，多线程）
 │   └── src/app/visual_b_app.cpp                 # 单体入口：一个进程/一个节点内跑 Super-LIO + VisualPipeline
@@ -70,18 +80,20 @@ A/B 共用的纯算法（退化签名映射、各向异性先验、重投影方�
 | 类型 | 实现文件 | 数据来源 | 作用 |
 | --- | --- | --- | --- |
 | LiDAR 地图辅助 2D-3D | `lidar_visual_constraint.hpp` | OctVox 三维锚点 | 尺度/深度明确，但地图扭曲时会继承误差 |
-| MSCKF 多帧轨迹 | `msckf_constraint.hpp` | 连续图像同一特征 | 不依赖全局地图，提供独立航向信息 |
+| MSCKF 多帧轨迹 | `msckf_constraint.hpp` | 连续图像同一特征 | **当前只用于质量/诊断，尚未写入宿主 ESKF**；直接把三角化点当固定锚点会重复使用当前观测，已移除该捷径 |
 | （可选）光度 Patch | `photometric_constraint.hpp` | 图像纹理 | KLT 几何约束不足时补充 |
 
-## 5. 滤波与地图提交顺序
+## 5. 滤波、地图与输出顺序
 
 ```
-IMU 传播 → LiDAR 更新 → 更新几何地图 → 视觉跟踪
-        → 视觉测量更新 → 状态/协方差统一更新
-        → 维护关键帧与特征轨迹 → 延迟提交地图
+IMU 传播/去畸变 → 宿主 LiDAR ESKF 迭代
+        → 每轮以当前位姿重算视觉投影 J/r，与 LiDAR H/r 相加
+        → 宿主更新地图与输出线程
+        → VisualPipeline 只消费宿主 world/body cloud 和同一条位姿轨迹
 ```
 
-注意：视觉更新会改变当前位姿，**不能用更新前位姿插点**。`MapCommitScheduler` 负责把提交推迟到更新完成后重新计算变换。
+视觉线程不修改宿主状态，也不自行提交第二份定位地图；本地地图点仅用于 2D-3D 锚点关联，
+并有固定上限。彩色点云按各自扫描时刻和宿主位姿变换，不再把历史云统一改写成最新位姿。
 
 ### 5.1 约束写回 Super-LIO ESKF（`visual_b_app`）
 
@@ -106,24 +118,24 @@ Super-LIO 主干 + B 视觉支路，视觉约束通过 `super_lio` 暴露的通�
 > loader）；留空/失败沿用 yaml。
 
 ```
-图像 / IMU 订阅（app，bgr8 零拷贝浅拷贝 Mat + 消息 keepalive 入队）→ VisualPipeline::submitImage / submitImu
-SuperLIO::onLioOutput / onDenseCloud / degeneracySnapshot → submitOdom / submitWorldCloud
-        → VisualPipeline（前端 + 约束）→ UnifiedEstimator::visualUpdate
-        → 记录本帧等效法方程（6×6 相机位姿 H、b）
-        → ConstraintBridge（单槽信箱，跨线程，mutex）
-        → SuperLIO::ExternalObserve()（每帧 LiDAR 更新之后、建图/输出之前）
-        → eskf()->UpdateObserveFull(H18, r, R)
+图像订阅（bgr8 零拷贝浅拷贝 Mat + 消息 keepalive）→ VisualPipeline::submitImage
+SuperLIO::onLioOutput / onDenseCloud / degeneracySnapshot → 宿主位姿/点云/退化快照
+        → VisualPipeline（前端 + 特征/锚点 + 2D-3D/MSCKF 观测）
+        → VisualFactorMailbox（最新帧单槽，序列号 + mutex）
+        → SuperLIO::Observe() 每轮迭代调用的外部 6 维位姿观测钩子
+        → sum_HTVH += H_visual；sum_HTVr += b_visual（与 LiDAR 同一次 UpdateObserve）
 ```
 
 映射细节：
 
 | 环节 | 处理 |
 | --- | --- |
-| 白化 | `H = L Lᵀ`（LLT），取 `J_w = Lᵀ`、`R_w = I`，避免把信息矩阵当雅可比用 |
-| 残差符号 | `r = −L⁻¹b`：B 内部 `b` 是"预测−观测"，ESKF 的 `r` 约定为"观测−预测" |
-| 扰动系 | B 的相机扰动是世界系左扰动 ξ，ESKF 是机体系右扰动 δ，`ξ = R_wi·δ`，故 H 旋转块右乘当前 `R_wi` |
-| 状态列序 | `H18` 为 6×18，只填 rot(0-2) / pos(3-5)，其余列（v/bg/ba/g）为 0 |
-| 时间门控 | `inject_max_dt`（默认 0.2 s）：视觉帧与当前 ESKF 时刻差超限则丢弃并计 `过期` |
+| 残差符号 | `residual = 观测像素 − 预测像素`，`b = Σw Jᵀ residual`，与宿主 `HTVr` 约定一致 |
+| 投影/Jacobian | 直接在宿主 `[δθ_body右, δp_world]` 下求 2×6 J，包含相机-IMU 杆臂 |
+| 延迟位姿 | 首轮固定 `T_cs = T_wc⁻¹T_ws`；源位姿随当前位姿联动，6×6 变换含平移-旋转耦合 |
+| 噪声 | 使用每条观测的 `variance`（像素 + LiDAR 锚点深度/关联误差），再乘 Huber 与锚点龄期膨胀 |
+| 信息上限 | 相对当前位姿协方差的 `visual_info_ratio` 与 rot/pos 绝对 σ 地板共同限幅 |
+| 时间门控 | `inject_max_dt`（默认 0.2 s）：图像源时刻与当前 ESKF 时刻差超限则丢弃并计 `过期`；超时帧不做匀速外推 |
 
 两个开关：
 
@@ -131,23 +143,28 @@ SuperLIO::onLioOutput / onDenseCloud / degeneracySnapshot → submitOdom / submi
 - `inject`（旧名 `app.visual_inject`）：是否把视觉约束注入 ESKF（false 时 B 视觉仍跑，但 `/lio/odom`
   与纯 LIO 逐位一致，可用于回归对比）。
 
-自采 room bag（160 s）实测：`push=1103 / 生效=1073 / 过期=6 / 被拒=0`，`/lio/odom` 1594 帧
-`nan=0`、最大帧间位移 0.1232 m（纯 LIO 基线 0.1233 m）；全程与纯 LIO 最大差
-`|dp|=3.9 cm`、`|dq|=4.7e-03`，末帧位置差约 4.6 cm。
+2026-12-05 完整回放（CPU 4–7，RATE=1）：最终 LV 锚点版本的 Retail_Street 为 1302 条
+B odom、闭环起终点差 0.030 m、彩色 PCD 8,431,154 点；Bright_Screen_Wall 为 647 条 B odom、
+闭环差 0.011 m、PCD 4,253,257 点。两包节点/录制均 rc=0、无 NaN。纯 LIO 对照闭环分别为
+0.031 m / 0.014 m；视觉 ON−OFF 的 LIO 位置差均值约 9 mm / 17 mm，与重复跑差异同量级。
+这些数字只说明当前数据上的稳定性、重复性和出图完整性，**没有证明视觉带来长期 ATE 提升**。
+同一最终版本重复跑（full03/full04）的 B 轨迹平均差：Retail 10 mm（最大 33 mm）、
+Bright 31 mm（最大 83 mm）；评估精度时必须把这部分回放/调度散布计入。
 
-已知限制：B 的约束由自身状态构造（靠 `/lio/odom` 同步），与 ESKF 长期运行可能缓慢分叉；
-若需长期一致，应让 B 直接引用 ESKF 状态而非复制位姿。
+当前限制：三维锚点仍来自 LIO 自建地图，不能消除地图已有的低频系统漂移；跨 ID 的历史锚点
+继承仍主要依赖像素邻近，长期重复纹理场景需要更严格的深度/多帧一致性验证。Bright 的锚点
+重投影残差明显高于 Retail，后续应优先改善锚点质量，而不是继续提高信息倍率。
 
 ## 6. ROS2 接口（实际接入，NTU 配置 `config/visual_b_ntu.yaml`）
 
 | Topic | 类型 | 方向 | 说明 |
 | --- | --- | --- | --- |
 | `/left/image_raw`（`image_topic`） | `sensor_msgs/Image` | 订阅 | Patch 前端与着色共用 |
-| `lio/odom` | `nav_msgs/Odometry` | 订阅 | Super-LIO 位姿 T_wl（状态实为 LiDAR 位姿） |
-| `lio/cloud_world` | `sensor_msgs/PointCloud2` | 订阅 | 世界系点云（2D-3D 锚点来源） |
-| `lio/cloud_body_dense` | `sensor_msgs/PointCloud2` | 订阅 | 当帧去畸变扫描（着色用） |
-| `/imu/imu` | `sensor_msgs/Imu` | 订阅 | 统一 ESIKF 传播 |
-| `/lio/degeneracy` | `std_msgs/Float64MultiArray` | 订阅 | Super-LIO 退化签名 `[cond6, axes, active, cond_t, evt_min, ux, uy, uz]`（§9.2） |
+| `lio/odom` | `nav_msgs/Odometry` | 进程内直连 | Super-LIO 位姿 T_wl（状态实为 LiDAR 位姿） |
+| `lio/cloud_world` | `sensor_msgs/PointCloud2` | 进程内直连 | 世界系点云（2D-3D 锚点来源） |
+| `lio/cloud_body_dense` | `sensor_msgs/PointCloud2` | 进程内直连 | 当帧去畸变扫描（着色用） |
+| `/livox/imu`（`imu_topic`） | `sensor_msgs/Imu` | 订阅 | 仅用于启动时钟对齐；传播由宿主 ESKF 负责 |
+| `/lio/degeneracy` | `std_msgs/Float64MultiArray` | 进程内快照 | 视觉信息上限的退化严重度（§9.2） |
 | `super_livo_visual_b/odom` | `nav_msgs/Odometry` | 发布 | 视觉修正后轨迹 |
 | `super_livo_visual_b/path` | `nav_msgs/Path` | 发布 | |
 | `super_livo_visual_b/colored_cloud` | `sensor_msgs/PointCloud2` | 发布 | 复用 Colorizer |
