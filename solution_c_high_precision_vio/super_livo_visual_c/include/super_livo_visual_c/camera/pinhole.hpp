@@ -33,6 +33,17 @@ class Pinhole {
   inline Eigen::Vector3d unprojectNormalized(double u, double v) const {
     return unproject(u, v).normalized();
   }
+  /// Landmark parameterization is p_c = unit_bearing / rho. Therefore rho is
+  /// inverse RADIAL distance and optical-axis camera z is bearing.z()/rho.
+  /// Callers must validate bearing/rho before using the returned value.
+  static inline double cameraZFromRho(const Eigen::Vector3d& unit_bearing,
+                                      double rho) {
+    return unit_bearing.z() / rho;
+  }
+  static inline double rhoFromCameraZ(const Eigen::Vector3d& unit_bearing,
+                                      double z) {
+    return unit_bearing.z() / z;
+  }
   /// 相机系点 → rectified 像素（z 必须为正）。
   inline Eigen::Vector2d project(const Eigen::Vector3d& p) const {
     const double iz = 1.0 / p.z();

@@ -1,13 +1,24 @@
-# 方案 C · 独立高精度单目直接法 VIO（super_livo_visual_c）
+# 方案 C · 直接法视觉前端（独立 VIO + 可选 LIO 米制锚定）
 
-DM-VIO/DSO 风格的独立 VIO：只消费相机 + IMU，不依赖 LiDAR 深度与 LIO 位姿。
-固定滑窗非线性 BA 后端（Ceres），输出带尺度的完整轨迹。
+方案 C 包含两条相互隔离的路径：
 
-设计方案见 [gpt_solution_c.md](gpt_solution_c.md)。`super_livo_visual_c` 本体仍是
-**独立 VIO**，不订阅 `/lio/*`、不消费 LiDAR，也不链接 super_lio，许可为 MIT。
-另设 `super_livo_visual_c_bridge` 适配包，通过 Super-LIO 已提交的
-`ExternalObserve()` / `UpdateObserveFull()` 接入可选直接重投影因子。
-**截至 2026-12-06，耦合在 Retail_Street 上没有稳定净收益，bridge 默认关闭。**
+1. **独立 VIO**：只消费相机 + IMU，执行单目 bootstrap、尺度/重力/bias 对齐和
+   固定滑窗光度 BA，不依赖 LiDAR 深度或 LIO 位姿。
+2. **LIO 米制视觉前端**：显式启用 `depth.lio_metric=true` 或 `VC_LIO_METRIC=1` 后，
+   按图像时间查询 LIO 的插值 `T_wi/T_ic` 和米制扫描深度；C 继续负责选点、直接法
+   跟踪、异常点剔除和当前像素观测，D 侧 exporter 负责生成可重试的重投影因子。
+
+`super_livo_visual_c` 本体不链接 Super-LIO，也不直接订阅 `/lio/*`；LIO 数据通过
+pipeline 的位姿/深度回调输入。许可为 MIT。旧的 `super_livo_visual_c_bridge`
+适配包仍保留，通过 Super-LIO 的 `ExternalObserve()` / `UpdateObserveFull()`
+接入；当前 FL2 分组实验主要使用
+`solution_d_fastlivo2/ws_src/visual_factor_adapters` 中的 C exporter。
+
+> **阶段结论（2026-12-12）**：米制链路已在 R1 后的完整 Retail 回放中实现
+> published/applied 最大断档 1.70/1.90 s、0 崩溃/段错误/fatal/IMU loopback，
+> 坐标、深度、索引、代际、ID 耗尽、C session 重启和重试契约均有回归覆盖。
+> 这只证明单 bag 的机制连续性与健康，不证明多场景长期稳定或轨迹精度收益；
+> 没有真值时不报告 ATE 或绝对精度提升，也不把 LIO 宿主轨迹当作 C 的轨迹精度。
 
 ## 构建
 
@@ -20,10 +31,20 @@ colcon build --packages-select super_livo_visual_c --cmake-args -DCMAKE_BUILD_TY
 **必须使用 `-DCMAKE_BUILD_TYPE=Release`**：后端含大量 Eigen/Ceres 稠密运算，
 Debug 模式（无优化 + 边界检查）实测慢一个数量级以上，无法满足在线运行。
 
-单元测试：C 包现有 10 个 gtest 套件；本轮 `test_reprojection_factor`（2 用例）、
-`test_lio_factor_bridge`（3 用例）与桥接包 `test_eskf_update`（3 用例）均通过。
-全量 `colcon test` 中既有 `test_init_aligner.RecoversScaleGravityBias` 仍失败
-（r.s≈0.9996 vs 2），本轮未修改初始化代码，不能声称全量测试全绿。
+单元测试：当前 C 包有 **13 个 CTest 套件**，包括 `test_external_depth`、
+`test_reprojection_factor` 和 `test_metric_tracking`。R1 整改后于 2026-12-12
+复跑 **13/13 通过**；D 的 ABI/depth 2/2，C-only Release exporter 侧
+adapters/retry/reset **3/3 通过**。米制生命周期测试覆盖同一连续场景的
+C reset×2→LIO reset、ID 耗尽前安全换代、C estimator/进程 sequence+map
+generation 重启、外参代际、可见性索引对齐、过期/空金字塔/基线不足/不可见
+host，以及无 pose 阻断和恢复发布。
+
+```bash
+ctest --test-dir <build_c_current> --output-on-failure
+```
+
+若直接使用 `colcon test`，以当前构建目录的实际测试清单为准；不要沿用历史文档
+中“10 个套件、初始化用例失败”的旧状态。
 
 ```bash
 colcon test --packages-select super_livo_visual_c super_livo_visual_c_bridge
@@ -50,7 +71,173 @@ bash tools/run_vio_c_retail.sh vio_c_retail
 
 该入口就是“单独 VIO”能力：不需要启动 Super-LIO，也不读取任何点云或 `/lio/*`。
 
-## 可选 Super-LIO 直接视觉桥接（2026-12-06）
+## LIO 米制视觉模式（当前实验主线）
+
+显式启用，默认关闭：
+
+```bash
+export VC_LIO_METRIC=1
+# 或 YAML：super_livo_visual.depth.lio_metric: true
+```
+
+`VC_LIO_METRIC` 沿用“变量存在即覆盖”的旧语义，因此 `VC_LIO_METRIC=0` **仍会启用**；
+需要关闭时请 `unset VC_LIO_METRIC` 并显式设置 `depth.lio_metric: false`。实验脚本
+`run_group_c_metric_diag.sh` 已把 `VC_LIO_METRIC=0` 转换为 unset + false，并在
+manifest 记录 `depth_lio_metric_effective`。
+
+该模式与独立 VIO 的区别：
+
+| 项目 | 独立 VIO | LIO 米制模式 |
+|---|---|---|
+| host/current 位姿初值 | bootstrap、IMU 传播和 VO | 按图像时间插值的 LIO `T_wi/T_ic` |
+| 尺度来源 | 单目初始化 + 后续 VIO 对齐 | LIO 米制几何和扫描深度 |
+| 新点深度 | 单目 stereo / 后续 BA | 优先 LIO 扫描；无扫描命中时才用米制 stereo |
+| 因子导出条件 | 依赖旧 VIO 尺度有效等状态 | 有效米制 host、射线、深度和跟踪观测即可，不等待旧全局对齐 |
+| 地图恢复 | `resetToBootstrap` | 独立的米制地图 generation 重建，不回到单目 bootstrap |
+
+每个 landmark 保存 `host_stamp`、host `T_wc`、host 金字塔、单位射线 `bearing`、
+逆径向深度 `rho`、地图代际和深度来源。坐标约定为：
+
+```text
+p_c = bearing / rho
+||bearing|| = 1
+z_c = bearing.z() / rho
+rho = bearing.z() / z_c
+```
+
+注意：`rho=1/depth` 只适用于 `depth=||p_c||` 的径向距离口径；光学轴 z 必须带
+`bearing.z()`。exporter 会重新查询每个 host stamp 的 LIO 位姿和扫描，不直接相信
+C 的独立 VIO 世界坐标。
+
+常用参数（`super_livo_visual.depth`）：
+
+| 参数 | 当前默认 | 说明 |
+|---|---:|---|
+| `lio_metric` | `false` | 米制前端总开关；环境变量 `VC_LIO_METRIC=1` 可启用 |
+| `lio_metric_max_pose_gap_s` | `0.30` | 位姿历史最大允许间隔 |
+| `lio_metric_min_host_interval_s` | `0.15` | 新 host 的最小时间间隔 |
+| `lio_metric_max_point_age_s` | `10.0` | 过期 host 点不参与跟踪/发布 |
+| `lio_metric_max_track_baseline_m` | `4.0` | 当前 LIO 相机位置距 host 超过该值时不跟踪；`<=0` 关闭，属于实验性资格门 |
+| `lio_metric_min_active_points` | `40` | 可见候选不足时触发地图饥饿判断 |
+| `lio_metric_target_coverage` | `180` | 新 host 选点目标，不是降低质量的理由 |
+| `lio_metric_reset_after_tracking_failures` | `3` | 连续视觉失败后的重建阈值 |
+
+D exporter 的一致性参数 `c.metric_depth_ratio_min/max` 默认 `0.5/2.0`，只对米制
+快照和有效 `rho` 生效：扫描光学轴 z 与 C 光学轴 z 之比越界时拒绝该射线并计入
+`depth_inconsistent`，不会用扫描深度强行替换明显不一致的 C 几何。
+
+诊断环境变量：
+
+- `VC_C_METRIC_TRACE=1`：帧位姿、候选、host、reset 和摘要；
+- `VC_C_METRIC_POINT_TRACE=1`：每帧一个 LIO 初值投影最差的点，分别输出 C 自洽
+  重投影误差和 LIO 位姿下误差，用于区分内部索引错误与 C–LIO 位姿差异。
+
+### 当前实验结果边界
+
+`CALIGN_metric18full` 曾达到最大因子断档 2.7 s、无 >3 s 断档；但该 run 早于后续
+rho、索引和 FIFO/外参修复。`CALIGN_metric23full` 出现最大 7.9 s 断档后，定位到
+exporter 的两个重复计算问题并修复：
+
+1. 每个快照 `scans.assign(...)` 深拷贝最多 120 帧扫描历史；改为共享只读
+   `shared_ptr<const ScanFrame>`，快照只复制句柄。
+2. 每条射线都重新遍历整帧世界点云；新增 `ProjectedDepthIndex`，按
+   `(host pose, scan, intrinsics, depth range)` 复用一次投影分桶。查询仍执行相同的
+   像素半径和最小光学轴 z 规则；1200 组随机查询与旧全云实现逐项等价测试通过。
+
+`CALIGN_metric24a` 覆盖原 500–515 s 故障段，最大断档 1.7 s、无 >3 s 断档。
+完整 `CALIGN_metric35full` 导出 561、accepted/applied 376，最大断档 1.6 s、
+无 >3 s 断档、3 次地图重置；但该次有 123 次 IMU loopback，被实验汇总标记为
+环境无效，只能作为机制证据，不能作为最终参数对比结论。
+
+**不得通过放宽 `max_factor_age_s`、匹配、内点或深度质量门限改善数量。**
+
+#### 2026-12-12：退出崩溃的分配 ABI 根因与最新完整 run
+
+此前 `LIVMapper::~LIVMapper` / PCL 点云释放阶段的 SIGSEGV 已定位为 FL2 native
+`-march=native` 与系统 PCL/Eigen 分配配置不一致：前者使用 32 字节 handmade
+aligned free，后者显式实例化的 VoxelGrid/点向量使用 Ubuntu 的 16 字节
+malloc-compatible 存储。无 C 注入也会崩溃，因此不是 C 因子求解导致。
+
+两个默认开关现已改为 `OFF`：
+
+- `third_party/FAST-LIVO2-ROS2/CMakeLists.txt: FL2_ENABLE_NATIVE_ARCH`
+- `solution_d_fastlivo2/ws_src/fast_livo_split/CMakeLists.txt: FAST_LIVO_SPLIT_FL2_NATIVE_FLAGS`
+
+已有 CMake cache 可能保留旧的 `ON`，仅修改默认值不会自动切换；必须显式配置
+`-DFL2_ENABLE_NATIVE_ARCH=OFF -DFAST_LIVO_SPLIT_FL2_NATIVE_FLAGS=OFF` 或使用新构建目录。
+x86_64 + 系统 PCL 配置下，`test_split_types` 断言 Eigen 为 16/16 且
+`EIGEN_MALLOC_ALREADY_ALIGNED=1`，并实际执行 `pcl::VoxelGrid<pcl::PointXYZI>`
+过滤、云替换和析构。`CALIGN_segv50portable` 纯 LIO 对照与
+`CALIGN_metric52full` 完整 C+LIO run 均为 0 节点死亡、0 段错误、0 fatal、
+0 IMU loopback；这支持上述根因和修复，但不等于所有机器/自定义 PCL 都已验证。
+
+`CALIGN_metric52full`（完整 135.47 s bag、0.5×、自然播放完成、`play_rc=0`）：
+
+- 660 个 C 帧；627 帧跟踪成功，`pool=0` 为 0，最长连续跟踪失败约 0.30 s；
+  2 次可恢复的视觉失败 map reset，三个 map generation 均在约 0.10 s 内恢复跟踪。
+- 627 个有观测快照并全部 published；394 次 LIO applied。published/applied
+  最大时间断档分别约 1.20/1.80 s，均无 >3 s 或 >10 s 断档；前/中/后三段
+  published 为 232/205/190，applied 为 159/124/111。
+- accepted 因子 `r_same_before_mean_px` 中位 3.866、p95 9.032；
+  SSE after/before≈0.9690。该量只描述通过门控的因子，不是 ATE 或精度提升证据。
+- 同 run `CALIGN_post_colored.pcd` 独立重载：2,430,404 点、stride=16、
+  payload 精确，XYZ 全部有限、RGB 全部非黑；SHA256
+  `bfcbff2f94cb2c75b364861aedbd0e61bbfcf131a988e384115ef0df3fa1159f`。
+
+最终机制 A/B 为 `CALIGN_ab55off` / `CALIGN_ab56on`：相同前 100 墙钟秒、
+0.5×、CPU 4–7、offset 0.1、`init_only`，仅 `depth.lio_metric` 不同；两组均有效。
+全量 export 记录为 off/on published 39/297、applied 27/197，但有效覆盖区间不同。
+在固定的 38.4 s 后初始化窗口（至共同 C 轨迹终点）中，off/on published 39/230、
+applied 27/139；off 最后 published/applied 后静默约 28.6/29.1 s，on 到末端仍连续。
+双方均有成功 published 的 8.9 s 交集内，off/on 为 39/55 published、27/33 applied。
+这些是事后短窗口机制证据，不能外推长期稳定性；两组通过门控的观测集合不同，
+残差不是配对精度、ATE 或绝对精度证据。详见
+`/home/ywj/slam_data/output/c_test_opt_20261211/ab55_ab56_comparison.json`。
+
+#### R1 整改后的最终完整 run：`CALIGN_metric57final`
+
+该 run 使用包含 ID 耗尽保护、snapshot `lio_generation/T_w_i/T_i_c` 和
+C-session restart 检测的最终源码；exporter 为 **Release** 的 C-only 隔离构建，
+不是工作区原始全方案构建。完整 bag 自然播放，`play_rc=0`、0 死亡/段错误/fatal/
+IMU loopback，`valid_for_parameter_comparison=true`：
+
+- 594 个有观测快照全部 published，380 applied、12 stale；published/applied
+  最大断档约 1.70/1.90 s，均无 >3 s 或 >10 s 断档；前/中/后 published
+  213/191/190、applied 149/117/114。
+- 630 个 `[cmf]` 帧中 594 帧跟踪成功，`pool=0` 为 0；2 次视觉失败 map reset
+  均约 0.10 s 恢复。仍有 3 次图像队列丢帧（qsize 34–41），但未形成 >3 s
+  导出/applied 断档，不能称为“零丢帧”。
+- 建 host 阶段 325 帧共 `dq=233,982/dhit=69,591`；external CSV 原始查询
+  233,982 次，valid=69,672、no_projection_hit=164,310、z>30 m=81，其余为后续
+  参考/一致性过滤。发布快照的 export 汇总则是 observations=119,591、
+  depth_hit=107,264、depth_miss=12,327；两个阶段不可混用。
+- accepted 因子 before mean px 中位 3.813、p95 8.663，SSE after/before≈0.9620；
+  只说明通过门控的残差变化，**不是 ATE、配对精度或精度提升证据**。
+- 同 run PCD：2,333,730 点、stride=16，header 声明容量与实际 payload 均为
+  37,339,680 B；XYZ 全部有限、RGB 全部非黑。SHA256
+  `5a20f63ebee950718d3ab7bbf32905074c3bf793a12d332d6f96fe7b70d24f7c`。
+- 运行结束后才记录磁盘 ELF 哈希，未采集本次 `/proc/<pid>/exe`，因此不能把
+  manifest 的默认 overlay 哈希或事后 ELF 哈希冒充运行时权威核验。
+
+`CALIGN_metric56final` 因使用未优化的 Debug C 构建且误传安装前缀给
+`visual_c_overlay`（该参数应为 YAML 文件），出现严重队列积压、0 published 和
+16 次 IMU loopback，只保留为无效诊断，不替代 `metric57final`。
+
+A/B 的 provenance 也有明确边界：`ab55off/ab56on` 的 exporter/adapter 哈希一致，
+但实际 LIO `/proc` 哈希未采集；manifest 的 `bfd4cf…` 属于默认 `overlay` 路径，
+不能当作实际选择的 `overlay_portable` 进程哈希，也不能声称 A/B 与
+`metric52full` 的 `/proc` LIO `95840d…` 或 R1 后 exporter 完全同版本。
+
+LIO/C reset 覆盖已补齐：同一真实 C 前端连续执行 C reset/recover×2 后推进
+LIO generation 并恢复，随后进入真实 exporter claim/reset 状态机；测试还覆盖
+倒退时间触发 LIO reset、清 history/scans/FIFO/retry/payload、旧 claim 失效及
+同 key 新代际 payload 保护。C sequence 与 map generation 同时回退被识别为
+C estimator/进程新会话，旧 retry/payload/高水位清空，但仍连续的 LIO history
+保留。`VisualFactor` 消息本身没有 map/LIO generation 字段，代际断言位于
+snapshot、retry 和 claim 层。最终测试为 C 13/13、D ABI/depth 2/2、
+exporter/adapters/retry/reset 3/3。
+
+## 可选 Super-LIO 直接视觉桥接（2026-12-06，历史路径）
 
 构建 C 包与桥接包（桥接包使用 C++20，与当前 Super-LIO ABI 一致）：
 

@@ -2,8 +2,181 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <limits>
 
 namespace superlivo_c {
+
+ExternalDepthCheck checkExternalMetricDepth(double z, double variance,
+                                             double unit_ray_z,
+                                             const StereoDepthOptions& opt) {
+  (void)variance;  // Provenance/diagnostic only; no unvalidated noise gate.
+  ExternalDepthCheck out;
+  out.z = z;
+  if (!std::isfinite(z) || !std::isfinite(unit_ray_z) || unit_ray_z <= 0.0 ||
+      !std::isfinite(opt.min_depth) || !std::isfinite(opt.max_depth) ||
+      opt.min_depth <= 0.0 || opt.max_depth < opt.min_depth) {
+    return out;
+  }
+  out.in_range = z >= opt.min_depth && z <= opt.max_depth;
+  if (!out.in_range) return out;
+  out.rho = unit_ray_z / z;
+  out.valid = std::isfinite(out.rho) && out.rho > 0.0;
+  return out;
+}
+
+namespace {
+
+// Shared by exhaustive search and fixed external-rho validation. It performs
+// exactly one existing projection, nine-patch sample and exposure-normalized
+// error evaluation; acceptance/boundary decisions stay with each caller.
+bool scoreHypothesis(const Pinhole& cam, const PyramidPtr& ref_pyr,
+                     const Eigen::Isometry3d& T_c_ref_w,
+                     const Eigen::Isometry3d& T_w_c_new,
+                     const Eigen::Vector3d& ray,
+                     const double cur_pat[kPatternSize], double cur_mean,
+                     double rho, double& e) {
+  const Eigen::Vector3d p_w = T_w_c_new * (ray / rho);
+  const Eigen::Vector3d p_ref = T_c_ref_w * p_w;
+  if (p_ref.z() < 0.05) return false;
+  const Eigen::Vector2d uv = cam.project(p_ref);
+  double ref_pat[kPatternSize];
+  double ref_mean = 0.0;
+  for (int j = 0; j < kPatternSize; ++j) {
+    float val;
+    const float px = static_cast<float>(uv.x() + kPatternOffset[j][0]);
+    const float py = static_cast<float>(uv.y() + kPatternOffset[j][1]);
+    if (!ref_pyr->sample(0, px, py, val, nullptr, nullptr, 0)) {
+      return false;
+    }
+    ref_pat[j] = static_cast<double>(val);
+    ref_mean += ref_pat[j];
+  }
+  ref_mean /= kPatternSize;
+
+  // 去均值后的方差/协方差：Svv=参考图案对比度，Scc=当前图案对比度
+  double Svv = 0.0, Svc = 0.0, Scc = 0.0;
+  for (int j = 0; j < kPatternSize; ++j) {
+    const double dv = ref_pat[j] - ref_mean;
+    const double dc = cur_pat[j] - cur_mean;
+    Svv += dv * dv;
+    Svc += dv * dc;
+    Scc += dc * dc;
+  }
+  if (Svv > 4.0) {
+    // Same gain-normalization rule as the original search: g in (0.25,4),
+    // otherwise bias-normalized SSE. This is not a looser acceptance path.
+    double sse;
+    if (Scc > 1e-9) {
+      const double g = Svc / Scc;
+      if (g > 0.25 && g < 4.0) {
+        sse = Svv - Svc * Svc / Scc;
+      } else {
+        sse = Svv + Scc - 2.0 * Svc;
+      }
+    } else {
+      sse = Svv + Scc - 2.0 * Svc;
+    }
+    if (sse < 0.0) sse = 0.0;
+    e = sse / kPatternSize;
+  } else {
+    // 平坦图案无法定深度：退回 raw SSD
+    double ssd = 0.0;
+    for (int j = 0; j < kPatternSize; ++j) {
+      const double r = ref_pat[j] - cur_pat[j];
+      ssd += r * r;
+    }
+    e = ssd / kPatternSize;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool scoreDepthHypothesis(const Pinhole& cam, const PyramidPtr& ref_pyr,
+                          const Eigen::Isometry3d& T_w_c_ref,
+                          const Eigen::Isometry3d& T_w_c_new,
+                          const StereoDepthOptions& opt, const SelectedPoint& p,
+                          double rho, double& err_out, double& quality_out) {
+  err_out = 1e18;
+  quality_out = 0.0;
+  if (!ref_pyr || !std::isfinite(rho) || rho <= 0.0) return false;
+
+  double cur_pat[kPatternSize];
+  double cur_mean = 0.0;
+  for (int j = 0; j < kPatternSize; ++j) {
+    cur_pat[j] = static_cast<double>(p.color[j]);
+    cur_mean += cur_pat[j];
+  }
+  cur_mean /= kPatternSize;
+
+  const Eigen::Isometry3d T_c_ref_w = T_w_c_ref.inverse();
+  const Eigen::Vector3d ray = cam.unprojectNormalized(p.uv.x(), p.uv.y());
+  double e = 1e18;
+  if (!scoreHypothesis(cam, ref_pyr, T_c_ref_w, T_w_c_new, ray, cur_pat,
+                       cur_mean, rho, e)) {
+    return false;
+  }
+  err_out = e;
+  if (!(e <= opt.accept_err)) return false;
+  quality_out = std::max(
+      0.05, std::min(1.0, 1.0 - e / std::max(opt.accept_err, 1e-12)));
+  return true;
+}
+
+Ref0DepthResult initializeRef0Depth(
+    const Pinhole& cam, const PyramidPtr& ref_pyr,
+    const Eigen::Isometry3d& T_w_c_ref,
+    const Eigen::Isometry3d& T_w_c_new, const StereoDepthOptions& opt,
+    const SelectedPoint& p, double stamp, bool vio_stage,
+    bool external_enabled, const ExternalDepthCallback& external_cb,
+    double& rho_out, double& quality_out, double& best_err_out) {
+  Ref0DepthResult result;
+  const bool query_in_vo =
+      !vio_stage && std::getenv("VC_EXT_DEPTH_VO") != nullptr;
+  if ((vio_stage || query_in_vo) && external_enabled && external_cb) {
+    result.query_called = true;
+    double z = std::numeric_limits<double>::quiet_NaN();
+    double variance = std::numeric_limits<double>::quiet_NaN();
+    if (external_cb(stamp, p.uv, z, variance)) {
+      const double unit_ray_z =
+          cam.unprojectNormalized(p.uv.x(), p.uv.y()).z();
+      const ExternalDepthCheck metric =
+          checkExternalMetricDepth(z, variance, unit_ray_z, opt);
+      if (metric.valid) {
+        result.external_valid = true;
+        double err = 1e18;
+        double quality = 0.0;
+        result.external_photo_err = err;
+        if (scoreDepthHypothesis(cam, ref_pyr, T_w_c_ref, T_w_c_new, opt, p,
+                                 metric.rho, err, quality)) {
+          result.initialized = true;
+          result.external_used = true;
+          result.external_photo_err = err;
+          rho_out = metric.rho;
+          quality_out = quality;
+          best_err_out = err;
+          return result;
+        }
+        result.photo_rejected = true;
+        result.external_photo_err = err;
+      } else {
+        result.metric_rejected = true;
+      }
+    } else {
+      result.callback_miss = true;
+    }
+  }
+
+  result.legacy_search_called = true;
+  result.initialized =
+      searchDepth(cam, ref_pyr, T_w_c_ref, T_w_c_new, opt, p, rho_out,
+                  quality_out, &best_err_out);
+  // Count only an actual attempted external lookup followed by legacy success;
+  // the default/no-callback path remains outside this diagnostic counter.
+  result.fallback_success = result.initialized && result.query_called;
+  return result;
+}
 
 bool searchDepth(const Pinhole& cam, const PyramidPtr& ref_pyr,
                  const Eigen::Isometry3d& T_w_c_ref,
@@ -14,8 +187,12 @@ bool searchDepth(const Pinhole& cam, const PyramidPtr& ref_pyr,
   const Eigen::Isometry3d T_c_ref_w = T_w_c_ref.inverse();
   const Eigen::Vector3d ray = cam.unprojectNormalized(p.uv.x(), p.uv.y());
 
-  const double rho_min = 1.0 / opt.max_depth;
-  const double rho_max = 1.0 / opt.min_depth;
+  // ray is unit-length and p_c=ray/rho, so optical-axis z=ray.z()/rho.
+  // Convert the z-bounds to inverse radial depth per candidate.
+  const double ray_z = ray.z();
+  if (!(ray_z > 0.0) || !std::isfinite(ray_z)) return false;
+  const double rho_min = ray_z / opt.max_depth;
+  const double rho_max = ray_z / opt.min_depth;
   const double step = (rho_max - rho_min) / (opt.n_hypotheses - 1);
 
   // 当前帧图案（固定）。曝光/光照变化（Retail_Street 中途亮度阶跃实测）会让
@@ -37,63 +214,10 @@ bool searchDepth(const Pinhole& cam, const PyramidPtr& ref_pyr,
   double best_err = 1e18;
   for (int k = 0; k < opt.n_hypotheses; ++k) {
     const double rho = rho_min + step * k;
-    const Eigen::Vector3d p_w = T_w_c_new * (ray / rho);
-    const Eigen::Vector3d p_ref = T_c_ref_w * p_w;
-    if (p_ref.z() < 0.05) continue;
-    const Eigen::Vector2d uv = cam.project(p_ref);
-    double ref_pat[kPatternSize];
-    double ref_mean = 0.0;
-    bool valid = true;
-    for (int j = 0; j < kPatternSize; ++j) {
-      float val;
-      const float px = static_cast<float>(uv.x() + kPatternOffset[j][0]);
-      const float py = static_cast<float>(uv.y() + kPatternOffset[j][1]);
-      if (!ref_pyr->sample(0, px, py, val, nullptr, nullptr, 0)) {
-        valid = false;
-        break;
-      }
-      ref_pat[j] = static_cast<double>(val);
-      ref_mean += ref_pat[j];
-    }
-    if (!valid) continue;
-    ref_mean /= kPatternSize;
-    // 去均值后的方差/协方差：Svv=参考图案对比度，Scc=当前图案对比度
-    double Svv = 0.0, Svc = 0.0, Scc = 0.0;
-    for (int j = 0; j < kPatternSize; ++j) {
-      const double dv = ref_pat[j] - ref_mean;
-      const double dc = cur_pat[j] - cur_mean;
-      Svv += dv * dv;
-      Svc += dv * dc;
-      Scc += dc * dc;
-    }
-    double e;
-    if (Svv > 4.0) {  // 参考图案有足够纹理
-      // Iteration10：曝光跳变段（Retail 实测 a=0.300 b=80.0）当前图案对比度是
-      // 参考的 0.3 倍，偏置归一残差 = (1−a)²·对比度² 抬升 err 到 21-216
-      // （阈值 14）→ n_new 全灭 → 强制低产重建清空 3241 健康地标加 0 点 →
-      // 点池空 → points=0 全帧失败 → 死推速度冻结（日志实锤）。补增益归一：
-      // 最小二乘拟合 a=Svc/Scc，SSE = Svv − Svc²/Scc（ZNSSD），a 合理
-      // （[0.25,4]，覆盖正常曝光范围）才采用；增益异常退回偏置归一。
-      double sse;
-      if (Scc > 1e-9) {
-        const double g = Svc / Scc;
-        if (g > 0.25 && g < 4.0) {
-          sse = Svv - Svc * Svc / Scc;
-        } else {
-          sse = Svv + Scc - 2.0 * Svc;
-        }
-      } else {
-        sse = Svv + Scc - 2.0 * Svc;
-      }
-      if (sse < 0.0) sse = 0.0;
-      e = sse / kPatternSize;
-    } else {  // 平坦图案无法定深度：退回 raw SSD
-      double ssd = 0.0;
-      for (int j = 0; j < kPatternSize; ++j) {
-        const double r = ref_pat[j] - cur_pat[j];
-        ssd += r * r;
-      }
-      e = ssd / kPatternSize;
+    double e = 1e18;
+    if (!scoreHypothesis(cam, ref_pyr, T_c_ref_w, T_w_c_new, ray, cur_pat,
+                         cur_mean, rho, e)) {
+      continue;
     }
     errs[static_cast<size_t>(k)] = e;
     if (e < best_err) {

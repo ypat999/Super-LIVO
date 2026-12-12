@@ -24,6 +24,17 @@ VisualCPipeline::VisualCPipeline(ParamSource& params) {
   bootstrap_ = std::make_unique<VisualBootstrap>(cam_, bootstrap_opt_);
   estimator_ = std::make_unique<SlidingWindowEstimator>(cam_, T_i_c_, est_opt_);
   estimator_->imu = &imu_buf_;
+  if (lio_metric_) {
+    metric_frontend_ = std::make_unique<MetricFrontend>(
+        cam_, T_i_c_, tracker_opt_, selector_opt_, kf_opt_, stereo_opt_,
+        metric_opt_);
+    metric_frontend_->setPoseCallback(metric_pose_cb_);
+    metric_frontend_->setDepthCallback(external_depth_cb_);
+    logf(LogLevel::kWarn,
+         "[c-metric] constructed external_depth=%d max_pose_gap=%.3f",
+         static_cast<int>(use_external_metric_depth_),
+         metric_opt_.max_pose_gap_s);
+  }
   // Iteration15：滑窗 KF 跨度在死推/重建期可达 40s+（i15v9 实证 window=20、
   // [imu-cost] miss=13@keep=20s → IMU 因子样本缺失、prop 漂移 -41m、
   // track_ok 446 vs keep=1e9 的 646；5s 档 i15v7 同病）。全保留 ~14000 样本
@@ -47,6 +58,15 @@ VisualCPipeline::~VisualCPipeline() {
 void VisualCPipeline::setOdomCallback(OdomCallback cb) { odom_cb_ = std::move(cb); }
 void VisualCPipeline::setFactorCallback(FactorCallback cb) { factor_cb_ = std::move(cb); }
 void VisualCPipeline::setLogCallback(LogCallback cb) { log_cb_ = std::move(cb); }
+void VisualCPipeline::setExternalDepthCallback(ExternalDepthCallback cb) {
+  external_depth_cb_ = std::move(cb);
+  if (metric_frontend_) metric_frontend_->setDepthCallback(external_depth_cb_);
+}
+
+void VisualCPipeline::setMetricPoseCallback(MetricPoseCallback cb) {
+  metric_pose_cb_ = std::move(cb);
+  if (metric_frontend_) metric_frontend_->setPoseCallback(metric_pose_cb_);
+}
 
 void VisualCPipeline::logf(LogLevel lv, const char* fmt, ...) const {
   if (!log_cb_) return;
@@ -105,7 +125,56 @@ void VisualCPipeline::loadParameters(ParamSource& p) {
 
   stereo_opt_.min_depth = p.getDouble("stereo.min_depth", 0.4);
   stereo_opt_.max_depth = p.getDouble("stereo.max_depth", 30.0);
+  track_min_depth_ = stereo_opt_.min_depth;
+  track_max_depth_ = stereo_opt_.max_depth;
   stereo_opt_.accept_err = p.getDouble("stereo.accept_err", 14.0);
+  use_external_metric_depth_ =
+      p.getBool("depth.use_external_metric", false);
+  lio_metric_ = p.getBool("depth.lio_metric", false) ||
+                std::getenv("VC_LIO_METRIC") != nullptr;
+  metric_opt_.max_pose_gap_s =
+      p.getDouble("depth.lio_metric_max_pose_gap_s", 0.30);
+  metric_opt_.min_host_interval_s =
+      p.getDouble("depth.lio_metric_min_host_interval_s", 0.15);
+  metric_opt_.min_ref_baseline_m =
+      p.getDouble("depth.lio_metric_min_ref_baseline_m", 0.06);
+  metric_opt_.max_ref_baseline_m =
+      p.getDouble("depth.lio_metric_max_ref_baseline_m", 6.0);
+  metric_opt_.preferred_ref_baseline_m =
+      p.getDouble("depth.lio_metric_preferred_ref_baseline_m", 1.0);
+  metric_opt_.max_ref_age_s =
+      p.getDouble("depth.lio_metric_max_ref_age_s", 10.0);
+  metric_opt_.max_visual_rot_deg =
+      p.getDouble("depth.lio_metric_max_visual_rot_deg", rot_gate_deg_);
+  metric_opt_.max_visual_speed_mps =
+      p.getDouble("depth.lio_metric_max_visual_speed_mps", 2.5);
+  metric_opt_.visual_gate_position_bias_m =
+      p.getDouble("depth.lio_metric_visual_gate_position_bias_m", 0.15);
+  metric_opt_.retire_after_consecutive_failures =
+      p.getInt("depth.lio_metric_retire_after_failures", 30);
+  metric_opt_.reset_after_consecutive_tracking_failures =
+      p.getInt("depth.lio_metric_reset_after_tracking_failures", 3);
+  metric_opt_.max_point_age_s =
+      p.getDouble("depth.lio_metric_max_point_age_s", 10.0);
+  metric_opt_.max_track_baseline_m =
+      p.getDouble("depth.lio_metric_max_track_baseline_m", 4.0);
+  metric_opt_.duplicate_radius_px =
+      p.getDouble("depth.lio_metric_duplicate_radius_px", 4.0);
+  metric_opt_.rotation_prior_weight =
+      p.getDouble("depth.lio_metric_rotation_prior_weight", 100.0);
+  metric_opt_.min_active_points =
+      p.getInt("depth.lio_metric_min_active_points", 40);
+  metric_opt_.target_coverage =
+      p.getInt("depth.lio_metric_target_coverage", 180);
+  metric_opt_.max_references =
+      p.getInt("depth.lio_metric_max_references", 4);
+  metric_opt_.use_external_depth = use_external_metric_depth_;
+  // Independent per-KF CSV; disabled by default and never changes depth gates.
+  depth_diag_csv_ = p.getBool("depth.diagnostic_csv", false) ||
+                    std::getenv("VC_DEPTH_KF_CSV") != nullptr;
+  if (const char* path = std::getenv("VC_DEPTH_KF_CSV")) {
+    if (*path != '\0') depth_diag_csv_path_ = path;
+  }
 
   bootstrap_opt_.max_features = p.getInt("init.max_features", 400);
   bootstrap_opt_.min_flow_px = p.getDouble("kf.min_flow_px", 25.0);
@@ -140,6 +209,61 @@ void VisualCPipeline::loadParameters(ParamSource& p) {
   // ---- 输出 ----
   enable_tf_ = p.getBool("odom.enable_tf", false);
   tum_save_dir_ = p.getString("odom.tum_save_dir", "/home/ywj/slam_data/output/visual_c");
+  if (depth_diag_csv_path_.empty()) {
+    depth_diag_csv_path_ = tum_save_dir_ + "/depth_kf.csv";
+  }
+}
+
+void VisualCPipeline::writeDepthKfCsv(
+    double stamp, KfId kf_id, int selected, const ExternalDepthStats& before,
+    const ExternalDepthStats& after, int ref0_created, int ref1_created,
+    int n_new, int n_new_vio, bool kf_committed, double base, double qmean) {
+  if (!use_external_metric_depth_ && !depth_diag_csv_) return;
+  const auto delta = [](long a, long b) { return b - a; };
+  const long ext_used = delta(before.external_used, after.external_used);
+  logf(LogLevel::kInfo,
+       "[depth-kf] id=%ld stamp=%.9f commit=%d selected=%d query=%ld "
+       "external_valid=%ld external_used=%ld external_rejected_photo=%ld "
+       "metric_rejected=%ld callback_miss=%ld fallback_photo_success=%ld "
+       "ref0_created=%d ref0_backend_total=%ld ref1_mapping=%d n_new=%d "
+       "n_new_vio=%d base=%.4f qmean=%.3f",
+       static_cast<long>(kf_id), stamp, kf_committed ? 1 : 0, selected,
+       delta(before.query, after.query),
+       delta(before.external_valid, after.external_valid), ext_used,
+       delta(before.external_rejected_photo, after.external_rejected_photo),
+       delta(before.metric_rejected, after.metric_rejected),
+       delta(before.callback_miss, after.callback_miss),
+       delta(before.fallback_photo_success, after.fallback_photo_success),
+       ref0_created, after.ref0_created, ref1_created, n_new, n_new_vio, base,
+       qmean);
+  if (!depth_diag_csv_) return;
+  if (depth_diag_csv_path_ == tum_save_dir_ + "/depth_kf.csv") {
+    mkdir(tum_save_dir_.c_str(), 0755);
+  }
+  std::ifstream existing(depth_diag_csv_path_, std::ios::binary | std::ios::ate);
+  const bool write_header = !existing.good() || existing.tellg() == 0;
+  std::ofstream f(depth_diag_csv_path_, std::ios::app);
+  if (!f) {
+    logf(LogLevel::kWarn, "[depth-kf] 无法写入 %s", depth_diag_csv_path_.c_str());
+    return;
+  }
+  if (write_header) {
+    f << "stamp,kf_id,committed,selected,external_query,external_valid,"
+         "external_used,external_rejected_photo,metric_rejected,callback_miss,"
+         "fallback_photo_success,ref0_created,ref0_created_total,ref1_mapping,"
+         "n_new,n_new_vio,base,qmean\n";
+  }
+  f.precision(12);
+  f << stamp << ',' << kf_id << ',' << (kf_committed ? 1 : 0) << ',' << selected
+    << ',' << delta(before.query, after.query) << ','
+    << delta(before.external_valid, after.external_valid) << ',' << ext_used
+    << ',' << delta(before.external_rejected_photo,
+                    after.external_rejected_photo)
+    << ',' << delta(before.metric_rejected, after.metric_rejected) << ','
+    << delta(before.callback_miss, after.callback_miss) << ','
+    << delta(before.fallback_photo_success, after.fallback_photo_success) << ','
+    << ref0_created << ',' << after.ref0_created << ',' << ref1_created << ','
+    << n_new << ',' << n_new_vio << ',' << base << ',' << qmean << '\n';
 }
 
 void VisualCPipeline::submitImage(const cv::Mat& image, double stamp,
@@ -256,6 +380,11 @@ void VisualCPipeline::onImu(const Eigen::Vector3d& acc,
 // 主流程
 // ---------------------------------------------------------------------------
 void VisualCPipeline::processFrame(const cv::Mat& gray8, double stamp) {
+  if (lio_metric_ && metric_frontend_) {
+    const auto pyr = Pyramid::build(gray8, pyr_levels_);
+    handleLioMetric(pyr, stamp);
+    return;
+  }
   if (stage_ == Stage::kWaitAnchor) {
     // 静止检测：等待 IMU 缓冲有数据且有激励再进入 bootstrap。
     // 静止期间窗口陀螺均值即真实 bias——直接估计（Retail 实测 0.003 rad/s，
@@ -318,7 +447,51 @@ void VisualCPipeline::processFrame(const cv::Mat& gray8, double stamp) {
     return;
   }
   const auto pyr = Pyramid::build(gray8, pyr_levels_);
+  if (lio_metric_ && metric_frontend_) {
+    handleLioMetric(pyr, stamp);
+    return;
+  }
   handleVoVio(pyr, stamp);
+}
+
+void VisualCPipeline::handleLioMetric(const PyramidPtr& pyr, double stamp) {
+  ++metric_frame_count_;
+  MetricFrameReport report = metric_frontend_->processFrame(stamp, pyr);
+  if (!report.pose_valid) {
+    ++metric_pose_miss_;
+    if (std::getenv("VC_C_METRIC_TRACE") != nullptr) {
+      std::fprintf(stderr,
+                   "[cmf] t=%.17g pose=0 reason=%s misses=%ld\n", stamp,
+                   report.reason.c_str(), metric_pose_miss_);
+    }
+    return;
+  }
+  if (report.snapshot.tracking_valid && factor_cb_) {
+    FactorSnapshot snapshot = std::move(report.snapshot);
+    snapshot.sequence = ++factor_sequence_;
+    snapshot.stamp = stamp;
+    snapshot.scale_valid = true;
+    snapshot.metric_anchored = true;
+    snapshot.generation = report.map_generation;
+    snapshot.lio_generation = report.lio_generation;
+    snapshot.T_w_i = report.T_w_i;
+    if (snapshot.metric_anchored) snapshot.T_i_c = report.T_i_c;
+    for (auto& obs : snapshot.observations) {
+      obs.generation = report.map_generation;
+      obs.scale_valid = true;
+      obs.depth_valid = true;
+      if (obs.depth_source.empty()) obs.depth_source = "lio_or_metric_stereo";
+    }
+    metric_observation_count_ +=
+        static_cast<long>(snapshot.observations.size());
+    ++metric_snapshot_count_;
+    factor_cb_(snapshot);
+  }
+  last_T_w_i_ = report.T_w_i;
+  last_pose_stamp_ = stamp;
+  last_pose_valid_ = true;
+  // Do not publish LIO poses as a C-estimated trajectory and do not append them
+  // to odom.tum. The exporter records anchor geometry independently.
 }
 
 bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
@@ -344,6 +517,14 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
       const double th = Eigen::AngleAxisd(pre.dR).angle();
       // r_med：640x512 画面内点离中心的典型半径（全幅中位 ~200px）
       const double rot_flow = th * 200.0;
+      if (std::getenv("VC_ALIGN_TRACE") != nullptr) {
+        std::fprintf(stderr,
+                     "[align-fp3] bootstrap-flow stamp0=%.17g stamp1=%.17g "
+                     "flow=%.17g rot_flow=%.17g theta_deg=%.17g pass=%d\n",
+                     res.stamp0, stamp, res.median_flow_px, rot_flow,
+                     th * 180.0 / M_PI,
+                     static_cast<int>(res.median_flow_px >= 1.6 * rot_flow));
+      }
       if (res.median_flow_px < 1.6 * rot_flow) {
         logf(LogLevel::kInfo,
              "[init] bootstrap 平移激励不足：flow=%.1fpx < 1.6×纯旋转 %.1fpx"
@@ -363,6 +544,15 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
       logf(LogLevel::kInfo, "[init] bootstrap 质量：n=%zu depth_med=%.1fB "
                            "flow=%.0fpx",
            depths.size(), depths[depths.size() / 2], res.median_flow_px);
+      if (std::getenv("VC_ALIGN_TRACE") != nullptr && !depths.empty()) {
+        std::fprintf(stderr,
+                     "[align-fp3] bootstrap-depth n=%zu depth_med_B=%.17g "
+                     "T10=(%.17g,%.17g,%.17g)\n",
+                     depths.size(), depths[depths.size() / 2],
+                     res.T_w_c1.translation().x(),
+                     res.T_w_c1.translation().y(),
+                     res.T_w_c1.translation().z());
+      }
     }
   }
 
@@ -403,6 +593,13 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
         sum += (R * seg[i].acc + g_w).norm();
       }
       const double excitation = sum / static_cast<double>(seg.size());
+      if (std::getenv("VC_ALIGN_TRACE") != nullptr) {
+        std::fprintf(stderr,
+                     "[align-fp3] bootstrap-excitation value=%.17g "
+                     "threshold=%.17g samples=%zu pass=%d\n",
+                     excitation, min_acc_excitation_, seg.size(),
+                     static_cast<int>(excitation >= min_acc_excitation_));
+      }
       if (excitation < min_acc_excitation_) {
         logf(LogLevel::kInfo,
              "[init] bootstrap IMU 平移激励不足：%.3f m/s² < %.2f（疑似手持"
@@ -415,6 +612,62 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
     }
   }
 
+  // Optional evidence/gate for landmarks accepted by the existing depth and
+  // host-patch bounds. Disabled by default so normal initialization keeps its
+  // original path. The gate was not beneficial on Retail short windows.
+  const bool bootstrap_trace = std::getenv("VC_ALIGN_TRACE") != nullptr;
+  const bool bootstrap_depth_gate =
+      std::getenv("VC_BOOTSTRAP_DEPTH_GATE") != nullptr;
+  PyramidPtr pyr0;
+  if (bootstrap_trace || bootstrap_depth_gate) {
+    pyr0 = Pyramid::build(res.gray0, pyr_levels_);
+    int bootstrap_depth_reject = 0;
+    int bootstrap_color_reject = 0;
+    int bootstrap_valid_lm = 0;
+    for (size_t i = 0; i < res.points_cam0.size() && i < res.uv0.size(); ++i) {
+      const double depth = res.points_cam0[i].norm();
+      if (depth < stereo_opt_.min_depth || depth > stereo_opt_.max_depth) {
+        ++bootstrap_depth_reject;
+        continue;
+      }
+      bool colors_ok = true;
+      for (int k = 0; k < kPatternSize; ++k) {
+        float val;
+        const Eigen::Vector2d& uv = res.uv0[i];
+        if (!pyr0->sample(0, static_cast<float>(uv.x() + kPatternOffset[k][0]),
+                          static_cast<float>(uv.y() + kPatternOffset[k][1]), val,
+                          nullptr, nullptr, 0)) {
+          colors_ok = false;
+          break;
+        }
+      }
+      if (!colors_ok) {
+        ++bootstrap_color_reject;
+        continue;
+      }
+      ++bootstrap_valid_lm;
+    }
+    if (bootstrap_trace) {
+      std::fprintf(stderr,
+                   "[align-fp3] bootstrap-valid triangulated=%zu valid_lm=%d "
+                   "depth_reject=%d color_reject=%d depth_range=(%.3f,%.3f)\n",
+                   res.points_cam0.size(), bootstrap_valid_lm,
+                   bootstrap_depth_reject, bootstrap_color_reject,
+                   stereo_opt_.min_depth, stereo_opt_.max_depth);
+    }
+    if (bootstrap_depth_gate && bootstrap_valid_lm < 10) {
+      if (bootstrap_trace) {
+        std::fprintf(stderr,
+                     "[align-fp3] bootstrap-reject reason=valid_lm_lt_10 "
+                     "valid_lm=%d\n",
+                     bootstrap_valid_lm);
+      }
+      bootstrap_->restart(gray8, stamp);
+      publishPose(Eigen::Isometry3d::Identity(), stamp, false);
+      return false;
+    }
+  }
+
   // ---- 成功：创建锚定 KF（id 0，位姿单位阵）与当前帧 KF ----
   const Eigen::Isometry3d T_c_i = T_i_c_.inverse();
   // Iteration14：T_w_i0 重力对齐旋转已回滚（恢复 Identity）。实测倾角仅
@@ -424,12 +677,12 @@ bool VisualCPipeline::handleBootstrap(const cv::Mat& gray8, double stamp) {
   // 供 VO 阶段 kImu 重力先验（setPropRef）。
   const Eigen::Isometry3d T_w_i0 = Eigen::Isometry3d::Identity();
 
+  if (!pyr0) pyr0 = Pyramid::build(res.gray0, pyr_levels_);
   KfPtr kf0 = std::make_shared<KfState>();
   kf0->id = next_kf_id_++;
   kf0->stamp = res.stamp0;
   // kf0 是 anchor 帧：金字塔必须用 anchor 帧图像（uv0/host_color 与之对应），
   // 不能用当前帧图像，否则光度预测整体错位
-  const auto pyr0 = Pyramid::build(res.gray0, pyr_levels_);
   kf0->pyr = pyr0;
   kf0->T_w_i = T_w_i0 * T_c_i;
   if (bg_init_valid_) {
@@ -739,9 +992,22 @@ void VisualCPipeline::resetToBootstrap() {
   last_a_ = 1.0;
   last_b_ = 0.0;
   consec_fail_ = 0;
+  reanchor_noref_streak_ = 0;
+  reanchor_lownew_streak_ = 0;
+  // Estimator landmark/KF IDs restart at zero. Do not carry failure counters
+  // or host de-duplication state from the demolished world/window into them.
+  lm_fail_count_.clear();
+  lm_fail_reason_.clear();
+  lm_consec_fail_.clear();
+  factor_host_stamps_.clear();
+  // g_vo_w_ is expressed in the old bootstrap world. The next anchor defines a
+  // new world frame, so it must be recomputed from the stationary acc estimate.
+  g_vo_w_valid_ = false;
+  vio_dbg_frames_ = 0;
+  track_min_depth_ = stereo_opt_.min_depth;
+  track_max_depth_ = stereo_opt_.max_depth;
   tum_active_ = false;  // 推倒重来：占位帧不进 TUM，待重新 bootstrap
   stage_ = Stage::kBootstrap;
-  factor_host_stamps_.clear();
 }
 
 bool VisualCPipeline::propagateTo(double stamp, Eigen::Isometry3d& T_w_i_out,
@@ -1191,7 +1457,7 @@ int VisualCPipeline::accumulateLandmarksToDump() {
     for (const auto& kv : estimator_->landmarks) {
       const LmPtr& lm = kv.second;
       if (!lm || lm->rho <= 1e-6) continue;
-      const double d = 1.0 / lm->rho;
+      const double d = Pinhole::cameraZFromRho(lm->bearing, lm->rho);
       if (!std::isfinite(d)) continue;
       ++depth_n;
       depth_sum += d;
@@ -1236,8 +1502,12 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   // ---- 收集跟踪点：最新 KF 内有观测的活跃地标 ----
   std::vector<DirectTracker::TrackPoint> points;
   std::vector<LmId> point_lms;
+  const bool frame_trace = std::getenv("VC_C_FRAME_TRACE") != nullptr;
+  int trace_total = 0, trace_obs = 0, trace_host = 0;
+  int trace_near = 0, trace_far = 0, trace_rho_bad = 0;
   const Eigen::Isometry3d T_c_i = T_i_c_.inverse();
   for (const auto& kv : estimator_->landmarks) {
+    if (frame_trace) ++trace_total;
     const LmPtr& lm = kv.second;
     if (!lm->in_backend) continue;
     // Iteration18 候选规则实验结论：放宽观测来源已否决。
@@ -1254,6 +1524,7 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
       }
     }
     if (!obs_use) continue;
+    if (frame_trace) ++trace_obs;
     // host KF 当前位姿
     KfPtr host;
     for (const auto& kf : estimator_->window) {
@@ -1263,10 +1534,21 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
       }
     }
     if (!host) continue;
+    if (frame_trace) ++trace_host;
     // 深度未成熟（rho<=0 哨兵）或超界：无法光度 warp，参与跟踪必产生
     // projection 失败（实测 top20 失败地标全为 rho=-1，占失败 56%）。
-    const double depth = lm->rho > 0.0 ? 1.0 / lm->rho : 0.0;
-    if (depth < stereo_opt_.min_depth || depth > stereo_opt_.max_depth) {
+    const double depth =
+        lm->rho > 0.0 ? Pinhole::cameraZFromRho(lm->bearing, lm->rho) : 0.0;
+    if (lm->rho <= 0.0 || !std::isfinite(depth)) {
+      if (frame_trace) ++trace_rho_bad;
+      continue;
+    }
+    if (depth < track_min_depth_) {
+      if (frame_trace) ++trace_near;
+      continue;
+    }
+    if (depth > track_max_depth_) {
+      if (frame_trace) ++trace_far;
       continue;
     }
     DirectTracker::TrackPoint tp;
@@ -1295,6 +1577,22 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
   }
   TrackResult tr =
       tracker_->track(points, pyr, T_w_c_init, last_a_, last_b_, lambda_rot);
+  if (frame_trace) {
+    const Eigen::Vector3d p_vis = (tr.T_w_c * T_c_i).translation();
+    const Eigen::Vector3d p_init = (T_w_c_init * T_c_i).translation();
+    std::fprintf(stderr,
+                 "[cft] t=%.17g stage=%d pool=%zu total=%d obs=%d host=%d "
+                 "near=%d far=%d rho_bad=%d inl=%d ok=%d imudom=%d "
+                 "reason=%d behind=%d oob=%d photo=%d used0=%d "
+                 "p=(%.6f,%.6f,%.6f) init=(%.6f,%.6f,%.6f) a=%.3f b=%.2f\n",
+                 stamp, static_cast<int>(stage_), points.size(), trace_total,
+                 trace_obs, trace_host, trace_near, trace_far, trace_rho_bad,
+                 tr.inliers, static_cast<int>(tr.ok),
+                 static_cast<int>(tr.imu_dominant),
+                 static_cast<int>(tr.frame_reason), tr.dbg_behind, tr.dbg_oob,
+                 tr.dbg_photo, tr.dbg_used0, p_vis.x(), p_vis.y(), p_vis.z(),
+                 p_init.x(), p_init.y(), p_init.z(), tr.a, tr.b);
+  }
   // [fp] 确定性指纹（Iteration9）：%.15e 可见 1ulp 级差异。两次 run 逐行 diff
   // 首个不一致行即分歧帧：iR/ip=GN 初值位姿、rR/rp=参考 KF 位姿、in/ρ/hp=
   // 跟踪点集（uv/逆深度/host 位姿）、out=输出 uv、a/b/λ=仿射与旋转先验权重。
@@ -1450,6 +1748,21 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
     const Eigen::Isometry3d T_w_i_cur = T_w_i_prop;
     if (stage_ == Stage::kVio && consec_fail_ >= 10) {
       reanchorVisualMap(pyr, stamp, T_w_i_cur);
+      return;
+    }
+    // VO has not fixed a metric gauge yet. Persistent IMU-dominant frames are
+    // reported as ok by the tracker, but this branch neither creates KFs nor
+    // records observations. Without the same recovery used for !ok frames, a
+    // bad bootstrap anchor can leave the window permanently below the align
+    // size while consec_fail_ grows indefinitely. Re-bootstrap instead of
+    // lowering the inlier gate or injecting inconsistent visual observations.
+    if (stage_ == Stage::kVo && consec_fail_ >= 20 &&
+        std::getenv("VC_DISABLE_VO_IMUDOM_RESET") == nullptr) {
+      logf(LogLevel::kWarn,
+           "[track] VO 连续 %d 帧 IMU 主导（inl=%d pts=%zu），重置失效锚并重做 "
+           "bootstrap",
+           consec_fail_, tr.inliers, points.size());
+      resetToBootstrap();
       return;
     }
     publishPose(T_w_i_cur, stamp, true);
@@ -1619,12 +1932,33 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
     accepted.reserve(selected.size());
     double q_sum = 0.0;
     int ref_win[4] = {0, 0, 0, 0};
+    const ExternalDepthStats ext_before = ext_depth_stats_;
+    if (stage_ == Stage::kVio) ext_depth_stats_.selected +=
+        static_cast<long>(selected.size());
     for (const auto& sp : selected) {
-      // 近参考（refs[0]）成功时一律采用其深度，保证 VIO 点与单参考基线一致；
-      // 只有近参考失败才尝试更远的窗口 KF，且该点标记 mapping_only。
+      // ref0 only: query current-KF pixel metric z and validate it with the
+      // same projection/patch/exposure/accept_err as searchDepth. Any miss,
+      // invalid z or photo rejection falls through to the original search.
       double rho = 0.0, quality = 0.0, err = 1e18;
       int chosen = -1;
-      for (size_t ri = 0; ri < refs.size(); ++ri) {
+      if (!refs.empty()) {
+        const Ref0DepthResult dr = initializeRef0Depth(
+            cam_, refs[0].kf->pyr, refs[0].T_w_c, tr.T_w_c, stereo_opt_, sp,
+            stamp, stage_ == Stage::kVio, use_external_metric_depth_,
+            external_depth_cb_, rho, quality, err);
+        ext_depth_stats_.query += dr.query_called ? 1 : 0;
+        ext_depth_stats_.external_valid += dr.external_valid ? 1 : 0;
+        ext_depth_stats_.external_used += dr.external_used ? 1 : 0;
+        ext_depth_stats_.external_rejected_photo += dr.photo_rejected ? 1 : 0;
+        ext_depth_stats_.metric_rejected += dr.metric_rejected ? 1 : 0;
+        ext_depth_stats_.callback_miss += dr.callback_miss ? 1 : 0;
+        ext_depth_stats_.fallback_photo_success += dr.fallback_success ? 1 : 0;
+        if (dr.initialized) chosen = 0;
+      }
+      // A successful external hypothesis terminates here. Otherwise ref0's
+      // legacy search has already run exactly once (including default mode);
+      // only its failure continues to the pre-existing far-reference path.
+      for (size_t ri = (chosen == 0 ? refs.size() : 1); ri < refs.size(); ++ri) {
         if (searchDepth(cam_, refs[ri].kf->pyr, refs[ri].T_w_c, tr.T_w_c,
                         stereo_opt_, sp, rho, quality, &err)) {
           chosen = static_cast<int>(ri);
@@ -1665,6 +1999,9 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
              kf_gate_cnt, n_new, selected.size(), kMinNewPerKf, base, tr.inliers,
              points.size(), tr.mean_flow, tr.a, tr.b);
       }
+      writeDepthKfCsv(stamp, -1, static_cast<int>(selected.size()), ext_before,
+                      ext_depth_stats_, 0, ref_win[1], n_new, n_new_vio, false,
+                      base, n_new > 0 ? q_sum / n_new : 0.0);
       return;
     }
 
@@ -1679,6 +2016,14 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
     kf->last_track_flow = tr.mean_flow;
     kf->last_track_inliers = tr.inliers;
     estimator_->addKeyframe(kf);
+    if (std::getenv("VC_ALIGN_TRACE") != nullptr) {
+      const Eigen::Vector3d p = kf->T_w_i.translation();
+      std::fprintf(stderr,
+                   "[align-fp3] kf-before-ba id=%d stamp=%.17g "
+                   "p=(%.17g,%.17g,%.17g) inl=%d pts=%zu imu_dom=%d\n",
+                   kf->id, kf->stamp, p.x(), p.y(), p.z(), tr.inliers,
+                   points.size(), static_cast<int>(tr.imu_dominant));
+    }
 
     // 观测记录（跟踪到的地标在本帧的 uv）
     for (size_t i = 0; i < points.size(); ++i) {
@@ -1687,11 +2032,13 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
       if (!lm) continue;
       estimator_->addObservation(lm, kf, tr.uvs[i], 1.0);
     }
+    int ref0_created = 0;
     for (const auto& pr : accepted) {
       if (pr.ref == 0) {
         estimator_->addLandmarkFromPoint(kf, pr.sp, pr.rho,
                                          stereo_opt_.min_depth,
                                          stereo_opt_.max_depth);
+        ++ref0_created;
       } else {
         // 远参考补充点独立归档：以当前待建 KF 的位姿为 host 计算世界点，
         // 不进入后端 landmarks，因此对 BA/跟踪/边缘化零影响。
@@ -1721,12 +2068,26 @@ void VisualCPipeline::handleVoVio(const PyramidPtr& pyr, double stamp) {
                        kf->T_w_i.translation().sum(),
            fp_ref, fp_sel, fp_col, fp_rho);
     }
+    ext_depth_stats_.ref0_created += ref0_created;
+    writeDepthKfCsv(stamp, kf->id, static_cast<int>(selected.size()), ext_before,
+                    ext_depth_stats_, ref0_created, ref_win[1], n_new,
+                    n_new_vio, true, base,
+                    n_new > 0 ? q_sum / n_new : 0.0);
     latest_kf_ = kf;
     ++kf_count_total_;
   }  // 空锚门槛作用域结束
 
   // ---- 优化 ----
   estimator_->optimize();
+  if (std::getenv("VC_ALIGN_TRACE") != nullptr && !estimator_->window.empty()) {
+    const KfPtr& kf = estimator_->window.back();
+    const Eigen::Vector3d p = kf->T_w_i.translation();
+    std::fprintf(stderr,
+                 "[align-fp3] kf-after-ba id=%d stamp=%.17g "
+                 "p=(%.17g,%.17g,%.17g) v=(%.17g,%.17g,%.17g)\n",
+                 kf->id, kf->stamp, p.x(), p.y(), p.z(),
+                 kf->v[0], kf->v[1], kf->v[2]);
+  }
   // BA 速度同步到死推（8b）：曝光跳变帧的视觉差分速度方向不可信，沿错误
   // 方向积分会让后续重建 searchDepth 结构性全灭（err=1e18 → 永久推迟）。
   syncPropVelFromBA();
@@ -1785,6 +2146,10 @@ void VisualCPipeline::tryAlign() {
   ao.gravity_norm = est_opt_.gravity_norm;
   ao.min_pairs = 3;
   ao.max_gravity_err = 0.05;
+  if (bg_init_valid_) {
+    ao.bg_prior = bg_init_;
+    ao.has_bg_prior = true;
+  }
   // Iteration15：起步行走的重力-加速度简并使自由闭式解方向偏离陀螺传播参照
   // 8.78°（i15v8 实测 δ(free,ref)=8.78°）。曾按参照钉死方向只解幅值/速度，
   // 但 i15v8 证明参照本身偏离真实重力 ~8.78°：约束解 pair1/2 IMU 残差
@@ -1805,6 +2170,14 @@ void VisualCPipeline::tryAlign() {
   }
   VioAligner aligner(ao, imu_buf_);
   AlignResult r = aligner.align(estimator_->window);
+  if (std::getenv("VC_ALIGN_TRACE") != nullptr) {
+    std::fprintf(stderr,
+                 "[align-fp3] attempt=%ld ok=%d reason=%s s=%.17g "
+                 "|g|=%.17g cond=%.17g win=%zu\n",
+                 align_attempts_, static_cast<int>(r.ok),
+                 r.fail_reason.c_str(), r.s, r.g_vo.norm(), r.cond,
+                 estimator_->window.size());
+  }
   if (!r.ok) {
     if (align_attempts_ % 10 == 1) {
       logf(LogLevel::kWarn, "[align] 第 %ld 次尝试失败：%s", align_attempts_,
@@ -1989,6 +2362,13 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
       sr += rR.norm();
       ++n;
     }
+    if (n > 0 && std::getenv("VC_ALIGN_TRACE") != nullptr) {
+      std::fprintf(stderr,
+                   "[align-fp3] rot-gate n=%d mean_rR=%.17g limit=%.17g "
+                   "reject=%d\n",
+                   n, sr / n, kMaxRotResid,
+                   static_cast<int>(sr / n > kMaxRotResid));
+    }
     if (n > 0 && sr / n > kMaxRotResid) {
       logf(LogLevel::kWarn,
            "[align] 拒绝对齐：VO 窗口旋转与 IMU 不一致 mean|rR|=%.4f>%.3f rad"
@@ -2013,26 +2393,39 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
   // 速度优先用对齐闭式解 v_k（VO 世界系）→ s·Rg·v_k 转米制；回退时才用旧值。
   // 旧实现直接 s·Rg·kf->v，而 kf->v 在 VO 阶段始终是继承来的 0，导致进入 kVio
   // 的首批 IMU 因子残差骤增（Iteration4 实测 cost 立刻 ×12），BA 拖坏位姿。
+  const bool align_trace = std::getenv("VC_ALIGN_TRACE") != nullptr;
   for (size_t i = 0; i < estimator_->window.size(); ++i) {
     const auto& kf = estimator_->window[i];
+    const double vn_before = Eigen::Map<const Eigen::Vector3d>(kf->v).norm();
     Eigen::Isometry3d T = kf->T_w_i;
     T.linear() = Rg * T.linear();
     T.translation() = s * (Rg * T.translation());
     kf->T_w_i = T;
     isoToParam(T, kf->pose_param);
     Eigen::Vector3d v;
+    double vn_closed = -1.0;
+    bool velocity_fallback = false;
     if (i < r.v.size()) {
       // 对齐闭式解里位置项带 s、速度项不带：v 已是米制速度，只做世界系旋转
       v = Rg * r.v[i];
+      vn_closed = v.norm();
       // Iteration11：逐 KF 闭式速度在边缘化先验下首尾 KF 病态（实测注入窗口
       // |v|∈[0.03,2.07] m/s，窗口中部 ~1.2 合理），首批 IMU 因子残差骤增、
       // 死推速度被污染。超出步行合理区间 [0.2,1.5] m/s 回退旧速度 s·Rg·kf->v。
-      const double vn_closed = v.norm();
       if (!std::isfinite(vn_closed) || vn_closed < 0.2 || vn_closed > 1.5) {
         v = s * (Rg * Eigen::Map<const Eigen::Vector3d>(kf->v));
+        velocity_fallback = true;
       }
     } else {
       v = s * (Rg * Eigen::Map<const Eigen::Vector3d>(kf->v));
+      velocity_fallback = true;
+    }
+    if (align_trace) {
+      std::fprintf(stderr,
+                   "[align-fp3] apply-kf=%zu stamp=%.17g vn_closed=%.17g "
+                   "vn_old=%.17g fallback=%d v=(%.17g,%.17g,%.17g)\n",
+                   i, kf->stamp, vn_closed, vn_before,
+                   static_cast<int>(velocity_fallback), v.x(), v.y(), v.z());
     }
     Eigen::Map<Eigen::Vector3d>(kf->v) = v;
     Eigen::Map<Eigen::Vector3d>(kf->bg) = bg_apply;
@@ -2053,14 +2446,30 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
   prop_ref_T_w_i_.linear() = Rg * prop_ref_T_w_i_.linear();
   prop_ref_T_w_i_.translation() = s * (Rg * prop_ref_T_w_i_.translation());
   prop_ref_vel_w_ = s * (Rg * prop_ref_vel_w_);
+  if (align_trace) {
+    std::fprintf(stderr,
+                 "[align-fp3] apply-prop t=%.17g v=(%.17g,%.17g,%.17g) "
+                 "|v|=%.17g p=(%.17g,%.17g,%.17g)\n",
+                 prop_ref_stamp_, prop_ref_vel_w_.x(), prop_ref_vel_w_.y(),
+                 prop_ref_vel_w_.z(), prop_ref_vel_w_.norm(),
+                 prop_ref_T_w_i_.translation().x(),
+                 prop_ref_T_w_i_.translation().y(),
+                 prop_ref_T_w_i_.translation().z());
+  }
   // 死推世界系残差偏置随对齐系同步变换（与速度同口径：×s·Rg）。
   anchor_ba_w_ = s * (Rg * anchor_ba_w_);
   // 地标逆深度必须与位姿同尺度：世界尺度 ×s ⇒ 深度 ×s ⇒ 逆深度 ÷s。
   // 否则 p_w = T_w_c(host)·(bearing/rho) 的相机-地标相对项仍为旧尺度，
   // 对齐后每帧投影系统性越界（Iteration4 失败分类显示 projection 占 76%）。
+  std::vector<double> aligned_depths;
+  aligned_depths.reserve(estimator_->landmarks.size());
   for (auto& kv : estimator_->landmarks) {
     if (!kv.second) continue;
     kv.second->rho /= s;
+    if (kv.second->rho > 0.0 && std::isfinite(kv.second->rho)) {
+      aligned_depths.push_back(
+          Pinhole::cameraZFromRho(kv.second->bearing, kv.second->rho));
+    }
     // Iteration28：缓存的世界点与 KF/TUM 同口径重基准，否则对齐前的旧坐标
     // （VO 任意尺度/朝向）会在 host 出窗后永久留在 PCD 中，形成远距飞点。
     if (kv.second->has_last_p_w) {
@@ -2068,6 +2477,31 @@ void VisualCPipeline::applyAlignment(const AlignResult& r) {
     }
   }
   estimator_->transformArchivedWorldPoints(Rg, s);
+  if (std::getenv("VC_SCALED_DEPTH_GATE") != nullptr) {
+    track_min_depth_ = stereo_opt_.min_depth * s;
+    track_max_depth_ = stereo_opt_.max_depth * s;
+    if (align_trace) {
+      std::fprintf(stderr,
+                   "[align-fp3] scaled-track-gate min=%.17g max=%.17g s=%.17g\n",
+                   track_min_depth_, track_max_depth_, s);
+    }
+  }
+  if (align_trace && !aligned_depths.empty()) {
+    std::sort(aligned_depths.begin(), aligned_depths.end());
+    auto qdepth = [&](double q) {
+      return aligned_depths[static_cast<size_t>(
+          q * static_cast<double>(aligned_depths.size() - 1))];
+    };
+    std::fprintf(stderr,
+                 "[align-fp3] aligned-depth n=%zu p10=%.17g p50=%.17g "
+                 "p90=%.17g max=%.17g filter=(%.3f,%.3f) beyond_max=%zu\n",
+                 aligned_depths.size(), qdepth(0.1), qdepth(0.5), qdepth(0.9),
+                 aligned_depths.back(), stereo_opt_.min_depth,
+                 stereo_opt_.max_depth,
+                 static_cast<size_t>(std::count_if(
+                     aligned_depths.begin(), aligned_depths.end(),
+                     [&](double d) { return d > stereo_opt_.max_depth; })));
+  }
   // 已写入导出表的历史点同样处于旧 VO 世界系，必须一起重基准；否则首次
   // 累积（可能在对齐后首次 BA，但缓存的是对齐前坐标）会留下整片错位点云。
   for (auto& kvp : pcd_by_lm_) {

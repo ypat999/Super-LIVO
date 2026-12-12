@@ -9,11 +9,10 @@
 namespace sc = superlivo_c;
 using namespace sc;
 
-TEST(VioAligner, RecoversScaleGravityBias) {
-  // ---- 合成：真实尺度 s=2.0，重力沿 −z，非匀加速轨迹 + 陀螺零偏 ----
-  // 注意：匀加速（jerk=0）时线性对齐系统存在一维零空间（s/v/g 沿解直线族
-  // 与 |g|=G 球面交于两点），尺度不可唯一确定，必须用非匀加速激励。
-  const double s_true = 2.0;
+namespace {
+
+void checkScaleGravityBias(double s_true, bool with_bg_prior = false) {
+  // Nonzero jerk avoids the uniform-acceleration scale/velocity nullspace.
   const Eigen::Vector3d v0(0.4, 0.1, -0.05);
   const Eigen::Vector3d a0(0.4, 0.0, 0.0);   // 常值加速度分量
   const Eigen::Vector3d jerk(0.2, 0.0, 0.0);  // 非零 jerk → 加速度随时间变化
@@ -60,6 +59,10 @@ TEST(VioAligner, RecoversScaleGravityBias) {
   ao.imu = params;
   ao.gravity_norm = gravity_norm;
   ao.min_pairs = 3;
+  if (with_bg_prior) {
+    ao.bg_prior = bg_true;
+    ao.has_bg_prior = true;
+  }
   VioAligner aligner(ao, buf);
   AlignResult r = aligner.align(window);
   ASSERT_TRUE(r.ok) << r.fail_reason;
@@ -70,6 +73,22 @@ TEST(VioAligner, RecoversScaleGravityBias) {
   EXPECT_NEAR(r.s, s_true, s_true * 0.05);
   // 重力方向旋转应合法
   EXPECT_LT(std::abs(r.R_g.determinant() - 1.0), 1e-9);
+  ASSERT_EQ(r.v.size(), window.size());
+  EXPECT_NEAR(r.v.front().norm(), v0.norm(), 0.12);
+}
+
+}  // namespace
+
+TEST(VioAligner, RecoversScaleGravityBias) {
+  checkScaleGravityBias(2.0);
+}
+
+TEST(VioAligner, RecoversScaleBelowOne) {
+  checkScaleGravityBias(0.5);
+}
+
+TEST(VioAligner, UsesStationaryGyroBiasPrior) {
+  checkScaleGravityBias(2.0, true);
 }
 
 TEST(VioAligner, RejectsGravityMismatch) {
