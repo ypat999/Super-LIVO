@@ -46,6 +46,50 @@ int main() {
     return 3;
   }
 
+  // Regression: an adaptive root evicted independently of the authoritative
+  // OctVox must not be treated as complete if a later point revisits that
+  // still-live legacy cell.  Re-creating it from only the new observation
+  // silently drops all pre-eviction anchors.  Put the competing root far
+  // outside the query's 3x3x3 neighborhood so the generic missing-root check
+  // cannot trigger and mask the stale rebuilt root.
+  {
+    Map revisit_map(options);
+    Map::Points seed;
+    seed.emplace_back(0.10f, 0.10f, 0.10f);
+    seed.emplace_back(0.40f, 0.10f, 0.10f);
+    seed.emplace_back(0.10f, 0.40f, 0.10f);
+    seed.emplace_back(0.10f, 0.10f, 0.40f);
+    revisit_map.insert(seed);
+
+    Map::Points far_point;
+    far_point.emplace_back(10.2f, 10.2f, 10.2f);
+    revisit_map.insert(far_point);  // adaptive evicts root (0,0,0)
+
+    Map::Points revisit;
+    revisit.emplace_back(0.40f, 0.40f, 0.40f);
+    revisit_map.insert(revisit);  // rebuilds (0,0,0) from just one point
+
+    Point revisit_query(0.25f, 0.25f, 0.25f);
+    Heap adaptive;
+    revisit_map.getTopK_VN(revisit_query, adaptive);
+
+    LI2Sup::g_multimap_en = false;
+    Heap legacy;
+    revisit_map.getTopK_VN(revisit_query, legacy);
+    LI2Sup::g_multimap_en = true;
+
+    if (legacy.count < 4) {
+      std::cerr << "regression setup did not retain enough legacy points\n";
+      return 4;
+    }
+    if (adaptive.count != legacy.count) {
+      std::cerr << "stale rebuilt adaptive root changed VN candidates: "
+                << static_cast<int>(adaptive.count) << " vs legacy "
+                << static_cast<int>(legacy.count) << "\n";
+      return 5;
+    }
+  }
+
   LI2Sup::g_multimap_en = false;
   std::cout << "test_octvox_fallback: PASS\n";
   return 0;

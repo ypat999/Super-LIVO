@@ -83,6 +83,155 @@ void testGeometryAndProjection() {
   assert(!neg.ok);
 }
 
+void testReferenceRtildeAndProjection() {
+  dalio::Scale scale{2.0};
+  Eigen::AngleAxisd rot(0.31, Eigen::Vector3d(1.0, -2.0, 4.0).normalized());
+  Mat6 rotation = Mat6::Identity();
+  rotation.topLeftCorner<3, 3>() = rot.toRotationMatrix();
+  rotation.bottomRightCorner<3, 3>() = rot.toRotationMatrix();
+  const Mat6 h = rotation * anisotropicInformation(0.005, 0.015) *
+                 rotation.transpose();
+  auto geometry = dalio::analyze(h, 1.0, scale);
+  assert(geometry.ok && geometry.degenerate && geometry.healthy_rank == 4);
+
+  Mat6 p = Mat6::Identity() * 0.08;
+  p(0, 0) = 1.7;
+  p(3, 3) = 0.4;
+  p(0, 3) = p(3, 0) = 0.07;
+  assert(dalio::validPriorCovariance(p));
+
+  std::vector<dalio::Observation, Eigen::aligned_allocator<dalio::Observation>> obs;
+  for (int i = 0; i < 7; ++i) {
+    dalio::Observation o;
+    o.J = Vec6(std::sin(0.7 * i), std::cos(0.3 * i), 0.2 * i - 0.6,
+               0.4 * std::sin(1.1 * i), 0.35 * i - 1.0,
+               std::cos(0.9 * i + 0.2));
+    o.w = 40.0 + 13.0 * i;
+    o.error = -0.03 + 0.007 * i;
+    obs.push_back(o);
+  }
+  dalio::Observation invalid = obs.front();
+  invalid.J(2) = std::numeric_limits<double>::quiet_NaN();
+  obs.push_back(invalid);
+  invalid = obs.front();
+  invalid.w = 0.0;
+  obs.push_back(invalid);
+  invalid = obs.front();
+  invalid.error = std::numeric_limits<double>::infinity();
+  obs.push_back(invalid);
+
+  const Mat6 iq = Mat6::Identity() - geometry.Q;
+  Mat6 expected_h = Mat6::Zero();
+  Vec6 expected_r = Vec6::Zero();
+  Mat6 expected_pure_h = Mat6::Zero();
+  Vec6 expected_pure_r = Vec6::Zero();
+  double expected_max_extra = 0.0;
+  int valid_count = 0;
+  for (const auto& o : obs) {
+    if (!o.J.allFinite() || !std::isfinite(o.error) ||
+        !std::isfinite(o.w) || o.w <= 0.0) {
+      continue;
+    }
+    ++valid_count;
+    const Vec6 jbar = geometry.Q.transpose() * o.J;
+    const Vec6 jtilde = iq.transpose() * o.J;
+    const double extra = jtilde.dot(p * jtilde);
+    const double r_tilde = 1.0 / o.w + extra;
+    assert(r_tilde > 0.0 && std::isfinite(r_tilde));
+    expected_h += jbar * jbar.transpose() / r_tilde;
+    expected_r -= jbar * o.error / r_tilde;
+    expected_pure_h += jbar * o.w * jbar.transpose();
+    expected_pure_r -= jbar * o.w * o.error;
+    expected_max_extra = std::max(expected_max_extra, extra);
+  }
+  assert(valid_count == 7);
+
+  const auto statistical = dalio::buildProjectedUpdate(obs, geometry, p, true);
+  assert(statistical.used == valid_count && statistical.nonfinite_cov == 0);
+  expectNear((statistical.H - expected_h).norm(), 0.0, 1e-10,
+             "reference Rtilde projected H");
+  expectNear((statistical.r - expected_r).norm(), 0.0, 1e-10,
+             "reference Rtilde projected r");
+  expectNear(statistical.max_noise_inflation, expected_max_extra, 1e-10,
+             "reference maximum Rtilde inflation");
+
+  const auto pure = dalio::buildProjectedUpdate(obs, geometry, p, false);
+  assert(pure.used == valid_count);
+  expectNear((pure.H - expected_pure_h).norm(), 0.0, 1e-10,
+             "pure Q^T H Q reference");
+  expectNear((pure.r - expected_pure_r).norm(), 0.0, 1e-10,
+             "pure Q^T r reference");
+
+  // Explicit axis-aligned numerical example: weak physical axes are 0 and 3.
+  dalio::Scale unit_scale{1.0};
+  auto axis_geometry = dalio::analyze(anisotropicInformation(), 1.0, unit_scale);
+  assert(axis_geometry.ok && axis_geometry.healthy_rank == 4);
+  Mat6 axis_p = Mat6::Identity() * 0.1;
+  axis_p(0, 0) = 2.0;
+  axis_p(3, 3) = 0.1;
+  dalio::Observation axis_obs;
+  axis_obs.J = Vec6(2.0, 1.0, 0.0, 3.0, 0.0, 0.0);
+  axis_obs.w = 100.0;
+  axis_obs.error = 0.02;
+  const auto axis = dalio::buildProjectedUpdate(
+      {axis_obs}, axis_geometry, axis_p, true);
+  // Jtilde P Jtilde^T = 2*2^2 + 0.1*3^2 = 8.9; R=0.01, w_eff=1/8.91.
+  expectNear(axis.max_noise_inflation, 8.9, 1e-12, "explicit Rtilde scalar");
+  const double axis_w_eff = 1.0 / 8.91;
+  expectNear(axis.H(1, 1), axis_w_eff, 1e-12, "explicit healthy H weight");
+  expectNear(axis.H(0, 0), 0.0, 1e-12, "weak rotation H removed");
+  expectNear(axis.H(3, 3), 0.0, 1e-12, "weak translation H removed");
+  expectNear(axis.r(1), -axis_w_eff * 0.02, 1e-12,
+             "explicit projected healthy r");
+
+  for (const Mat6& bad_p : {Mat6::Constant(std::numeric_limits<double>::quiet_NaN()),
+                            Mat6::Constant(std::numeric_limits<double>::infinity())}) {
+    const auto bad = dalio::buildProjectedUpdate(obs, geometry, bad_p, true);
+    assert(bad.used == 0 && bad.nonfinite_cov == valid_count);
+    assert(bad.H.isZero(0.0) && bad.r.isZero(0.0));
+    assert(!dalio::validPriorCovariance(bad_p));
+  }
+
+  Mat6 singular_p = p;
+  singular_p.col(3).setZero();
+  singular_p.row(3).setZero();
+  assert(!dalio::validPriorCovariance(singular_p));
+  auto singular = dalio::solve6D(h, Vec6::Zero(), singular_p, geometry);
+  assert(!singular.ok && singular.dx.isZero(0.0) && singular.cov.isZero(0.0));
+
+  auto nonfinite_h = dalio::solve6D(Mat6::Constant(std::numeric_limits<double>::quiet_NaN()),
+                                   Vec6::Zero(), p, geometry);
+  assert(!nonfinite_h.ok);
+  Vec6 bad_r = Vec6::Zero();
+  bad_r(2) = std::numeric_limits<double>::infinity();
+  auto nonfinite_r = dalio::solve6D(h, bad_r, p, geometry);
+  assert(!nonfinite_r.ok);
+}
+
+void testSuppressionThresholdActivation() {
+  dalio::Scale scale{1.0};
+  const Mat6 healthy_h = Mat6::Identity() * 100.0;
+  auto natural = dalio::analyze(healthy_h, 20.0, scale);
+  assert(natural.ok && !natural.degenerate && natural.healthy_rank == 6);
+  auto forced = dalio::analyze(healthy_h, 101.0, scale);
+  assert(forced.ok && forced.degenerate && forced.healthy_rank == 0);
+  assert(forced.Q.isZero(0.0));
+
+  dalio::Observation o;
+  o.J = Vec6::Unit(0);
+  o.w = 10.0;
+  o.error = 0.1;
+  Mat6 p = Mat6::Identity() * 0.1;
+  auto projected = dalio::buildProjectedUpdate({o}, forced, p, true);
+  assert(projected.used == 1 && projected.H.isZero(0.0) &&
+         projected.r.isZero(0.0));
+
+  auto bad_epsilon = dalio::analyze(healthy_h, -1.0, scale);
+  assert(!bad_epsilon.ok);
+  bad_epsilon = dalio::analyze(healthy_h, std::numeric_limits<double>::quiet_NaN(), scale);
+  assert(!bad_epsilon.ok);
+}
+
 void testBatchPolicy() {
   dalio::BatchPolicy policy{8};
   assert(policy.batchSize(100) == 13);
@@ -187,6 +336,8 @@ void testNoiseInflationAndShadow() {
 
 int main() {
   testGeometryAndProjection();
+  testReferenceRtildeAndProjection();
+  testSuppressionThresholdActivation();
   testNoiseInflationAndShadow();
   testBatchPolicy();
   std::cout << "test_dalio_info: PASS\n";

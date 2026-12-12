@@ -218,7 +218,20 @@ if(BUILD_TESTING)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_octvox_fallback.cpp")
     add_executable(test_octvox_fallback tests/test_octvox_fallback.cpp)
     target_link_libraries(test_octvox_fallback lio)
+    # Keep in-tree tests ABI-consistent with the library just built even when
+    # a sourced install/setup.bash puts an older liblio.so on LD_LIBRARY_PATH.
+    set_target_properties(test_octvox_fallback PROPERTIES
+      BUILD_RPATH "$<TARGET_FILE_DIR:lio>"
+      LINK_OPTIONS "-Wl,--disable-new-dtags")
     add_test(NAME test_octvox_fallback COMMAND test_octvox_fallback)
+  endif()
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_batch_map_write.cpp")
+    add_executable(test_batch_map_write tests/test_batch_map_write.cpp)
+    target_link_libraries(test_batch_map_write lio)
+    set_target_properties(test_batch_map_write PROPERTIES
+      BUILD_RPATH "$<TARGET_FILE_DIR:lio>"
+      LINK_OPTIONS "-Wl,--disable-new-dtags")
+    add_test(NAME test_batch_map_write COMMAND test_batch_map_write)
   endif()
 endif()
 

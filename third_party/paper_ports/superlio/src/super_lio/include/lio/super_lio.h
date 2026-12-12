@@ -335,6 +335,15 @@ protected:
   bool map_write_last_ = false;
   double observe_ms_last_ = 0.0;
   double map_insert_ms_last_ = 0.0;
+  // Paper-only UpdateMap breakdown.  The paper_map.csv snapshot of
+  // map_insert_ms_last_ is taken after transform+novelty+insert but before
+  // stats/CSV; the exit guard later replaces that member with full-call time.
+  double map_transform_ms_last_ = 0.0;
+  double map_novelty_ms_last_ = 0.0;
+  double map_ivox_insert_ms_last_ = 0.0;
+  double map_adaptive_insert_ms_last_ = 0.0;
+  double map_stats_ms_last_ = 0.0;
+  double map_csv_ms_last_ = 0.0;
   /// 影子模式帧间状态（低通与方向翻转检测），仅诊断用
   double shadow_w_prev_[6] = {0, 0, 0, 0, 0, 0};
   double shadow_v1_prev_[6] = {0, 0, 0, 0, 0, 0};

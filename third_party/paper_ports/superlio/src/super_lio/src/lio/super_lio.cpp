@@ -4457,6 +4457,11 @@ void SuperLIO::UpdateMap(bool write) {
   const size_t ptsize = ds_undistort_->size();
   map_input_points_last_ = ptsize;
   map_write_last_ = write;
+  map_transform_ms_last_ = 0.0;
+  map_novelty_ms_last_ = 0.0;
+  map_ivox_insert_ms_last_ = 0.0;
+  map_adaptive_insert_ms_last_ = 0.0;
+  map_stats_ms_last_ = 0.0;
   const bool paper_map_diag = g_dalio_batch_en || g_dalio_batch_diagnostic_en ||
       g_dalio_suppression_en || g_dalio_shadow_en || g_paper_map_diag_en;
   if (paper_map_diag) {
@@ -4474,15 +4479,21 @@ void SuperLIO::UpdateMap(bool write) {
                         "adaptive_anchors,adaptive_planar,adaptive_nonplanar,"
                         "adaptive_subdivided,adaptive_split_requests,adaptive_depth_blocked,"
                         "adaptive_capacity_blocked,adaptive_evictions,map_update_ms,"
-                        "map_new_cells_cumulative,map_evictions_cumulative,map_cells_total\n";
+                        "map_new_cells_cumulative,map_evictions_cumulative,map_cells_total,"
+                        "map_transform_ms,map_novelty_ms,map_ivox_insert_ms,"
+                        "map_adaptive_insert_ms,map_stats_ms,map_flush_prev_ms\n";
     }
   }
   const auto write_map_row = [&]() {
     if (!paper_map_diag || !paper_map_csv_.is_open()) return;
     map_insert_ms_last_ = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - map_begin).count();
+    const auto stats_begin = std::chrono::steady_clock::now();
     const auto ms = ivox_->adaptiveStats();
     const auto insert_stats = ivox_->cumulativeStats();
+    map_stats_ms_last_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - stats_begin).count();
+    const auto csv_begin = std::chrono::steady_clock::now();
     paper_map_csv_ << kf_->GetSysState().timestamp << ',' << ptsize << ',' << write << ','
                    << dalio_summary_.processed_points << ',' << dalio_summary_.selected_points
                    << ',' << map_novelty_ratio_ << ',' << ms.nodes << ',' << ms.roots << ','
@@ -4490,8 +4501,13 @@ void SuperLIO::UpdateMap(bool write) {
                    << ms.subdivided << ',' << ms.split_requests << ',' << ms.depth_blocked << ','
                    << ms.capacity_blocked << ',' << ms.evictions << ','
                    << map_insert_ms_last_ << ',' << insert_stats.n_new << ','
-                   << insert_stats.n_evict << ',' << ivox_->mapSize() << '\n';
+                   << insert_stats.n_evict << ',' << ivox_->mapSize() << ','
+                   << map_transform_ms_last_ << ',' << map_novelty_ms_last_ << ','
+                   << map_ivox_insert_ms_last_ << ',' << map_adaptive_insert_ms_last_ << ','
+                   << map_stats_ms_last_ << ',' << map_csv_ms_last_ << '\n';
     paper_map_csv_.flush();
+    map_csv_ms_last_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - csv_begin).count();
   };
   if (ptsize == 0) {
     write_map_row();
@@ -4521,14 +4537,41 @@ void SuperLIO::UpdateMap(bool write) {
   };
   auto insert_into_map = [this]() { ivox_->insert(points_world_v3_); };
 
+  const bool map_breakdown = paper_map_diag;
+  const auto transform_begin = std::chrono::steady_clock::now();
   if (g_time_eva) {
     time_record_.Evaluate(transform_body_to_world, "[MapTransform]");
-    update_novelty();
-    if (write) time_record_.Evaluate(insert_into_map, "[MapInsert]");
   } else {
     transform_body_to_world();
-    update_novelty();
-    if (write) insert_into_map();
+  }
+  if (map_breakdown) {
+    map_transform_ms_last_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - transform_begin).count();
+  }
+
+  const auto novelty_begin = std::chrono::steady_clock::now();
+  update_novelty();
+  if (map_breakdown) {
+    map_novelty_ms_last_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - novelty_begin).count();
+  }
+
+  map_ivox_insert_ms_last_ = 0.0;
+  map_adaptive_insert_ms_last_ = 0.0;
+  if (write) {
+    const double adaptive_before = ivox_->adaptiveInsertMsTotal();
+    const auto insert_begin = std::chrono::steady_clock::now();
+    if (g_time_eva) {
+      time_record_.Evaluate(insert_into_map, "[MapInsert]");
+    } else {
+      insert_into_map();
+    }
+    if (map_breakdown) {
+      map_ivox_insert_ms_last_ = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - insert_begin).count();
+      map_adaptive_insert_ms_last_ =
+          ivox_->adaptiveInsertMsTotal() - adaptive_before;
+    }
   }
   write_map_row();
 }

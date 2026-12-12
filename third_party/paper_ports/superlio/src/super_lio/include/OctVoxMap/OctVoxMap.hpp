@@ -7,6 +7,7 @@
 #include <queue>
 #include <vector>
 #include <memory>
+#include <chrono>
 #include <cstring>
 #include <iostream>
 #include <algorithm>
@@ -288,6 +289,10 @@ public:
   octvox::Stats adaptiveStats() const {
     return adaptive_ready_ ? adaptive_.stats() : octvox::Stats{};
   }
+  // Paper diagnostics only: cumulative time spent in the adaptive side index
+  // during insert().  Legacy OctVox insertion time is total insert time minus
+  // this value.  The counter is not cleared by periodic timer reports.
+  double adaptiveInsertMsTotal() const { return adaptive_insert_ms_total_; }
   InsertStats peekInsertStats() const { return stats_; }
 
   void reset_max_group(){
@@ -361,6 +366,7 @@ private:
   // generation for getTopK when explicitly enabled.
   mutable octvox::AdaptiveVoxelMap adaptive_{octvox::Options{}};
   bool adaptive_ready_ = false;
+  double adaptive_insert_ms_total_ = 0.0;
   void ensureAdaptiveOptions();
   void getTopKAdaptive(const Point& point, KNNHeapType& top_K, bool vn) const;
   void getTopKLegacy(const Point& point, KNNHeapType& top_K) const;
@@ -396,15 +402,34 @@ void OctVoxMap<Point, Scalar>::insert(const Points& cloud_world){
     reset_map_ = false;
   }
 
+  const bool adaptive_timing = g_paper_map_diag_en || g_dalio_batch_en ||
+      g_dalio_batch_diagnostic_en || g_dalio_suppression_en || g_dalio_shadow_en;
   for(auto& pt : cloud_world){
-    if (g_multimap_en && adaptive_ready_) {
-      adaptive_.insertWorld(octvox::Vec3(pt.x(), pt.y(), pt.z()));
-    }
     KEY fine_key = (pt * sub_inv_resolution_).array().floor().template cast<int>();
     KEY key;
     key[0] = fine_key[0] >> 1u;
     key[1] = fine_key[1] >> 1u;
     key[2] = fine_key[2] >> 1u;
+
+    if (g_multimap_en && adaptive_ready_) {
+      // Adaptive LRU capacity is independent of the authoritative OctVox.  If
+      // this legacy cell survived while its adaptive root was evicted, skip
+      // re-creating a partial root from newly arriving points.  The missing
+      // root makes getTopKAdaptive() use the complete legacy neighborhood.
+      // A genuinely new legacy cell has no authoritative history, so it may
+      // create a fresh adaptive root normally.
+      const bool has_adaptive_root = adaptive_.hasRoot(key);
+      if (has_adaptive_root || grids_.find(key) == grids_.end()) {
+        const auto adaptive_begin = adaptive_timing
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
+        adaptive_.insertWorld(octvox::Vec3(pt.x(), pt.y(), pt.z()));
+        if (adaptive_timing) {
+          adaptive_insert_ms_total_ += std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - adaptive_begin).count();
+        }
+      }
+    }
 
     uint8_t dx = fine_key[0] & 1u;
     uint8_t dy = fine_key[1] & 1u;
