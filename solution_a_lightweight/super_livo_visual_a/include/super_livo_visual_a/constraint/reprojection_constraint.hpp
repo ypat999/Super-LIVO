@@ -24,7 +24,31 @@ struct VisualResidualBlock {
   Eigen::Matrix<double, 2, 6> jacobian{Eigen::Matrix<double, 2, 6>::Zero()};  ///< dr/d(se3)
   double weight{1.0};                                                          ///< Huber 权重
   double variance{1.0};                     ///< 测量方差（像素²），accumulate 按 1/variance 加权
+  std::string depth_source{"none"};          ///< read-only provenance for diagnostics
   bool valid{false};
+};
+
+struct ReprojectionBuildStats {
+  int depth_missing{0};
+  int behind_camera{0};
+  int pixel_outliers{0};
+  int pixel_outliers_local_map{0};
+  int pixel_outliers_sweep{0};
+  int pixel_outliers_recent_anchor{0};
+  int blocks_before_min_constraints{0};
+  int returned_blocks{0};
+  int returned_blocks_local_map{0};
+  int returned_blocks_sweep{0};
+  int returned_blocks_recent_anchor{0};
+  int variance_samples_local_map{0};
+  int variance_samples_sweep{0};
+  int variance_samples_recent_anchor{0};
+  double variance_sum_local_map{0.0};
+  double variance_sum_sweep{0.0};
+  double variance_sum_recent_anchor{0.0};
+  // LiDAR normal/covariance are not yet transported into FeatureDepth.
+  int lidar_normal_available{0};
+  int lidar_covariance_available{0};
 };
 
 /// 2D-3D 重投影约束构造器。
@@ -41,14 +65,17 @@ class ReprojectionConstraint {
     // ---- 测量噪声模型（此前缺失，等价于 σ=1 px 且深度关联完全准确）------
     double sigma_pix{1.5};        ///< 特征跟踪/亚像素拟合噪声（px）
     double sigma_anchor{0.05};    ///< 三维锚点横向不确定度（m），折算成 f·σ/z 像素
+    bool use_lidar_covariance{false};  ///< Use transported per-point 3x3 covariance when valid.
+    bool use_lidar_normal{false};      ///< Reject anchors whose normal is nearly view-perpendicular.
   };
 
   explicit ReprojectionConstraint(const Options& options);
 
   /// 根据特征观测与 LiDAR 深度生成残差块。
-  std::vector<VisualResidualBlock> build(const std::vector<FeatureObs>& features,
-                                         const std::vector<FeatureDepth>& depths,
-                                         const Eigen::Matrix4d& T_wc) const;
+  std::vector<VisualResidualBlock> build(
+      const std::vector<FeatureObs>& features,
+      const std::vector<FeatureDepth>& depths, const Eigen::Matrix4d& T_wc,
+      ReprojectionBuildStats* stats = nullptr) const;
 
   /// 汇总为 6 维法方程 H * dx = b 与鲁棒代价。
   void accumulate(const std::vector<VisualResidualBlock>& blocks,

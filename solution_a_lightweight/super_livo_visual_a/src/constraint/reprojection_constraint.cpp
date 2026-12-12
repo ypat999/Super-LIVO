@@ -32,8 +32,9 @@ ReprojectionConstraint::ReprojectionConstraint(const Options& options) : options
 
 std::vector<VisualResidualBlock> ReprojectionConstraint::build(
     const std::vector<FeatureObs>& features,
-    const std::vector<FeatureDepth>& depths,
-    const Eigen::Matrix4d& T_wc) const {
+    const std::vector<FeatureDepth>& depths, const Eigen::Matrix4d& T_wc,
+    ReprojectionBuildStats* stats) const {
+  if (stats) *stats = ReprojectionBuildStats{};
   std::vector<VisualResidualBlock> blocks;
   if (options_.fx <= 0.0 || options_.fy <= 0.0) {
     return blocks;  // 内参未配置
@@ -58,12 +59,14 @@ std::vector<VisualResidualBlock> ReprojectionConstraint::build(
   for (const auto& feature : features) {
     const FeatureDepth* depth = findDepth(feature.id);
     if (depth == nullptr) {
+      if (stats) ++stats->depth_missing;
       continue;
     }
 
     // 世界点 -> 相机系
     const Eigen::Vector3d p_c = R_cw * depth->xyz_world + t_cw;
     if (p_c.z() <= 1e-3) {
+      if (stats) ++stats->behind_camera;
       continue;
     }
 
@@ -76,6 +79,17 @@ std::vector<VisualResidualBlock> ReprojectionConstraint::build(
     const Eigen::Vector2d residual(feature.u - u_pred, feature.v - v_pred);
     const double pixel_error = residual.norm();
     if (pixel_error > options_.max_pixel_error) {
+      if (stats) {
+        ++stats->pixel_outliers;
+        const std::string source = depth->source;
+        if (source == "local_map") {
+          ++stats->pixel_outliers_local_map;
+        } else if (source == "sweep") {
+          ++stats->pixel_outliers_sweep;
+        } else if (source == "recent_anchor") {
+          ++stats->pixel_outliers_recent_anchor;
+        }
+      }
       continue;  // 外点（可能来自错误深度关联）
     }
 
@@ -104,13 +118,62 @@ std::vector<VisualResidualBlock> ReprojectionConstraint::build(
     const double f_mean = 0.5 * (options_.fx + options_.fy);
     block.variance = superlivo_common::reprojectionVariance(
         options_.sigma_pix, f_mean, options_.sigma_anchor, inv_z);
+    if (stats && depth->has_normal) ++stats->lidar_normal_available;
+    if (stats && depth->has_covariance) ++stats->lidar_covariance_available;
+    if (options_.use_lidar_normal && depth->has_normal) {
+      // A viewing ray nearly tangent to a planar surface makes the associated
+      // depth unstable. This is a conservative quality gate, not patch warping.
+      const Eigen::Vector3d ray_c = -p_c.normalized();
+      const Eigen::Vector3d normal_c = R_cw * depth->normal_world;
+      if (std::abs(normal_c.dot(ray_c)) < 0.15) continue;
+    }
+    if (options_.use_lidar_covariance && depth->has_covariance) {
+      const Eigen::Matrix<double, 2, 3> projection_jac = dpi_dpc;
+      const Eigen::Matrix3d cov_c =
+          R_cw * depth->covariance_world * R_cw.transpose();
+      const Eigen::Matrix2d cov_px =
+          projection_jac * cov_c * projection_jac.transpose();
+      const double trace_var = std::max(0.0, cov_px.trace());
+      if (std::isfinite(trace_var) && trace_var > 1e-10 &&
+          trace_var < 1.0e6) {
+        block.variance = std::max(options_.sigma_pix * options_.sigma_pix,
+                                  options_.sigma_pix * options_.sigma_pix + trace_var);
+      }
+    }
+    block.depth_source = depth->source;
     block.valid = true;
     blocks.push_back(block);
+    if (stats) {
+      if (depth->source == "local_map") {
+        ++stats->variance_samples_local_map;
+        stats->variance_sum_local_map += block.variance;
+      } else if (depth->source == "sweep") {
+        ++stats->variance_samples_sweep;
+        stats->variance_sum_sweep += block.variance;
+      } else if (depth->source == "recent_anchor") {
+        ++stats->variance_samples_recent_anchor;
+        stats->variance_sum_recent_anchor += block.variance;
+      }
+    }
   }
 
+  if (stats) stats->blocks_before_min_constraints = static_cast<int>(blocks.size());
   // 约束太少时不参与更新，避免病态解。
   if (static_cast<int>(blocks.size()) < options_.min_constraints) {
+    if (stats) stats->returned_blocks = 0;
     return {};
+  }
+  if (stats) {
+    stats->returned_blocks = static_cast<int>(blocks.size());
+    for (const auto& block : blocks) {
+      if (block.depth_source == "local_map") {
+        ++stats->returned_blocks_local_map;
+      } else if (block.depth_source == "sweep") {
+        ++stats->returned_blocks_sweep;
+      } else if (block.depth_source == "recent_anchor") {
+        ++stats->returned_blocks_recent_anchor;
+      }
+    }
   }
   return blocks;
 }

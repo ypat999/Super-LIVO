@@ -41,7 +41,10 @@
 #include <cstring>
 #include <string>
 
+#ifndef SUPER_LIVO_SURF_EXPERIMENT
 #include <cv_bridge/cv_bridge.h>
+#endif
+#include <opencv2/imgproc.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
@@ -59,6 +62,8 @@
 #include "super_livo_common/calibration_source.hpp"
 #include "super_livo_visual_a/image/hik_shm_image.hpp"
 #include "super_livo_visual_a/pipeline/visual_pipeline.hpp"
+#include "super_livo_visual_a/app/visual_pipeline_options.hpp"
+#include "super_livo_visual_a/utils/thread_tuning.hpp"
 
 // 相机图像共享内存读取端（单消费者）。布局定义见 hik_shm_image.hpp。
 // 轮询式：每次 tryRead 检查 write_seq，有新帧则按 seqlock 校验后 memcpy 到自有
@@ -215,283 +220,8 @@ bool odomToMatrix(const nav_msgs::msg::Odometry& msg, Eigen::Matrix4d& T_wl) {
   return true;
 }
 
-/// 把 ROS 参数映射成普通配置结构体。
-/// 参数名与默认值与已删除的旧 VisualANode 逐项一致，因此同一份 yaml 可以直接复用。
-superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
-  superlivo_a::VisualPipelineOptions opt;
-
-  // ---- 相机内参 / 畸变 / 外参 ----
-  opt.intrinsics.width = getOrDeclare<int>(node, vp("cam_width"), 640);
-  opt.intrinsics.height = getOrDeclare<int>(node, vp("cam_height"), 512);
-  opt.intrinsics.fx = getOrDeclare<double>(node, vp("cam_fx"), 646.78);
-  opt.intrinsics.fy = getOrDeclare<double>(node, vp("cam_fy"), 646.66);
-  opt.intrinsics.cx = getOrDeclare<double>(node, vp("cam_cx"), 313.46);
-  opt.intrinsics.cy = getOrDeclare<double>(node, vp("cam_cy"), 261.40);
-  opt.distortion = getOrDeclare<std::vector<double>>(
-      node, vp("cam_d"), std::vector<double>{-0.076160, 0.123001, -0.00113, 0.000251});
-  opt.Rcl = getOrDeclare<std::vector<double>>(
-      node, vp("Rcl"), std::vector<double>{1, 0, 0, 0, 1, 0, 0, 0, 1});
-  opt.Pcl = getOrDeclare<std::vector<double>>(node, vp("Pcl"), std::vector<double>{0, 0, 0});
-  opt.img_time_offset = getOrDeclare<double>(node, vp("img_time_offset"), 0.1);
-
-  // ---- 前端 ----
-  opt.klt.max_features = getOrDeclare<int>(node, vp("klt.max_features"), 150);
-  opt.klt.pyramid_levels = getOrDeclare<int>(node, vp("klt.pyramid_levels"), 3);
-  opt.klt.min_distance = getOrDeclare<double>(node, vp("klt.min_distance"), 10.0);
-  opt.klt.fb_error_threshold = getOrDeclare<double>(node, vp("klt.fb_error_threshold"), 1.0);
-  // 前后向一致性校验：开启时每帧多做一次反向 LK（约前端一半开销），
-  // 仅用于剔除错匹配。默认关闭，需要校准时再打开。
-  opt.klt.use_backward_check = getOrDeclare<bool>(node, vp("klt.use_backward_check"), false);
-  opt.klt.min_track_length = getOrDeclare<int>(node, vp("klt.min_track_length"), 3);
-  opt.klt.trace_window = getOrDeclare<int>(node, vp("klt.trace_window"), 5);
-  opt.klt.use_fast = getOrDeclare<bool>(node, vp("klt.use_fast"), true);
-  opt.klt.fast_threshold = getOrDeclare<int>(node, vp("klt.fast_threshold"), 20);
-  opt.klt.quality_level = getOrDeclare<double>(node, vp("klt.quality_level"), 0.01);
-  opt.klt.lk_window = getOrDeclare<int>(node, vp("klt.lk_window"), 21);
-  // 跟踪 ROI：只检测/保留图像中心 crop_ratio×宽高窗口内的特征（1.0=全幅）。
-  // 与着色 ROI（color.crop_ratio）独立，可"中心跟踪 + 全图染色"。
-  opt.klt.crop_ratio = getOrDeclare<double>(node, vp("klt.crop_ratio"), 1.0);
-
-  // ---- 深度关联 ----
-  opt.depth.pixel_radius = getOrDeclare<int>(node, vp("depth.pixel_radius"), 3);
-  opt.depth.search_radius = getOrDeclare<double>(node, vp("depth.search_radius"), 0.3);
-  opt.depth.min_depth = getOrDeclare<double>(node, vp("depth.min_depth"), 0.5);
-  opt.depth.max_depth = getOrDeclare<double>(node, vp("depth.max_depth"), 80.0);
-  opt.depth.max_neighbors = getOrDeclare<int>(node, vp("depth.max_neighbors"), 5);
-  opt.depth.anchor_window = getOrDeclare<int>(node, vp("depth.anchor_window"), 5);
-
-  // ---- 重投影 ----
-  opt.reproj.huber_delta = getOrDeclare<double>(node, vp("reproj.huber_delta"), 1.0);
-  opt.reproj.min_constraints = getOrDeclare<int>(node, vp("reproj.min_constraints"), 8);
-  opt.reproj.max_pixel_error = getOrDeclare<double>(node, vp("reproj.max_pixel_error"), 8.0);
-  opt.reproj.sigma_pix = getOrDeclare<double>(node, vp("reproj.sigma_pix"), 1.5);
-  opt.reproj.sigma_anchor = getOrDeclare<double>(node, vp("reproj.sigma_anchor"), 0.05);
-
-  // ---- 门控 ----
-  opt.gate.min_tracked_features = getOrDeclare<int>(node, vp("gate.min_tracked_features"), 30);
-  opt.gate.max_reprojection_rmse = getOrDeclare<double>(node, vp("gate.max_reprojection_rmse"), 2.0);
-  opt.gate.min_spread = getOrDeclare<double>(node, vp("gate.min_spread"), 0.15);
-  opt.gate.max_condition = getOrDeclare<double>(node, vp("gate.max_condition"), 1.0e3);
-  opt.gate.assist_weight = getOrDeclare<double>(node, vp("gate.assist_weight"), 0.3);
-  opt.gate.high_weight = getOrDeclare<double>(node, vp("gate.high_weight"), 0.8);
-  opt.gate.assist_degeneracy = getOrDeclare<double>(node, vp("gate.assist_degeneracy"), 0.3);
-  opt.gate.high_degeneracy = getOrDeclare<double>(node, vp("gate.high_degeneracy"), 0.7);
-  opt.gate_cond_lo = getOrDeclare<double>(node, vp("gate.cond_lo"),
-                                          superlivo_common::DegeneracyScale{}.cond_lo);
-  opt.gate_cond_hi = getOrDeclare<double>(node, vp("gate.cond_hi"),
-                                          superlivo_common::DegeneracyScale{}.cond_hi);
-  opt.degen_timeout = getOrDeclare<double>(node, vp("gate.degen_timeout"),
-                                           superlivo_common::DegeneracyScale{}.timeout_sec);
-
-  // ---- 视觉更新 ----
-  opt.update.enable = getOrDeclare<bool>(node, vp("update.enable"), true);
-  opt.update.max_dx_norm = getOrDeclare<double>(node, vp("update.max_dx_norm"), 0.5);
-  opt.update.prior_rot_sigma = getOrDeclare<double>(node, vp("update.prior_rot_sigma"), 0.02);
-  opt.update.prior_pos_sigma = getOrDeclare<double>(node, vp("update.prior_pos_sigma"), 0.05);
-  opt.update.directional_prior_en =
-      getOrDeclare<bool>(node, vp("update.directional_prior_en"), true);
-  opt.update.prior_pos_sigma_healthy =
-      getOrDeclare<double>(node, vp("update.prior_pos_sigma_healthy"), 0.005);
-  opt.update.prior_pos_sigma_degen =
-      getOrDeclare<double>(node, vp("update.prior_pos_sigma_degen"), 1.0);
-  opt.offset_decay_en = getOrDeclare<bool>(node, vp("update.offset_decay_en"), true);
-  opt.offset_decay_rate = getOrDeclare<double>(node, vp("update.offset_decay_rate"), 1.0);
-  opt.reinject = getOrDeclare<bool>(node, vp("update.reinject"), true);
-
-  // ---- 实时性控制 ----
-  // 视觉抽帧：1=每帧都算，2=隔帧（10 Hz -> 5 Hz）。图像仍全部用于彩色点云。
-  opt.visual_decimate = getOrDeclare<int>(node, vp("visual.decimate"), 1);
-  // 输入排队时延上限（秒）：超过则丢弃图像/点云事件，防止队列无限积压。
-  opt.max_queue_latency = getOrDeclare<double>(node, vp("visual.max_queue_latency"), 0.5);
-
-  // ---- 彩色点云 ----
-  opt.color_use_own_odom = getOrDeclare<bool>(node, vp("color.use_own_odom"), false);
-  // 着色位姿光度精修（帧间直接法，姿态 3 DoF），默认关，保持旧行为。
-  opt.photo_refine = getOrDeclare<bool>(node, vp("color.photo_refine"), false);
-  opt.photo_refine_geometry =
-      getOrDeclare<bool>(node, vp("color.photo_refine_geometry"), false);
-  opt.photo_pyr_levels = getOrDeclare<int>(node, vp("color.photo_pyr_levels"), 3);
-  opt.photo_max_iter = getOrDeclare<int>(node, vp("color.photo_max_iter"), 6);
-  opt.photo_ema_tau = getOrDeclare<double>(node, vp("color.photo_ema_tau"), 1.0);
-  opt.photo_map_anchor = getOrDeclare<bool>(node, vp("color.photo_map_anchor"), false);
-  opt.photo_anchor_pcd = getOrDeclare<std::string>(node, vp("color.photo_anchor_pcd"), "");
-  opt.texture_dump_dir = getOrDeclare<std::string>(node, vp("texture_dump.dir"), "");
-  opt.texture_dump_stride = getOrDeclare<int>(node, vp("texture_dump.stride"), 0);
-  opt.texture_refine = getOrDeclare<bool>(node, vp("texture_refine.enable"), false);
-  opt.texture_prior_rot_sigma =
-      getOrDeclare<double>(node, vp("texture_refine.prior_rot_sigma"), 0.02);
-  opt.texture_prior_pos_sigma =
-      getOrDeclare<double>(node, vp("texture_refine.prior_pos_sigma"), 0.05);
-  opt.texture_max_rot_rad =
-      getOrDeclare<double>(node, vp("texture_refine.max_rot_rad"), 0.005);
-  opt.texture_max_trans_m =
-      getOrDeclare<double>(node, vp("texture_refine.max_trans_m"), 0.03);
-  opt.texture_min_holdout =
-      getOrDeclare<int>(node, vp("texture_refine.min_holdout"), 12);
-  opt.texture_min_improve_ratio =
-      getOrDeclare<double>(node, vp("texture_refine.min_improve_ratio"), 0.02);
-  opt.use_exposure_pose = getOrDeclare<bool>(node, vp("visual.use_exposure_pose"), true);
-  opt.colorizer.sync.max_offset = getOrDeclare<double>(node, vp("color.sync_max_offset"), 0.02);
-  opt.colorizer.sync.use_exposure_mid =
-      getOrDeclare<bool>(node, vp("color.use_exposure_mid"), true);
-  opt.colorizer.occlusion.depth_tolerance =
-      getOrDeclare<double>(node, vp("color.depth_tolerance"), 0.1);
-  opt.colorizer.occlusion.check_depth_edges =
-      getOrDeclare<bool>(node, vp("color.check_depth_edges"), true);
-  opt.colorizer.occlusion.edge_threshold =
-      getOrDeclare<double>(node, vp("color.edge_threshold"), 0.5);
-  opt.colorizer.rgb.bilinear = getOrDeclare<bool>(node, vp("color.bilinear"), true);
-  opt.colorizer.rgb.keep_best_quality =
-      getOrDeclare<bool>(node, vp("color.keep_best_quality"), true);
-  opt.colorizer.rgb.min_quality = getOrDeclare<float>(node, vp("color.min_quality"), 0.2F);
-  opt.colorizer.rgb.patch_radius = getOrDeclare<int>(node, vp("color.patch_radius"), 0);
-  opt.colorizer.rgb.patch_color_tol =
-      getOrDeclare<float>(node, vp("color.patch_color_tol"), 20.0F);
-  // FL2 兼容取色：官方只做视场判断 + 双线性采样，不做遮挡/深度边缘/高光过滤，
-  // 也不做 A 的时间中位数与体素去重。仅用于单变量对照，默认 false。
-  const bool fl2_color_compat =
-      getOrDeclare<bool>(node, vp("color.fl2_compat"), false);
-  if (fl2_color_compat) {
-    opt.colorizer.occlusion.depth_tolerance = 1.0e9;
-    opt.colorizer.occlusion.check_depth_edges = false;
-    opt.colorizer.rgb.min_quality = 0.0F;
-    opt.colorizer.rgb.overexposed_min = 0;
-    opt.colorizer.rgb.highlight_merge = true;
-    opt.median_voxel_size = 0.0F;
-    opt.map_dedup_voxel = 0.0F;
-  }
-  // 亮背景过滤：min(R,G,B) > 该值的像素不染色（0=关）。天空点转投未染色地图。
-  opt.colorizer.rgb.overexposed_min =
-      fl2_color_compat ? 0 : getOrDeclare<int>(node, vp("color.overexposed_min"), 225);
-  // 高光并入：过曝像素保留原色直接进主点云（默认开）；false = 分流到高光点云。
-  opt.colorizer.rgb.highlight_merge =
-      fl2_color_compat || getOrDeclare<bool>(node, vp("color.highlight_merge"), true);
-  // 着色 ROI：只对图像中心 crop_ratio×宽高窗口内的点染色（1.0=全幅）。
-  // 跟踪/建图不受影响，仅收窄取色视野，避开画面边缘像质差/畸变。
-  opt.colorizer.projector.crop_ratio =
-      getOrDeclare<double>(node, vp("color.crop_ratio"), 1.0);
-
-  // ---- 落盘 ----
-  opt.pcd_save_dir =
-      getOrDeclare<std::string>(node, vp("pcd.save_dir"), "/home/ywj/slam_data/pcd");
-  // 输出点云上限：0=无限（默认）。voxmap 上限由 Super-LIO 的 lio 参数控制。
-  opt.max_colored_map_points = static_cast<std::size_t>(
-      getOrDeclare<int>(node, vp("pcd.max_points"), 0));
-  opt.median_voxel_size = fl2_color_compat
-      ? 0.0F
-      : static_cast<float>(getOrDeclare<double>(node, vp("pcd.median_voxel_size"), 0.01));
-  opt.adaptive_color_fusion = !fl2_color_compat &&
-      getOrDeclare<bool>(node, vp("pcd.adaptive_color_fusion"), false);
-  opt.adaptive_high_grad =
-      static_cast<float>(getOrDeclare<double>(node, vp("pcd.adaptive_high_grad"), 100.0));
-  opt.adaptive_disagree =
-      static_cast<float>(getOrDeclare<double>(node, vp("pcd.adaptive_disagree"), 20.0));
-  // 已建图区域去重体素（米）：0=关闭。开启后同一 dVox 体素先到先得，
-  // 静置期精确点不被走动段（帧内 ~1.3cm 去畸变残差散布）重复涂花。
-  opt.map_dedup_voxel = fl2_color_compat
-      ? 0.0F
-      : static_cast<float>(getOrDeclare<double>(node, vp("pcd.map_dedup_voxel"), 0.0));
-  // 分片落盘：每 N 个彩色帧异步写一个增量 PCD（0 = 只在退出时写整图）。
-  opt.pcd_save_interval_frames = static_cast<std::size_t>(
-      getOrDeclare<int>(node, vp("pcd.save_interval_frames"), 0));
-  // 按时间分片（秒）：与帧数分片等价，只是触发条件是墙钟，便于照搬 Super-LIO
-  // lio.map.save_interval 的 5 s 习惯。0 = 关闭。
-  opt.pcd_shard_interval_sec =
-      getOrDeclare<double>(node, vp("pcd.shard_interval_sec"), 0.0);
-  // 未染色点云同节奏落盘（uncolored_%05zu.pcd + 退出时整图），默认开。
-  opt.save_uncolored = getOrDeclare<bool>(node, vp("pcd.save_uncolored"), true);
-  // 高光点云：因采样像素为高光而未着色的点单独落盘（highlight_%05zu.pcd +
-  // 退出时整图 super_livo_visual_a_highlight.pcd），不再计入未染色，默认开。
-  opt.save_highlight = getOrDeclare<bool>(node, vp("pcd.save_highlight"), true);
-  // 高光点并入主彩色点云（默认 false；开启后高光不再单独成文件）。
-  opt.merge_highlight_into_colored =
-      getOrDeclare<bool>(node, vp("pcd.merge_highlight_into_colored"), false);
-  // 每个彩色分片附带同编号的去畸变相机帧 frame_%05zu.jpg，默认开。
-  opt.save_frame_jpg = getOrDeclare<bool>(node, vp("pcd.save_frame"), true);
-  // 未染色点云最近邻染色：退出时每个未染色点在彩色地图中找最近彩色点，
-  // 半径内借其色、超界保留灰色，另存 super_livo_visual_a_nn_colored.pcd。
-  opt.nn_color_transfer = getOrDeclare<bool>(node, vp("pcd.nn_color_transfer"), true);
-  opt.nn_color_transfer_max_dist =
-      getOrDeclare<double>(node, vp("pcd.nn_color_transfer_max_dist"), 0.10);
-  // 体素邻域密度剪枝（落盘前，默认关）：压制稀疏悬浮杂点。
-  opt.voxel_outlier_filter =
-      getOrDeclare<bool>(node, vp("color.voxel_outlier_filter"), false);
-  opt.voxel_outlier_min_nb =
-      getOrDeclare<int>(node, vp("color.voxel_outlier_min_nb"), 6);
-
-  // ---- 轨迹 / 图像落盘（与 FAST-LIVO2 的 evo / image_save 同口径） ----
-  // 轨迹：<evo.save_dir>/<evo.seq_name>.txt，TUM 格式，每行
-  //       timestamp tx ty tz qx qy qz qw（camera_init 系下 LiDAR 位姿）。
-  // 图像：<image_save.dir>/<timestamp>.png，时间戳固定 6 位小数。
-  // 目录留空时分别落到 pcd.save_dir 与 <pcd.save_dir>/image。
-  opt.pose_output_en = getOrDeclare<bool>(node, vp("evo.pose_output_en"), false);
-  opt.pose_save_dir = getOrDeclare<std::string>(node, vp("evo.save_dir"), "");
-  opt.pose_seq_name = getOrDeclare<std::string>(node, vp("evo.seq_name"), "scene_move");
-  opt.pose_save_interval = getOrDeclare<int>(node, vp("evo.interval"), 1);
-  opt.img_save_en = getOrDeclare<bool>(node, vp("image_save.img_save_en"), false);
-  opt.img_save_dir = getOrDeclare<std::string>(node, vp("image_save.dir"), "");
-  opt.img_save_interval = getOrDeclare<int>(node, vp("image_save.interval"), 1);
-  // 按时间抽帧（秒）：>0 时优先于 image_save.interval，用于稳定 1 张/秒。
-  opt.img_save_interval_sec =
-      getOrDeclare<double>(node, vp("image_save.interval_sec"), 0.0);
-  // 延时计时（仿 lio.eva.timer 口径）：[Img->VisOdom] / [Img->VisCloud]
-  opt.timing_en = getOrDeclare<bool>(node, vp("timing"), false);
-
-  // ---- 标定源覆盖（各取所长，最高优先级）----
-  // camera_intrinsic.yaml 提供内参+畸变，FAST-Calib 结果提供外参 Rcl/Pcl；
-  // 读取成功则覆盖上面数据集 yaml 的对应项，失败/路径为空则沿用 yaml（非标数据集兜底）。
-  {
-    const std::string intr_path =
-        getOrDeclare<std::string>(node, vp("calib.camera_intrinsic_yaml"), "");
-    const std::string fast_path =
-        getOrDeclare<std::string>(node, vp("calib.fast_calib_result"), "");
-    superlivo_common::CalibrationData intr_data;
-    superlivo_common::CalibrationData fast_data;
-    if (!intr_path.empty()) {
-      std::string err;
-      if (!superlivo_common::loadCameraIntrinsic(intr_path, intr_data, err)) {
-        RCLCPP_WARN(node.get_logger(), "标定：读取 %s 失败（%s），内参回退数据集 yaml",
-                    intr_path.c_str(), err.c_str());
-      }
-    }
-    if (!fast_path.empty()) {
-      std::string err;
-      if (!superlivo_common::loadFastCalib(fast_path, fast_data, err)) {
-        RCLCPP_WARN(node.get_logger(), "标定：读取 %s 失败（%s），外参回退数据集 yaml",
-                    fast_path.c_str(), err.c_str());
-      }
-    }
-    const auto calib = superlivo_common::mergeCalibration(intr_data, fast_data);
-    if (calib.has_intrinsics) {
-      if (calib.width > 0) opt.intrinsics.width = calib.width;
-      if (calib.height > 0) opt.intrinsics.height = calib.height;
-      opt.intrinsics.fx = calib.fx;
-      opt.intrinsics.fy = calib.fy;
-      opt.intrinsics.cx = calib.cx;
-      opt.intrinsics.cy = calib.cy;
-      opt.distortion = calib.distortion;
-      RCLCPP_INFO(node.get_logger(),
-                  "标定：内参生效于 %s（%dx%d fx=%.2f fy=%.2f cx=%.2f cy=%.2f）",
-                  intr_data.has_intrinsics ? intr_path.c_str() : fast_path.c_str(),
-                  opt.intrinsics.width, opt.intrinsics.height, opt.intrinsics.fx,
-                  opt.intrinsics.fy, opt.intrinsics.cx, opt.intrinsics.cy);
-    }
-    if (calib.has_extrinsics) {
-      opt.Rcl = calib.Rcl;
-      opt.Pcl = calib.Pcl;
-      RCLCPP_INFO(node.get_logger(), "标定：外参 Rcl/Pcl 生效于 %s", fast_path.c_str());
-    }
-  }
-
-  // 启动自检：分支式 YAML 一旦键名/层级写错会静默退回默认值，这里把关键项打出来。
-  RCLCPP_INFO(node.get_logger(),
-              "视觉参数：相机 %dx%d fx=%.2f fy=%.2f cx=%.2f cy=%.2f "
-              "img_time_offset=%.3f pcd=%s",
-              opt.intrinsics.width, opt.intrinsics.height, opt.intrinsics.fx,
-              opt.intrinsics.fy, opt.intrinsics.cx, opt.intrinsics.cy,
-              opt.img_time_offset, opt.pcd_save_dir.c_str());
-  return opt;
-}
+// 共享参数加载已移至 app/visual_pipeline_options.hpp；独立 LioFrame 宿主复用同一实现。
+using superlivo_a::ros::loadPipelineOptions;
 
 /// 图像-雷达时钟偏移的一次性标定（收齐样本后冻结，不再跟踪）。
 ///
@@ -621,26 +351,33 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
     const double srot = inject_sigma_rot_;
     const double spos = inject_sigma_pos_;
     // ESKF 的误差状态约定：R ← R·Exp(δθ)、p ← p + δp（右扰动 + 世界系平移）。
-    // 目标 T' = T_delta·T，因此 δθ = Log(Rᵀ R_d R)、δp = (R_d−I)p + t_d。
-    eskf()->UpdateObserve([Rd, td, srot, spos](const LI2Sup::ESKF::KFState& kf_state,
-                                               BASIC::M6& HTVH, BASIC::V6& HTVr) {
-      // BASIC 的本征类型是 float 标量，这里统一在 float 下计算。
-      const Eigen::Matrix3f R = kf_state.pose.R();
-      const Eigen::Vector3f p = kf_state.pose.t();
-      const Eigen::Matrix3f Rdf = Rd.cast<float>();
-      const Eigen::Vector3f tdf = td.cast<float>();
-      const Eigen::AngleAxisf aa(R.transpose() * Rdf * R);
-      BASIC::V6 r;
-      r.head<3>() = aa.angle() * aa.axis();
-      r.tail<3>() = (Rdf - Eigen::Matrix3f::Identity()) * p + tdf;
-      const float sr2 = static_cast<float>(srot * srot);
-      const float sp2 = static_cast<float>(spos * spos);
-      BASIC::M6 V = BASIC::M6::Zero();
-      V.block<3, 3>(0, 0) = Eigen::Matrix3f::Identity() * sr2;
-      V.block<3, 3>(3, 3) = Eigen::Matrix3f::Identity() * sp2;
-      const BASIC::M6 Vinv = V.inverse();
+    // 首轮状态为 T_ref，固定目标为 T_target = T_delta·T_ref。每次迭代必须
+    // 重新计算当前状态到该固定目标的剩余误差；若复用首轮 r，迭代器会把同一
+    // 个 Rd/td 反复施加到新状态（真实 ESKF 4/8 次迭代测试已复现该发散）。
+    const float sr2 = static_cast<float>(srot * srot);
+    const float sp2 = static_cast<float>(spos * spos);
+    BASIC::M6 V = BASIC::M6::Zero();
+    V.block<3, 3>(0, 0) = Eigen::Matrix3f::Identity() * sr2;
+    V.block<3, 3>(3, 3) = Eigen::Matrix3f::Identity() * sp2;
+    const BASIC::M6 Vinv = V.inverse();
+    bool target_ready = false;
+    Eigen::Matrix3d R_target = Eigen::Matrix3d::Identity();
+    Eigen::Vector3d p_target = Eigen::Vector3d::Zero();
+    eskf()->UpdateObserve([&](const LI2Sup::ESKF::KFState& kf_state,
+                              BASIC::M6& HTVH, BASIC::V6& HTVr) {
+      const Eigen::Matrix3d R = kf_state.pose.R().cast<double>();
+      const Eigen::Vector3d p = kf_state.pose.t().cast<double>();
+      if (!target_ready) {
+        R_target = Rd * R;
+        p_target = Rd * p + td;
+        target_ready = true;
+      }
+      Eigen::AngleAxisd aa(R.transpose() * R_target);
+      Eigen::Matrix<double, 6, 1> residual = Eigen::Matrix<double, 6, 1>::Zero();
+      residual.head<3>() = aa.angle() * aa.axis();
+      residual.tail<3>() = p_target - p;
       HTVH = Vinv;
-      HTVr = Vinv * r;
+      HTVr = Vinv * residual.cast<float>();
     });
   }
   void onLioOutput(const OutputData& data) override {
@@ -656,8 +393,11 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
       pipeline->submitOdom(T_wl, data.state.timestamp);
     }
 
-    // 世界系点云：等价于原 lio/cloud_world（undistort-only 帧是雷达系，不能用）。
-    if (!data.is_undistort_only && data.has_world_pc && data.world_pc) {
+    // 世界系点云：仅视觉定位或彩色特征-位姿绑定需要；默认 production 两者
+    // 都关闭时不复制这份大点云。undistort-only 帧是雷达系，不能用。
+    if ((pipeline->visualLocalizationEnabled() ||
+         pipeline->colorFeaturePoseRefineEnabled()) &&
+        !data.is_undistort_only && data.has_world_pc && data.world_pc) {
       std::vector<Eigen::Vector3d> points;
       points.reserve(data.world_pc->size());
       for (const auto& p : data.world_pc->points) {
@@ -667,8 +407,9 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
     }
 
     // 退化签名：等价于原 /lio/degeneracy 话题载荷（该话题在原树中并未发布）。
-    const DegeneracySnapshot snap = degeneracySnapshot();
-    if (snap.ok) {
+    if (pipeline->visualLocalizationEnabled()) {
+      const DegeneracySnapshot snap = degeneracySnapshot();
+      if (snap.ok) {
       superlivo_common::DegeneracySignature sig;
       // 快照里的 cond 就是 trans_only 模式的平移块条件数（cond_t）；
       // 6 维条件数在单体内没有单独保留，这里同步填入，仅用于 valid() 判定。
@@ -678,7 +419,8 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
       sig.active = snap.active;
       const Eigen::Vector3d dir(snap.dir_w.cast<double>());
       sig.dir = dir.norm() > 1e-6 ? dir.normalized() : Eigen::Vector3d::Zero();
-      pipeline->submitDegeneracy(sig);
+        pipeline->submitDegeneracy(sig);
+      }
     }
   }
 
@@ -713,7 +455,7 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
     // 诊断：dense 云到达时的端到端延迟（含 LIO 处理），每 20 帧打一次。
     static std::atomic<std::uint64_t> lag_count{0};
     const auto lag_n = lag_count.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (lag_n % 20 == 1) {
+    if (pipeline->debugEnabled() && lag_n % 20 == 1) {
       const double wall_now = std::chrono::duration<double>(
                                   std::chrono::system_clock::now().time_since_epoch())
                                   .count();
@@ -723,12 +465,14 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
                   wall_now - (stamp - image_time_offset_),
                   receive_time > 0.0 ? wall_now - receive_time : -1.0, cloud->size());
     }
-    std::vector<Eigen::Vector3f> points;
-    points.reserve(cloud->size());
-    for (const auto& p : cloud->points) {
-      points.emplace_back(p.x, p.y, p.z);
+    if (pipeline->colorOutputEnabled()) {
+      std::vector<Eigen::Vector3f> points;
+      points.reserve(cloud->size());
+      for (const auto& p : cloud->points) {
+        points.emplace_back(p.x, p.y, p.z);
+      }
+      pipeline->submitBodyCloud(std::move(points), stamp);
     }
-    pipeline->submitBodyCloud(points, stamp);
   }
 
  private:
@@ -936,7 +680,9 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
       image_topic, image_qos,
       [pipeline, image_logger, image_clock, image_max_age, image_is_rgb](
           const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
+#ifndef SUPER_LIVO_SURF_EXPERIMENT
         try {
+#endif
           const double stamp = rclcpp::Time(msg->header.stamp).seconds();
           // 采集龄保护：stamp 量级异常（仿真/bag 用 0 时刻）时不做判断。
           if (image_max_age > 0.0 && stamp > 1e8) {
@@ -965,19 +711,39 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
             cv::Mat bgr;
             cv::cvtColor(view, bgr, cv::COLOR_RGB2BGR);
             pipeline->submitImage(bgr, stamp);
+          } else if (msg->encoding == sensor_msgs::image_encodings::RGB8) {
+            cv::Mat view(static_cast<int>(msg->height), static_cast<int>(msg->width),
+                         CV_8UC3, const_cast<uint8_t*>(msg->data.data()), msg->step);
+            cv::Mat bgr;
+            cv::cvtColor(view, bgr, cv::COLOR_RGB2BGR);
+            pipeline->submitImage(bgr, stamp);
+          } else if (msg->encoding == sensor_msgs::image_encodings::MONO8) {
+            cv::Mat view(static_cast<int>(msg->height), static_cast<int>(msg->width),
+                         CV_8UC1, const_cast<uint8_t*>(msg->data.data()), msg->step);
+            cv::Mat bgr;
+            cv::cvtColor(view, bgr, cv::COLOR_GRAY2BGR);
+            pipeline->submitImage(bgr, stamp);
           } else {
+#ifdef SUPER_LIVO_SURF_EXPERIMENT
+            RCLCPP_WARN_THROTTLE(image_logger, *image_clock, 5000,
+                                 "SURF 实验构建暂不支持图像编码 %s", msg->encoding.c_str());
+            return;
+#else
             const cv_bridge::CvImagePtr cv_ptr =
                 cv_bridge::toCvCopy(msg, sensor_msgs::image_encodings::BGR8);
             if (!cv_ptr || cv_ptr->image.empty()) {
               return;
             }
             pipeline->submitImage(cv_ptr->image, stamp);
+#endif
           }
+#ifndef SUPER_LIVO_SURF_EXPERIMENT
         } catch (const cv_bridge::Exception& e) {
           static rclcpp::Clock throttle_clock;
           RCLCPP_WARN_THROTTLE(image_logger, throttle_clock, 5000,
                                "cv_bridge 转换失败: %s", e.what());
         }
+#endif
       },
       sub_options);
   RCLCPP_INFO(node.get_logger(), "图像通道顺序：%s%s", image_channel_order.c_str(),
@@ -1022,6 +788,9 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
   const std::string cam_odom_topic =
       getOrDeclare<std::string>(node, vp("color.cam_odom_topic"), "");
   if (!cam_odom_topic.empty()) {
+    if (auto* pipeline_ptr = pipeline.get()) {
+      pipeline_ptr->setColorExternalCamPoseEnabled(true);
+    }
     io->cam_odom_sub = node.create_subscription<nav_msgs::msg::Odometry>(
         cam_odom_topic, rclcpp::SensorDataQoS(),
         [pipeline](const nav_msgs::msg::Odometry::ConstSharedPtr& msg) {
@@ -1048,7 +817,7 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int runApp(int argc, char** argv) {
 #ifdef _OPENMP
   // LIO（pclomp GICP）在主线程派生的 executor 线程上跑：把默认 OpenMP 线程数
   // 限制为 1，让 LIO 只占 1 个核；视觉 worker 线程内部再自行设成 3。
@@ -1061,10 +830,26 @@ int main(int argc, char** argv) {
 
   // ---- Super-LIO 主干（公共库）------------------------------------------
   auto wrapper = std::make_shared<LI2Sup::ROSWrapper>();
+  // CPU 亲和性在 lio->init() 后、executor/图像线程创建前应用。
+  // 注意：super_livo_visual 参数必须等 lio->init() 完成后再读取。
+  // 在 ROSWrapper 加载 YAML/命令行之前 declare_parameter 会把默认值固化，
+  // 导致后续 -p 覆盖失效（曾表现为 inject/reinject 读到相反值）。
   auto lio = std::make_shared<VisualASuperLIO>();
   lio->setROSWrapper(wrapper);
   wrapper->setSuperLIO(lio);
   lio->init();
+  {
+    const std::string cpu_set =
+        getOrDeclare<std::string>(*wrapper, vp("runtime.cpu_set"), "");
+    if (!cpu_set.empty()) {
+      const auto cores = superlivo_a::parseCpuSet(cpu_set);
+      if (cores.empty() || !superlivo_a::setCurrentThreadAffinity(cores)) {
+        RCLCPP_ERROR(wrapper->get_logger(), "无法应用 runtime.cpu_set=%s", cpu_set.c_str());
+        return 2;
+      }
+      RCLCPP_INFO(wrapper->get_logger(), "本轮 CPU 亲和性: %s", cpu_set.c_str());
+    }
+  }
   // 诊断用：dense 云时间戳换算到图像墙钟基准所需的偏移。
   lio->setImageTimeOffset(getOrDeclare<double>(*wrapper, vp("img_time_offset"), 0.1));
   // 在线时钟标定开关：实时跑默认开；回放 bag 必须关（手填 img_time_offset）。
@@ -1078,8 +863,9 @@ int main(int argc, char** argv) {
     lio->setClockCalib(clock_calib);
   }
   // 视觉修正写回 ESKF（默认关；打开后修正会改变 LIO 主干与建图位姿）。
+  const bool inject_enabled = getOrDeclare<bool>(*wrapper, vp("inject"), false);
   lio->setInjectEnabled(
-      getOrDeclare<bool>(*wrapper, vp("inject"), false),
+      inject_enabled,
       getOrDeclare<double>(*wrapper, vp("inject_max_dt"), 0.15),
       getOrDeclare<double>(*wrapper, vp("inject_sigma_rot_deg"), 0.1),
       getOrDeclare<double>(*wrapper, vp("inject_sigma_pos"), 0.005));
@@ -1092,7 +878,20 @@ int main(int argc, char** argv) {
   if (!embed_visual) {
     RCLCPP_INFO(wrapper->get_logger(), "super_livo_visual.embed=false：只运行纯 LIO");
   } else {
-    pipeline = std::make_shared<superlivo_a::VisualPipeline>(loadPipelineOptions(*wrapper));
+    auto options = loadPipelineOptions(*wrapper);
+    options.eskf_inject_enabled = inject_enabled && options.visual_localization_enabled;
+    if (!options.visual_localization_enabled) {
+      lio->setInjectEnabled(false, 0.15, 0.1, 0.005);
+    }
+    RCLCPP_INFO(wrapper->get_logger(),
+                "A runtime.mode=%s color_output=%d debug=%d visual_localization=%d "
+                "update_enable=%d reinject=%d color_undistort=%d raw_distorted=%d",
+                options.runtime_mode.c_str(), options.color_output_enabled ? 1 : 0,
+                options.debug_enable ? 1 : 0, options.visual_localization_enabled ? 1 : 0,
+                options.update.enable ? 1 : 0, options.reinject ? 1 : 0,
+                options.color_undistort_enabled ? 1 : 0,
+                options.color_raw_distorted_sampling ? 1 : 0);
+    pipeline = std::make_shared<superlivo_a::VisualPipeline>(options);
     io = setupMonolithIo(*wrapper, pipeline, clock_calib);
     lio->setPipeline(pipeline.get());
     RCLCPP_INFO(wrapper->get_logger(),
@@ -1117,17 +916,9 @@ int main(int argc, char** argv) {
       [lio]() { lio->periodicTimeReport(); },
       wrapper->getReportCallbackGroup());
 
-  rclcpp::on_shutdown([lio, pipeline]() {
-    lio->printTimeRecord();
-    if (pipeline) {
-      // 先排空队列，再**同步**停机落盘：退出时的保存不能交给异步 save 线程，
-      // 长序列的大图还没写完进程就退出了，线程被杀、产物全部丢失。
-      pipeline->flush();
-      pipeline->shutdownAndSave();
-      RCLCPP_INFO(rclcpp::get_logger("visual_a_app"), "[彩色统计] %s",
-                  pipeline->statsString().c_str());
-    }
-  });
+  // 信号回调只请求退出；flush/join/PCD 保存统一在 spin 返回后的主线程执行，
+  // 避免信号线程与 executor 同时关闭 rclcpp/流水线造成锁等待或悬空回调。
+  rclcpp::on_shutdown([lio]() { lio->printTimeRecord(); });
 
   rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 6);
   executor.add_node(wrapper);
@@ -1146,9 +937,24 @@ int main(int argc, char** argv) {
   // （实测两者可能并发）。这里再同步保存一次；shutdownAndSave() 幂等且
   // 会让后到者阻塞到落盘完成，确保进程退出前文件已经写好。
   if (pipeline) {
+    pipeline->flush();
     pipeline->shutdownAndSave();
+    RCLCPP_INFO(rclcpp::get_logger("visual_a_app"), "[彩色统计] %s",
+                pipeline->statsString().c_str());
   }
 
   rclcpp::shutdown();
   return 0;
+}
+
+int main(int argc, char** argv) {
+  try {
+    return runApp(argc, argv);
+  } catch (const std::invalid_argument& e) {
+    RCLCPP_ERROR(rclcpp::get_logger("visual_a_app"), "配置错误: %s", e.what());
+    return 2;
+  } catch (const std::exception& e) {
+    RCLCPP_ERROR(rclcpp::get_logger("visual_a_app"), "未处理异常: %s", e.what());
+    return 1;
+  }
 }

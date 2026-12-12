@@ -25,16 +25,35 @@ VisualUpdateOutput VisualUpdate::apply(const VisualUpdateInput& input,
   if (decision.visual_weight <= 0.0) {
     return output;
   }
-
-  // 输入合法性检查。
-  if (input.H.rows() <= 0 || input.H.rows() != input.H.cols() ||
-      input.b.size() != input.H.rows()) {
+  if (input.valid_constraints < std::max(1, input.min_constraints)) {
     return output;
+  }
+
+  if (!solveRegularized6D(input, decision.visual_weight, options_, &output.dx)) {
+    return output;
+  }
+  if (output.dx.norm() > options_.max_dx_norm) {
+    return output;
+  }
+
+  output.accepted = true;
+  output.cost = input.cost;
+  return output;
+}
+
+bool VisualUpdate::solveRegularized6D(const VisualUpdateInput& input,
+                                     double visual_weight,
+                                     const Options& options,
+                                     Eigen::VectorXd* dx) {
+  if (dx == nullptr || !std::isfinite(visual_weight) || visual_weight <= 0.0 ||
+      input.H.rows() != 6 || input.H.cols() != 6 || input.b.size() != 6 ||
+      !input.H.allFinite() || !input.b.allFinite()) {
+    return false;
   }
 
   // 权重 = 门控权重 * 视觉质量（质量限制在 [0.1, 1.0]，避免完全失效）。
   const double quality = std::min(1.0, std::max(0.1, input.quality));
-  const double weight = decision.visual_weight * quality;
+  const double weight = visual_weight * quality;
 
   Eigen::MatrixXd H = weight * input.H;
   Eigen::VectorXd b = weight * input.b;
@@ -43,27 +62,25 @@ VisualUpdateOutput VisualUpdate::apply(const VisualUpdateInput& input,
   // diag(1/σ_rot², 1/σ_pos²) 的高斯先验（残差为 0）叠加进来。
   // 没有它，dx 就是无正则最小二乘解，门控权重 w 会被左右同时约掉、
   // 视觉一旦接受就一步全量接管位姿。有了它，w 才真正插值两种传感器。
-  if (H.rows() >= 6) {
-    const double kp_rot = 1.0 / std::max(1e-12, options_.prior_rot_sigma *
-                                                    options_.prior_rot_sigma);
-    const double kp_pos = 1.0 / std::max(1e-12, options_.prior_pos_sigma *
-                                                    options_.prior_pos_sigma);
-    for (int i = 0; i < 3; ++i) {
-      H(i, i) += kp_rot;
-    }
+  const double kp_rot = 1.0 / std::max(1e-12, options.prior_rot_sigma *
+                                                  options.prior_rot_sigma);
+  const double kp_pos = 1.0 / std::max(1e-12, options.prior_pos_sigma *
+                                                  options.prior_pos_sigma);
+  for (int i = 0; i < 3; ++i) {
+    H(i, i) += kp_rot;
+  }
 
-    // 位置先验：健康场景各向同性；退化时沿退化方向松开、垂直方向收紧。
-    Eigen::Matrix3d info_pos = Eigen::Matrix3d::Identity() * kp_pos;
-    if (options_.directional_prior_en) {
-      // A/B 共用：info = (1-sev)·base + sev·(kd·u·uᵀ + kh·(I−u·uᵀ))。
-      info_pos = superlivo_common::directionalPositionInformation(
-          info_pos, input.degen_severity, input.degen_dir_w,
-          options_.prior_pos_sigma_healthy, options_.prior_pos_sigma_degen);
-    }
-    for (int i = 0; i < 3; ++i) {
-      for (int j = 0; j < 3; ++j) {
-        H(3 + i, 3 + j) += info_pos(i, j);
-      }
+  // 位置先验：健康场景各向同性；退化时沿退化方向松开、垂直方向收紧。
+  Eigen::Matrix3d info_pos = Eigen::Matrix3d::Identity() * kp_pos;
+  if (options.directional_prior_en) {
+    // A/B 共用：info = (1-sev)·base + sev·(kd·u·uᵀ + kh·(I−u·uᵀ))。
+    info_pos = superlivo_common::directionalPositionInformation(
+        info_pos, input.degen_severity, input.degen_dir_w,
+        options.prior_pos_sigma_healthy, options.prior_pos_sigma_degen);
+  }
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      H(3 + i, 3 + j) += info_pos(i, j);
     }
   }
 
@@ -74,22 +91,14 @@ VisualUpdateOutput VisualUpdate::apply(const VisualUpdateInput& input,
   // 求解 H * dx = -b（法方程形式）。
   Eigen::LDLT<Eigen::MatrixXd> ldlt(H);
   if (ldlt.info() != Eigen::Success) {
-    return output;
+    return false;
   }
-  const Eigen::VectorXd dx = ldlt.solve(-b);
-  if (ldlt.info() != Eigen::Success || !dx.allFinite()) {
-    return output;
+  const Eigen::VectorXd solution = ldlt.solve(-b);
+  if (ldlt.info() != Eigen::Success || !solution.allFinite()) {
+    return false;
   }
-
-  // 增量过大视为异常（可能来自错误匹配），拒绝本次更新。
-  if (dx.norm() > options_.max_dx_norm) {
-    return output;
-  }
-
-  output.accepted = true;
-  output.dx = dx;
-  output.cost = input.cost;
-  return output;
+  *dx = solution;
+  return true;
 }
 
 const VisualUpdate::Options& VisualUpdate::options() const { return options_; }

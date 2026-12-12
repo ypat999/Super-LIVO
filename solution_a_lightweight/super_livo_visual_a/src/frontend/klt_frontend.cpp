@@ -215,10 +215,7 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
     }
   }
 
-  result.traces.reserve(traces_.size());
-  for (const auto& kv : traces_) {
-    result.traces.push_back(kv.second);
-  }
+  // traces 仅供调试/历史接口；生产路径不再复制整份短期轨迹。
   result.tracked = std::move(tracked);
 
   // ---- 4. 保存本帧状态，供下一帧跟踪 -------------------------------------

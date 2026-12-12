@@ -24,6 +24,8 @@ struct VisualUpdateInput {
   Eigen::VectorXd b;        ///< 视觉约束信息向量
   double quality{0.0};      ///< 视觉质量评估（0~1，由门控/残差/条件数综合）
   double cost{0.0};         ///< 累加的鲁棒代价（来自 ReprojectionConstraint::accumulate）
+  int valid_constraints{0}; ///< 通过深度/外点门限的实际残差块数量
+  int min_constraints{8};   ///< 少于该数量不得求解或注入
   /// LiDAR 退化到的世界系方向（单位向量）与严重度 0~1。
   /// dx 的平移块就是世界系左扰动（ReprojectionConstraint 里 ∂P_C/∂ρ = -R_cw），
   /// 与 Super-LIO 发布的 H_tt 最弱特征向量同一坐标系，可直接对齐，无需变基。
@@ -71,6 +73,14 @@ class VisualUpdate {
   /// @param decision 门控决策（决定是否参与及权重）
   VisualUpdateOutput apply(const VisualUpdateInput& input,
                            const GateDecision& decision) const;
+
+  /// Build the same regularized/damped 6x6 system used by apply(). This is
+  /// exposed for read-only diagnostics and numerical regression tests; it
+  /// does not apply or publish any state correction.
+  static bool solveRegularized6D(const VisualUpdateInput& input,
+                                 double visual_weight,
+                                 const Options& options,
+                                 Eigen::VectorXd* dx);
 
   const Options& options() const;
 
