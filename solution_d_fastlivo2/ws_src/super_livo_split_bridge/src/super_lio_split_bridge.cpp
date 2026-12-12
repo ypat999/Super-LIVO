@@ -40,6 +40,8 @@ class BridgeLIO : public LI2Sup::SuperLIO {
     max_age_ = param<double>(*node_, "split.max_factor_age_s", 0.20);
     max_future_s_ = param<double>(*node_, "split.max_future_s", 0.05);
     max_pose_gap_ = param<double>(*node_, "split.max_pose_gap_s", 0.25);
+    export_plane_points_ =
+        param<bool>(*node_, "split.export_plane_points", true);
     factor_time_mode_ = param<std::string>(*node_, "split.factor_time_mode", "image");
     if (factor_time_mode_ != "image" && factor_time_mode_ != "host") {
       throw std::runtime_error("split.factor_time_mode must be image or host");
@@ -109,10 +111,12 @@ class BridgeLIO : public LI2Sup::SuperLIO {
 
     frame_pub_ = node_->create_publisher<fast_livo_split_msgs::msg::LioFrame>(
         frame_topic_, rclcpp::QoS(10).best_effort());
+    const std::string trajectory_prefix =
+        param<std::string>(*node_, "split.trajectory_prefix", "/lio/superlio");
     pre_visual_pub_ = node_->create_publisher<nav_msgs::msg::Odometry>(
-        "/lio/superlio/pre_visual_odom", rclcpp::QoS(20).best_effort());
+        trajectory_prefix + "/pre_visual_odom", rclcpp::QoS(20).best_effort());
     post_visual_pub_ = node_->create_publisher<nav_msgs::msg::Odometry>(
-        "/lio/superlio/post_visual_odom", rclcpp::QoS(20).best_effort());
+        trajectory_prefix + "/post_visual_odom", rclcpp::QoS(20).best_effort());
     factor_sub_ = node_->create_subscription<fast_livo_split_msgs::msg::VisualFactor>(
         topic_, rclcpp::QoS(10).best_effort(),
         [this](fast_livo_split_msgs::msg::VisualFactor::ConstSharedPtr msg) {
@@ -126,6 +130,25 @@ class BridgeLIO : public LI2Sup::SuperLIO {
   void onLioOutput(const OutputData& data) override {
     if (data.is_undistort_only || !frame_pub_) return;
     const double stamp = data.state.timestamp;
+    FrameGeometry geometry;
+    bool has_geometry = false;
+    {
+      std::lock_guard<std::mutex> lock(geometry_mutex_);
+      auto best = geometry_snapshots_.end();
+      double best_dt = 0.005;
+      for (auto it = geometry_snapshots_.begin(); it != geometry_snapshots_.end(); ++it) {
+        const double dt = std::abs(it->stamp - stamp);
+        if (dt <= best_dt) {
+          best_dt = dt;
+          best = it;
+        }
+      }
+      if (best != geometry_snapshots_.end()) {
+        geometry = std::move(best->geometry);
+        geometry_snapshots_.erase(best);
+        has_geometry = true;
+      }
+    }
     // The current Super-LIO observation/update path treats ESKF/NavState as
     // T_wl: residual = pose * p_lidar, and world_cloud uses the same transform.
     // /lio/odom separately applies lio.extrinsic.odom_robo and must not be used
@@ -175,17 +198,63 @@ class BridgeLIO : public LI2Sup::SuperLIO {
     msg.pose_time_source = "NavState.timestamp";
     msg.wall_pub_time = std::chrono::duration<double>(
         std::chrono::system_clock::now().time_since_epoch()).count();
+    // Super's nominal pose/velocity are at the LiDAR origin and its biases are
+    // in LiDAR-aligned axes. lidarStateToImu converts both to FL2's IMU-state
+    // convention; has_full_state remains false because the 6x6 covariance
+    // does not validate the velocity/bias/gravity covariance blocks.
+    const Eigen::Vector3d v_w_lidar = data.state.v.cast<double>();
+    Eigen::Vector3d gravity = Eigen::Vector3d::Zero();
+    Eigen::Vector3d bg_lidar = Eigen::Vector3d::Zero();
+    Eigen::Vector3d ba_lidar = Eigen::Vector3d::Zero();
+    if (eskf()) {
+      gravity = eskf()->GetGravity().cast<double>();
+      const auto sys = eskf()->GetSysState();
+      bg_lidar = sys.bg.cast<double>();
+      ba_lidar = sys.ba.cast<double>();
+    }
+    const auto imu_state = fast_livo_split::lidarStateToImu(
+        T_wl, T_il_, v_w_lidar, data.body_omega.cast<double>(),
+        bg_lidar, ba_lidar);
     fast_livo_split::fillState(
         msg.state, T_wi, stamp, T_wl, T_wl, true,
-        data.state.v.cast<double>(), Eigen::Vector3d::Zero(),
-        Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(), 1.0,
-        covariance, "superlio-18");
-    // Bias/gravity remain unknown until their IMU-frame convention is verified.
+        imu_state.v_w_imu, imu_state.bg_i, imu_state.ba_i, gravity, 1.0,
+        covariance, "superlio-19");
     msg.state.extrinsic_il = {T_il_(0,0), T_il_(0,1), T_il_(0,2), T_il_(0,3),
                               T_il_(1,0), T_il_(1,1), T_il_(1,2), T_il_(1,3),
                               T_il_(2,0), T_il_(2,1), T_il_(2,2), T_il_(2,3),
                               0.0, 0.0, 0.0, 1.0};
     msg.state.has_extrinsic_il = true;
+
+    if (has_geometry) {
+      msg.points.reserve(geometry.points.size());
+      for (const auto& source : geometry.points) {
+        if (!source.p_body.allFinite()) continue;
+        const Eigen::Vector3d p_w = T_wl * source.p_body;
+        const Eigen::Vector3d normal_w =
+            source.has_normal ? source.normal_w.normalized()
+                              : Eigen::Vector3d::Zero();
+        if (!p_w.allFinite() ||
+            (source.has_normal && normal_w.norm() < 1e-9)) continue;
+        fast_livo_split_msgs::msg::LioPoint out;
+        out.point_b.x = source.p_body.x();
+        out.point_b.y = source.p_body.y();
+        out.point_b.z = source.p_body.z();
+        out.point_w.x = p_w.x();
+        out.point_w.y = p_w.y();
+        out.point_w.z = p_w.z();
+        out.normal.x = normal_w.x();
+        out.normal.y = normal_w.y();
+        out.normal.z = normal_w.z();
+        out.plane_residual_var = source.residual_var;
+        out.has_normal = source.has_normal;
+        // FL2 reconstructs range/bearing covariance with its own parameters.
+        // Do not send a fixed 0.01 covariance as if it were measured here.
+        out.has_covariance = false;
+        out.has_body_covariance = false;
+        msg.points.push_back(std::move(out));
+      }
+      if (!msg.points.empty()) msg.map_mode = msg.MAP_POINT_VARS;
+    }
 
     if (data.has_world_pc && data.world_pc) {
       sensor_msgs::msg::PointCloud2 cloud;
@@ -250,6 +319,7 @@ class BridgeLIO : public LI2Sup::SuperLIO {
     // pre-visual pose once, immediately after LIO Observe and before the
     // first visual update; this also works when injection is disabled.
     if (stamp != last_pre_visual_stamp_) {
+      if (export_plane_points_) snapshotPlaneGeometry(stamp, T_pre_visual_wl);
       publishTrajectory(pre_visual_pub_, T_pre_visual_wl, stamp, "lidar");
       last_pre_visual_stamp_ = stamp;
       // This is the post-LIO/pre-visual state at the scan/host time. Keep the
@@ -533,6 +603,67 @@ class BridgeLIO : public LI2Sup::SuperLIO {
   }
 
  private:
+  struct PlanePoint {
+    Eigen::Vector3d p_body{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d normal_w{Eigen::Vector3d::Zero()};
+    double residual_var{-1.0};
+    bool has_normal{false};
+  };
+  struct FrameGeometry {
+    std::vector<PlanePoint> points;
+    size_t candidate_count{0};
+    size_t normal_count{0};
+  };
+  struct StoredGeometry {
+    double stamp{0.0};
+    Eigen::Isometry3d T_pre_wl;
+    FrameGeometry geometry;
+  };
+
+  void snapshotPlaneGeometry(double stamp, const Eigen::Isometry3d& T_pre_wl) {
+    FrameGeometry geometry;
+    const size_t count = std::min(ds_undistort_ ? ds_undistort_->size() : 0U,
+                                  static_cast<size_t>(kMaxEffectPoints));
+    geometry.points.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      // Export the same downsampled scan that Super LIO uses for depth and
+      // occlusion. Only current plane inliers carry a nonzero normal; other
+      // points remain valid depth observations without pretending to be planar.
+      const auto& p = ds_undistort_->points[i];
+      if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+      PlanePoint out;
+      out.p_body = {p.x, p.y, p.z};
+      if (effect_mask_[i] && i < abcd_vec_.size()) {
+        const auto& abcd = abcd_vec_[i];
+        Eigen::Vector3d normal(abcd[0], abcd[1], abcd[2]);
+        if (normal.allFinite() && normal.norm() >= 1e-6) {
+          normal.normalize();
+          out.normal_w = T_pre_wl.linear() * normal;
+          out.has_normal = true;
+        }
+      }
+      out.residual_var = i < resid_var_vec_.size() ? resid_var_vec_[i] : -1.0;
+      geometry.points.push_back(out);
+      if (out.has_normal) ++geometry.normal_count;
+    }
+    geometry.candidate_count = count;
+    std::lock_guard<std::mutex> lock(geometry_mutex_);
+    for (auto it = geometry_snapshots_.begin(); it != geometry_snapshots_.end(); ++it) {
+      if (it->stamp == stamp) {
+        it->T_pre_wl = T_pre_wl;
+        it->geometry = std::move(geometry);
+        return;
+      }
+    }
+    while (geometry_snapshots_.size() >= 4) geometry_snapshots_.pop_front();
+    geometry_snapshots_.push_back(
+        StoredGeometry{stamp, T_pre_wl, std::move(geometry)});
+    RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
+                         "[super-plane] exported=%zu normal=%zu scanned=%zu",
+                         geometry_snapshots_.back().geometry.points.size(),
+                         geometry_snapshots_.back().geometry.normal_count, count);
+  }
+
   struct SequenceKeyHash {
     size_t operator()(const std::pair<std::string, uint64_t>& key) const {
       const size_t h1 = std::hash<std::string>{}(key.first);
@@ -602,7 +733,10 @@ class BridgeLIO : public LI2Sup::SuperLIO {
   Eigen::Isometry3d T_il_;
   std::string state_pose_is_{"lidar"};
   bool inject_{false};
+  bool export_plane_points_{true};
   double max_age_{0.2}, max_future_s_{0.05}, max_pose_gap_{0.25};
+  std::mutex geometry_mutex_;
+  std::deque<StoredGeometry> geometry_snapshots_;
   std::string factor_time_mode_{"image"};
   fast_livo_split::PoseHistory host_pose_history_{400};
   std::string topic_, frame_topic_, only_source_;

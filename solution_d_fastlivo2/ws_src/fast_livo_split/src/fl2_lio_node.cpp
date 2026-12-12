@@ -17,9 +17,11 @@
 #include <utility>
 
 #include <cv_bridge/cv_bridge.h>
+#include <opencv2/imgproc.hpp>
 #include <image_transport/image_transport.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <vikit/camera_loader.h>
 
 #include "fast_livo_split/factor_adapter.hpp"
 #include "fast_livo_split/fl2_frame_bridge.hpp"
@@ -80,6 +82,7 @@ int main(int argc, char** argv) {
   auto aux = std::make_shared<rclcpp::Node>("fl2_lio_aux");
   image_transport::ImageTransport it(aux);
   rclcpp::NodeOptions options;
+  options.arguments({"--ros-args"});
   options.parameter_overrides(aux->get_node_options().parameter_overrides());
   LIVMapper mapper(aux, "laserMapping", options);
   mapper.initializeSubscribersAndPublishers(aux, it);
@@ -122,6 +125,8 @@ int main(int argc, char** argv) {
       "split.b_reuse_source_huber", false);
   const bool recompute_b_huber = node->declare_parameter<bool>(
       "split.b_recompute_huber", false);
+  const double b_huber_delta_px = node->declare_parameter<double>(
+      "split.b_huber_delta_px", 1.0);
   const bool b_age_inflation = node->declare_parameter<bool>(
       "split.b_anchor_age_inflation", false);
   const double b_age_scale_s = node->declare_parameter<double>(
@@ -202,7 +207,9 @@ int main(int argc, char** argv) {
            "P1_r0,P1_r1,P1_r2,P1_p0,P1_p1,P1_p2,"
            "first_b_dot_dx,first_dx_H_dx,first_delta_dr,first_delta_dp,"
            "first_actual_dr,first_actual_dp,"
-           "r_same_before_sse_px2,r_same_after_sse_px2\n";
+           "r_same_before_sse_px2,r_same_after_sse_px2,"
+           "acc_available,acc_status,recv_wall_ns,huber_source,"
+           "H_host_eig_min,H_host_eig_max,info_cap_hit\n";
     }
   }
   // #endregion debug-point H2-H3
@@ -224,10 +231,14 @@ int main(int argc, char** argv) {
   uint64_t factors_received = 0, factors_applied = 0, factors_rejected = 0,
            factors_stale = 0, factors_future = 0, factors_duplicate = 0;
   SequenceGate sequence_gate;
+  std::unordered_map<uint64_t, int64_t> factor_recv_wall_ns;
   auto factor_sub = node->create_subscription<fast_livo_split_msgs::msg::VisualFactor>(
       factor_topic, rclcpp::QoS(20).best_effort(),
       [&](fast_livo_split_msgs::msg::VisualFactor::ConstSharedPtr msg) {
+        const int64_t recv_wall_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
         std::lock_guard<std::mutex> lock(factor_mutex);
+        if (msg->sequence != 0) factor_recv_wall_ns[msg->sequence] = recv_wall_ns;
         latest_factor = *msg;
         has_factor = true;
         if (factor_queue_depth > 1) {
@@ -318,6 +329,28 @@ int main(int argc, char** argv) {
   const bool native_parity =
       node->get_parameter("split.native_parity").as_bool();
   if (!native_parity) mapper.vio_update_en = false;
+  const bool parity_native_output = node->declare_parameter<bool>(
+      "split.parity_native_output", false);
+  if (parity_native_output) {
+    if (mapper.visual_map_window_sec > 0.0 || mapper.pcd_save_interval > 0 ||
+        (mapper.pcd_save_en && mapper.pcd_save_type != 0)) {
+      throw std::runtime_error(
+          "split.parity_native_output supports only world-frame end-of-run "
+          "PCD (pcd_save_type=0, pcd_save_interval<=0) and "
+          "visual_map_window_sec == 0; periodic visual-map pruning would "
+          "execute on the wrong side");
+    }
+    if (!mapper.vio_manager->cam &&
+        !vk::camera_loader::loadFromRosNs(node, "parameter_blackboard",
+                                          mapper.vio_manager->cam)) {
+      throw std::runtime_error("parity native output needs the camera model");
+    }
+    // Only camera geometry is needed on this side. The photometric grids and
+    // visual map remain exclusively in the VIO process.
+    mapper.parity_vio_client_ = false;
+    mapper.vio_manager->initializeVIO();
+    mapper.parity_vio_client_ = true;
+  }
 #if defined(FAST_LIVO_HAS_IMAGE_STATE_HOOK)
   mapper.image_state_hook = [&](LIVMapper& m) {
     const double image_stamp = m.LidarMeasures.measures.empty()
@@ -336,7 +369,12 @@ int main(int argc, char** argv) {
 #endif
   rclcpp::Client<fast_livo_split_msgs::srv::ProcessVioFrame>::SharedPtr parity_client;
   uint64_t parity_vio_sequence = 0;
+  const double parity_rpc_timeout_s = node->declare_parameter<double>(
+      "split.parity_rpc_timeout_s", 600.0);
   if (native_parity) {
+    if (!(parity_rpc_timeout_s > 0.0) || !std::isfinite(parity_rpc_timeout_s)) {
+      throw std::runtime_error("split.parity_rpc_timeout_s must be finite and positive");
+    }
     using ParitySrv = fast_livo_split_msgs::srv::ProcessVioFrame;
     parity_client = aux->create_client<ParitySrv>("/lio/fl2/process_vio_frame");
     RCLCPP_INFO(node->get_logger(), "[vio-parity] waiting for VIO service");
@@ -349,6 +387,7 @@ int main(int argc, char** argv) {
       req->sequence = ++parity_vio_sequence;
       const auto &measure = m.LidarMeasures.measures.back();
       req->image_time = m.LidarMeasures.last_lio_update_time - m._first_lidar_time;
+      req->img_time_offset = m.img_time_offset;
       encodeState(m._state, req->state);
       encodeState(m.state_propagat, req->state_propagat);
       encodeCovariance(m._state, req->covariance);
@@ -356,6 +395,8 @@ int main(int argc, char** argv) {
       encodePv(m._pv_list, *req);
       encodeVoxelMap(m.voxelmap_manager->voxel_map_, *req);
       req->rs_enable = m.vio_manager->rs_enable;
+      req->plot_flag = m.vio_manager->plot_flag;
+      req->restore_native_output = parity_native_output;
       for (int i = 0; i < 3; ++i) {
         req->rs_omega_b[i] = m.vio_manager->rs_omega_b[i];
         req->rs_accel_w[i] = m.vio_manager->rs_accel_w[i];
@@ -365,15 +406,29 @@ int main(int argc, char** argv) {
       image_msg.image = measure.img;
       image_msg.toImageMsg(req->image);
       auto future = parity_client->async_send_request(req);
-      const auto status = future.wait_for(std::chrono::minutes(10));
+      const auto status = future.wait_for(
+          std::chrono::duration<double>(parity_rpc_timeout_s));
       if (status != std::future_status::ready) {
+        // A timed-out request may still be executing and consumes one server
+        // sequence. Retrying or sending the next frame would be mislabeled as
+        // a duplicate/reordering fault; stop this run instead.
         throw std::runtime_error("VIO parity RPC timeout sequence=" +
-                                 std::to_string(req->sequence));
+                                 std::to_string(req->sequence) +
+                                 "; parity channel is not resumable");
       }
       auto res = future.get();
-      if (!res->ok || res->sequence != req->sequence) {
-        throw std::runtime_error("VIO parity RPC failed sequence=" +
-                                 std::to_string(req->sequence) + ": " + res->error);
+      const std::string rpc_error = res ? res->error : "null response";
+      if (!res || !res->ok || res->sequence != req->sequence ||
+          res->state.size() != 25 || res->state_propagat.size() != 25 ||
+          res->covariance.size() != 361 ||
+          res->covariance_propagat.size() != 361 ||
+          !std::isfinite(res->td_step_pending) ||
+          !std::isfinite(res->td_last_grad_sum) ||
+          !std::isfinite(res->td_last_jac_sq_sum) ||
+          (res->has_camera_pose &&
+           !fast_livo_split::allFiniteValues(res->camera_t_f_w))) {
+        throw std::runtime_error("VIO parity RPC invalid response sequence=" +
+                                 std::to_string(req->sequence) + ": " + rpc_error);
       }
       std::string error;
       if (!decodeState(res->state, m._state, error) ||
@@ -385,8 +440,37 @@ int main(int argc, char** argv) {
       m.vio_manager->td_step_pending = res->td_step_pending;
       m.vio_manager->td_last_grad_sum = res->td_last_grad_sum;
       m.vio_manager->td_last_jac_sq_sum = res->td_last_jac_sq_sum;
-      RCLCPP_INFO(node->get_logger(), "[vio-parity] sequence=%lu ok points=%d",
-                  static_cast<unsigned long>(res->sequence), res->total_points);
+      m.vio_manager->parity_visual_digest = res->visual_map_digest;
+      if (parity_native_output) {
+        if (!res->has_camera_pose || res->output_image.data.empty() ||
+            res->output_color_image.data.empty()) {
+          throw std::runtime_error("VIO parity response lacks native output");
+        }
+        cv_bridge::CvImageConstPtr tracked = cv_bridge::toCvCopy(
+            res->output_image, sensor_msgs::image_encodings::BGR8);
+        cv_bridge::CvImageConstPtr color = cv_bridge::toCvCopy(
+            res->output_color_image, sensor_msgs::image_encodings::BGR8);
+        m.vio_manager->img_cp = tracked->image;
+        m.vio_manager->img_rgb = color->image;
+        cv::Mat gray;
+        cv::cvtColor(tracked->image, gray, cv::COLOR_BGR2GRAY);
+        m.vio_manager->new_frame_.reset(new Frame(m.vio_manager->cam, gray));
+        m.vio_manager->new_frame_->id_ = static_cast<int>(res->camera_id);
+        Eigen::Matrix4d T;
+        for (int r = 0; r < 4; ++r)
+          for (int c = 0; c < 4; ++c) T(r, c) = res->camera_t_f_w[r * 4 + c];
+        m.vio_manager->new_frame_->T_f_w_ = SE3(Eigen::Quaterniond(
+            T.block<3, 3>(0, 0)).normalized().toRotationMatrix(),
+            T.block<3, 1>(0, 3));
+        // Native handleVIO performs these after processFrame. Keep the same
+        // call order for PCD accumulation and its frame-count-based pruning.
+        m.publish_frame_world(m.pubLaserCloudFullRes, m.vio_manager);
+        m.publish_img_rgb(m.pubImage, m.vio_manager);
+      }
+      RCLCPP_INFO(node->get_logger(),
+                  "[vio-parity] sequence=%lu ok points=%d visual_map=%lu",
+                  static_cast<unsigned long>(res->sequence), res->total_points,
+                  static_cast<unsigned long>(res->visual_point_count));
     };
   }
   mapper.lio_update_hook = [&](LIVMapper& m) {
@@ -481,6 +565,7 @@ int main(int argc, char** argv) {
         gate.min_observations = min_observations;
         gate.reuse_source_huber = reuse_b_huber && factor.source == "b-world-points";
         gate.recompute_huber = recompute_b_huber && factor.source == "b-world-points";
+        gate.huber_delta_px = b_huber_delta_px;
         gate.anchor_age_inflation = b_age_inflation && factor.source == "b-world-points";
         gate.anchor_age_scale_s = b_age_scale_s;
         gate.relative_outlier_min_excess_px = b_map_outlier_excess;
@@ -504,14 +589,17 @@ int main(int argc, char** argv) {
         int pose_lookup_status = -1;
         int pose_source = 0;  // 1 history, 2 exact/current fallback, 3 current
         double image_pose_stamp = host_stamp;
-        if (ok && factor_time_mode == "image" && use_source_image_pose &&
-            factor.source == "a-world-points") {
-          // Controlled A-only bridge experiment. The source pose_wb was
-          // captured at factor.stamp and converted from LiDAR to IMU above.
+        if (ok && factor_time_mode == "image" &&
+            ((use_source_image_pose && factor.source == "a-world-points") ||
+             factor.source == "c-host-rays")) {
+          // A: controlled source-pose experiment.
+          // C: exporter interpolates the same post-LIO history used to build
+          // host world points. Do not mix in pre-LIO propagated image anchors,
+          // whose correction-time semantics can differ by several degrees.
           T_image_initial = fast_livo_split::fromMsg(factor.pose_wb);
           image_pose_stamp = factor.stamp;
           pose_lookup_status = 0;
-          pose_source = 4;
+          pose_source = factor.source == "c-host-rays" ? 5 : 4;
           T_image_from_host = T_wi.inverse() * T_image_initial;
         } else if (ok && factor_time_mode == "image") {
           pose_lookup_status = static_cast<int>(image_pose_history.lookup(
@@ -533,6 +621,23 @@ int main(int argc, char** argv) {
             reject_reason = "image_pose_lookup_" + std::to_string(pose_lookup_status);
           } else {
             T_image_from_host = T_wi.inverse() * T_image_initial;
+            if (std::getenv("VC_C_METRIC_TRACE") != nullptr &&
+                factor.source == "c-host-rays") {
+              const double dr =
+                  Eigen::AngleAxisd(T_image_from_host.linear()).angle() *
+                  180.0 / M_PI;
+              std::fprintf(
+                  stderr,
+                  "[d-image-pose] factor=%.9f host=%.9f anchor=%.9f "
+                  "source=%d dr=%.5f dp=%.5f host_t=(%.4f,%.4f,%.4f) "
+                  "image_t=(%.4f,%.4f,%.4f)\n",
+                  factor.stamp, host_stamp, image_pose_stamp, pose_source, dr,
+                  T_image_from_host.translation().norm(),
+                  T_wi.translation().x(), T_wi.translation().y(),
+                  T_wi.translation().z(), T_image_initial.translation().x(),
+                  T_image_initial.translation().y(),
+                  T_image_initial.translation().z());
+            }
           }
         }
 
@@ -909,14 +1014,23 @@ int main(int argc, char** argv) {
           for (int row = 0; row < 4; ++row)
             for (int col = 0; col < 4; ++col)
               factor_debug << ',' << T_image_from_host(row, col);
-          factor_debug << ',' << factor.observations.size() << ',' << acc.used << ','
-                       << acc.rejected << ',' << first_used << ',' << first_rejected
+          const bool raw_acc_available =
+              factor.kind == factor.KIND_REPROJECTION_M;
+          factor_debug << ',' << factor.observations.size() << ',';
+          if (raw_acc_available) factor_debug << acc.used;
+          factor_debug << ',';
+          if (raw_acc_available) factor_debug << acc.rejected;
+          factor_debug << ',' << first_used << ',' << first_rejected
                        << ',' << first_r_mean << ',' << acc.residual_outliers << ','
                        << factor.quality << ',' << (factor.stamp - host_stamp) * 1000.0
                        << ',' << dp_image.norm() << ',' << dr_image_deg
-                       << ',' << r_mean << ',' << r_max << ',' << acc.H.norm()
-                       << ',' << acc.b.norm() << ',' << H_host.norm()
-                       << ',' << b_host.norm()
+                       << ',' << r_mean << ',' << r_max << ',';
+          if (raw_acc_available) {
+            factor_debug << acc.H.norm() << ',' << acc.b.norm();
+          } else {
+            factor_debug << ",";
+          }
+          factor_debug << ',' << H_host.norm() << ',' << b_host.norm()
                        << ',' << acc.variance_min << ',' << acc.variance_median
                        << ',' << acc.variance_max << ',' << acc.weight_median
                        << ',' << acc.huber_median << ',' << acc.obs_weight_median
@@ -938,6 +1052,25 @@ int main(int argc, char** argv) {
                        << ',' << first_delta_dr << ',' << first_delta_dp
                        << ',' << first_actual_dr << ',' << first_actual_dp
                        << ',' << r_same_before_sse << ',' << r_same_after_sse;
+          Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> eig(H_host);
+          const auto recv_it = factor_recv_wall_ns.find(factor.sequence);
+          std::string huber_source = "legacy_quality_x_obs";
+          if (recompute_b_huber && factor.source == "b-world-points")
+            huber_source = "host_recomputed";
+          else if (reuse_b_huber && factor.source == "b-world-points")
+            huber_source = "b_source";
+          factor_debug << ',' << (raw_acc_available ? 1 : 0) << ",\""
+                       << (raw_acc_available ? "computed" : "not_computed_pose6d")
+                       << "\",";
+          if (recv_it != factor_recv_wall_ns.end()) factor_debug << recv_it->second;
+          factor_debug << ",\"" << huber_source << "\",";
+          if (eig.info() == Eigen::Success && eig.eigenvalues().allFinite()) {
+            factor_debug << eig.eigenvalues().minCoeff() << ','
+                         << eig.eigenvalues().maxCoeff();
+          } else {
+            factor_debug << ",";
+          }
+          factor_debug << ',' << (limit_triggered ? 1 : 0);
           factor_debug << '\n' << std::flush;
         }
       }

@@ -120,6 +120,9 @@ struct FactorGateConfig {
   // Recompute Huber at the current relinearized residual. In this mode the
   // exported obs.weight is not multiplied again; msg.quality remains outer weight.
   bool recompute_huber{false};
+  // Huber transition in pixels. With the default 1.0, the historical
+  // 1/max(1, residual_px) behavior is unchanged.
+  double huber_delta_px{1.0};
   bool anchor_age_inflation{false};
   double anchor_age_scale_s{20.0};
   double max_age_inflation{1.0};

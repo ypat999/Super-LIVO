@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -270,6 +271,22 @@ class ProxyVioNode {
       res.error = "unsupported schema_version";
       return;
     }
+    if (parity_process_failed_) {
+      res.error = "VIO parity server is stopped after a processFrame failure";
+      return;
+    }
+    if (req.sequence == 0 ||
+        req.sequence != expected_parity_sequence_ + 1) {
+      res.error = "unexpected VIO sequence=" + std::to_string(req.sequence) +
+                  ", expected=" + std::to_string(expected_parity_sequence_ + 1);
+      return;
+    }
+    if (!std::isfinite(req.image_time) || !std::isfinite(req.img_time_offset) ||
+        !fast_livo_split::allFiniteValues(req.rs_omega_b) ||
+        !fast_livo_split::allFiniteValues(req.rs_accel_w)) {
+      res.error = "non-finite image time or rolling-shutter input";
+      return;
+    }
     if (req.state.size() != 25 || req.state_propagat.size() != 25 ||
         req.covariance.size() != 361 || req.covariance_propagat.size() != 361) {
       res.error = "invalid state/covariance array sizes";
@@ -290,6 +307,7 @@ class ProxyVioNode {
       res.error = error;
       return;
     }
+    expected_parity_sequence_ = req.sequence;
     try {
       cv_bridge::CvImageConstPtr cv =
           cv_bridge::toCvCopy(req.image, sensor_msgs::image_encodings::BGR8);
@@ -303,10 +321,13 @@ class ProxyVioNode {
       }
       *vio_->state = state;
       *vio_->state_propagat = propagated;
+      vio_->rs_enable = req.rs_enable;
+      vio_->plot_flag = req.plot_flag;
       vio_->rs_omega_b = Eigen::Vector3d(req.rs_omega_b[0], req.rs_omega_b[1],
                                          req.rs_omega_b[2]);
       vio_->rs_accel_w = Eigen::Vector3d(req.rs_accel_w[0], req.rs_accel_w[1],
                                          req.rs_accel_w[2]);
+      vio_->parity_img_time_offset = req.img_time_offset;
       vio_->processFrame(image, pv, parity_voxels_, req.image_time);
       encodeState(*vio_->state, res.state);
       encodeState(*vio_->state_propagat, res.state_propagat);
@@ -322,10 +343,35 @@ class ProxyVioNode {
           for (int c = 0; c < 4; ++c) res.camera_t_f_w[r * 4 + c] = T(r, c);
         res.camera_id = vio_->new_frame_->id_;
       }
-      res.total_points = static_cast<int32_t>(pv.size());
+      res.total_points = vio_->total_points;
+      res.visual_map_digest = vio_->parity_visual_digest;
+      res.visual_point_count = 0;
+      for (const auto &entry : vio_->feat_map) {
+        if (entry.second) {
+          res.visual_point_count += entry.second->voxel_points.size();
+        }
+      }
+      if (req.restore_native_output) {
+        cv_bridge::CvImage output;
+        output.encoding = sensor_msgs::image_encodings::BGR8;
+        output.image = vio_->img_cp;
+        output.toImageMsg(res.output_image);
+        cv_bridge::CvImage color_output;
+        color_output.encoding = sensor_msgs::image_encodings::BGR8;
+        color_output.image = vio_->img_rgb;
+        color_output.toImageMsg(res.output_color_image);
+      }
       res.ok = true;
     } catch (const std::exception &e) {
+      parity_process_failed_ = true;
       res.error = std::string("processFrame exception: ") + e.what();
+      RCLCPP_ERROR(node_->get_logger(), "[vio-parity] sequence=%lu failed: %s",
+                   static_cast<unsigned long>(req.sequence), res.error.c_str());
+    } catch (...) {
+      parity_process_failed_ = true;
+      res.error = "processFrame threw an unknown exception";
+      RCLCPP_ERROR(node_->get_logger(), "[vio-parity] sequence=%lu failed",
+                   static_cast<unsigned long>(req.sequence));
     }
   }
 
@@ -1337,6 +1383,8 @@ class ProxyVioNode {
   bool native_parity_{false};
   VIOManager *vio_{nullptr};
   rclcpp::Service<ParitySrv>::SharedPtr parity_service_;
+  uint64_t expected_parity_sequence_{0};
+  bool parity_process_failed_{false};
   std::unordered_map<VOXEL_LOCATION, VoxelOctoTree *> parity_voxels_;
   std::string topic_;
   double max_gap_{0.25};

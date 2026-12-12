@@ -214,7 +214,9 @@ inline ReprojectionAccumulator accumulateReprojection(
       continue;
     }
     const double norm = projected.residual.norm();
-    const double current_huber = 1.0 / std::max(1.0, norm);
+    const double delta = std::max(1e-6, gate.huber_delta_px);
+    const double current_huber =
+        std::min(1.0, delta / std::max(delta, norm));
     const double huber = gate.recompute_huber
         ? current_huber
         : (gate.reuse_source_huber

@@ -2,6 +2,10 @@
 #include <cstdlib>
 #include <iostream>
 
+#include <Eigen/Core>
+#include <Eigen/src/Core/util/Memory.h>
+#include <pcl/filters/voxel_grid.h>
+
 #include "fast_livo_split/factor_adapter.hpp"
 #include "fast_livo_split/factor_math.hpp"
 #include "fast_livo_split/message_conversion.hpp"
@@ -565,6 +569,23 @@ void testFactorAdapter() {
   check(current_huber.valid &&
             current_huber.H.norm() > double_huber.H.norm(),
         "current-residual Huber is not multiplied by stale source weight");
+  factor.observations[1].weight = 0.9;
+  auto current_huber_changed_source_weight =
+      accumulateReprojection(factor, T, 20.05, gate);
+  check(current_huber_changed_source_weight.valid &&
+            current_huber_changed_source_weight.H.isApprox(current_huber.H, 1e-12),
+        "single current Huber ignores per-observation source weight");
+  factor.observations[1].weight = 0.1;
+  for (size_t oi = 0; oi < factor.observations.size(); ++oi) {
+    factor.observations[oi].u += 8.0 + static_cast<double>(oi % 3);
+  }
+  auto large_residual_delta1 = accumulateReprojection(factor, T, 20.05, gate);
+  gate.huber_delta_px = 2.0;
+  auto delta2_huber = accumulateReprojection(factor, T, 20.05, gate);
+  check(delta2_huber.valid && large_residual_delta1.valid &&
+            delta2_huber.huber_median > large_residual_delta1.huber_median,
+        "configurable Huber delta changes only the intended robustness scale");
+  gate.huber_delta_px = 1.0;
 
   // A large majority-consistent residual common to all points must not be
   // mistaken for a map outlier. One extreme point is removed relative to the
@@ -641,6 +662,40 @@ void testPoseInformationUpdate() {
   check((pose_P1 - pose_P1.transpose()).norm() < 1e-12 &&
             pose_P1.allFinite(),
         "pose-only Joseph covariance remains symmetric and finite");
+}
+
+void testPclEigenAllocationAbi() {
+  std::cout << "Eigen allocation: max_align=" << EIGEN_MAX_ALIGN_BYTES
+            << " default_align=" << EIGEN_DEFAULT_ALIGN_BYTES
+            << " malloc_already_aligned=" << EIGEN_MALLOC_ALREADY_ALIGNED
+            << "\n";
+#if defined(FL2_TEST_SYSTEM_PCL_EIGEN16) && !defined(FL2_TEST_NATIVE_FLAGS)
+  // Ubuntu's PCL filter instantiations and Eigen use malloc-compatible
+  // 16-byte storage. A native AVX build of FL2 otherwise releases a
+  // PCL-produced point vector through Eigen's 32-byte aligned free path.
+  check(EIGEN_MAX_ALIGN_BYTES == 16 && EIGEN_DEFAULT_ALIGN_BYTES == 16 &&
+            EIGEN_MALLOC_ALREADY_ALIGNED,
+        "default x86_64 build matches system PCL/Eigen allocation ABI");
+#endif
+  pcl::VoxelGrid<pcl::PointXYZI> voxel;
+  CloudI::Ptr input(new CloudI);
+  for (int i = 0; i < 256; ++i) {
+    input->push_back(pcl::PointXYZI(0.01f * static_cast<float>(i % 16),
+                                    0.02f * static_cast<float>(i / 16),
+                                    1.0f + 0.001f * static_cast<float>(i),
+                                    static_cast<float>(i)));
+  }
+  CloudI filtered;
+  voxel.setInputCloud(input);
+  voxel.setLeafSize(0.05f, 0.05f, 0.05f);
+  voxel.filter(filtered);
+  check(!filtered.empty(), "PCL VoxelGrid output allocation exercised");
+  // Match the host's cloud-replacement pattern. The old native/portable
+  // mismatch crashed while releasing exactly this kind of temporary storage.
+  CloudI::Ptr replacement(new CloudI);
+  *replacement = std::move(filtered);
+  input = replacement;
+  check(!input->empty(), "PCL filtered cloud move/replacement stays valid");
 }
 
 void testImageTimeTransport() {
@@ -1034,6 +1089,7 @@ int main() {
   testReprojectionJacobian();
   testFactorAdapter();
   testPoseInformationUpdate();
+  testPclEigenAllocationAbi();
   testImageTimeTransport();
   testNonUnitExtrinsicHostChain();
   testSmallAnglePoseCommit();

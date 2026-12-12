@@ -362,6 +362,84 @@ void testInitHostPoseSelection() {
   check(!s.valid, "empty host history rejected");
 }
 
+void testProjectedDepthIndexMatchesFullCloudScan() {
+  const Eigen::Isometry3d T_wc =
+      pose({1.2, -0.7, 0.4}, {0.4, 0.2, 0.8}, 0.55);
+  const CameraIntrinsics K{700.0, 705.0, 320.0, 256.0};
+  DepthOptions options;
+  options.max_pixel_radius = 4.0;
+  options.min_depth = 0.4;
+  options.max_depth = 30.0;
+  options.image_width = 640;
+  options.image_height = 512;
+
+  std::vector<Eigen::Vector3d> cloud;
+  uint32_t state = 0x12345678u;
+  const auto random = [&state]() {
+    state = state * 1664525u + 1013904223u;
+    return static_cast<double>(state >> 8) / 16777216.0;
+  };
+  for (int i = 0; i < 500; ++i) {
+    const double z = 0.5 + random() * 18.0;
+    const double x = (random() - 0.5) * z * 1.4;
+    const double y = (random() - 0.5) * z * 1.1;
+    cloud.push_back(T_wc * Eigen::Vector3d(x, y, z));
+  }
+  cloud.push_back(T_wc * Eigen::Vector3d(0.0, 0.0, 3.0));
+  cloud.push_back(T_wc * Eigen::Vector3d(0.003, 0.0, 3.0));
+  cloud.push_back(T_wc * Eigen::Vector3d(0.0, 0.0, -2.0));
+  cloud.push_back(T_wc * Eigen::Vector3d(0.0, 0.0, 50.0));
+  cloud.push_back(Eigen::Vector3d::Constant(
+      std::numeric_limits<double>::quiet_NaN()));
+
+  ProjectedDepthIndex index;
+  std::string build_error;
+  check(index.build(cloud, T_wc, K, options, &build_error),
+        "projection index build: " + build_error);
+
+  int compared = 0;
+  for (int i = 0; i < 1200; ++i) {
+    const Eigen::Vector2d pixel(random() * 700.0 - 30.0,
+                                random() * 570.0 - 30.0);
+    const DepthSample expected =
+        depthFromWorldCloud(cloud, T_wc, pixel, K, options);
+    const DepthSample actual = index.query(pixel);
+    check(actual.valid == expected.valid,
+          "index validity matches full scan at query " + std::to_string(i));
+    if (actual.valid && expected.valid) {
+      checkClose(actual.z, expected.z, 1e-12,
+                 "index nearest z matches full scan");
+    } else {
+      check(actual.reason == expected.reason,
+            "index failure reason matches full scan: actual=" + actual.reason +
+                " expected=" + expected.reason);
+    }
+    ++compared;
+  }
+  check(compared == 1200, "projection index comparison count");
+
+  for (const Eigen::Vector3d& ray : {
+           Eigen::Vector3d(0.2, -0.1, 1.0).normalized(),
+           Eigen::Vector3d(-0.4, 0.3, 2.0),
+           Eigen::Vector3d(0.0, 0.0, -1.0)}) {
+    const DepthSample expected =
+        depthFromWorldCloud(cloud, T_wc, ray, K, options);
+    const DepthSample actual = index.queryRay(ray);
+    check(actual.valid == expected.valid &&
+              (!actual.valid || std::abs(actual.z - expected.z) <= 1e-12) &&
+              (actual.valid || actual.reason == expected.reason),
+          "ray query matches full-scan convenience overload");
+  }
+
+  const Eigen::Vector2d huge(1e300, -1e300);
+  check(!index.queryIsRepresentable(huge),
+        "extreme finite pixel is rejected before int64 cell conversion");
+  const DepthSample huge_sample = index.query(huge);
+  check(!huge_sample.valid &&
+            huge_sample.reason == "unrepresentable_query",
+        "extreme pixel asks caller to fall back to the full cloud");
+}
+
 }  // namespace
 
 int main() {
@@ -369,6 +447,7 @@ int main() {
   testFailureReasonsAndBounds();
   testWorldPointFromBearingAndCameraZ();
   testInitHostPoseSelection();
+  testProjectedDepthIndexMatchesFullCloudScan();
 
   if (failures != 0) {
     std::cerr << failures << " depth service checks failed\n";

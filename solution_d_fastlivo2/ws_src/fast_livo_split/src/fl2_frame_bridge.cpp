@@ -110,6 +110,9 @@ fast_livo_split_msgs::msg::LioFrame makeFl2LioFrame(LIVMapper& m,
       for (int c = 0; c < 3; ++c)
         out.body_covariance[r * 3 + c] = pv.body_var(r, c);
     out.has_body_covariance = pv.body_var.allFinite();
+    // pointWithVar carries measurement/pose covariance, not the LIO local
+    // plane-fit residual variance. Keep the msg contract: negative = unknown.
+    out.plane_residual_var = -1.0;
     frame.points.push_back(out);
   }
   frame.map_mode = frame.MAP_POINT_VARS;

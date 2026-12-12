@@ -17,9 +17,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -280,6 +282,191 @@ inline DepthSample depthFromWorldCloud(
   }
   return failure("no_projection_hit", metadata);
 }
+
+// Reusable projection index for many rays into the SAME world cloud, camera
+// pose, intrinsics and depth range. It is an acceleration structure only:
+// queries apply the same Euclidean pixel radius and nearest-z selection as
+// depthFromWorldCloud(). Build once per (host pose, scan), not once per ray.
+class ProjectedDepthIndex {
+ public:
+  ProjectedDepthIndex() = default;
+
+  bool build(const std::vector<Eigen::Vector3d>& world_points,
+             const Eigen::Isometry3d& T_wc, const CameraIntrinsics& K,
+             const DepthOptions& options = DepthOptions(),
+             std::string* error_reason = nullptr) {
+    using namespace depth_service_detail;
+    clear();
+    options_ = options;
+    if (!allFinite(T_wc)) return failBuild("non_finite", error_reason);
+    DepthMetadata metadata;
+    DepthSample validation_error;
+    if (!validateIntrinsics(K, metadata, validation_error) ||
+        !validateOptions(options, metadata, validation_error)) {
+      return failBuild(validation_error.reason.empty()
+                           ? "invalid_input"
+                           : validation_error.reason,
+                       error_reason);
+    }
+    K_ = K;
+    T_cw_ = T_wc.inverse();
+    if (world_points.empty()) return failBuild("no_points", error_reason);
+
+    const double radius = options.max_pixel_radius;
+    if (!std::isfinite(radius)) return failBuild("invalid_input", error_reason);
+    // One-pixel cells are sufficient: a query examines every cell intersecting
+    // its circular neighbourhood, then evaluates exact Euclidean distance.
+    cell_size_ = std::max(1.0, std::ceil(radius));
+    for (const Eigen::Vector3d& p_w : world_points) {
+      if (!p_w.allFinite()) continue;
+      const Eigen::Vector3d p_c = T_cw_ * p_w;
+      if (!p_c.allFinite()) continue;
+      ++finite_camera_points_;
+      const double z = p_c.z();
+      if (!(z > 0.0)) {
+        ++behind_points_;
+        continue;
+      }
+      if (z < options.min_depth || z > options.max_depth) {
+        ++range_rejected_points_;
+        continue;
+      }
+      ++depth_candidates_;
+      const double u = K.fx * p_c.x() / z + K.cx;
+      const double v = K.fy * p_c.y() / z + K.cy;
+      if (!std::isfinite(u) || !std::isfinite(v) ||
+          !insideImage(u, v, options)) {
+        continue;
+      }
+      Entry entry;
+      entry.u = u;
+      entry.v = v;
+      entry.z = z;
+      const int64_t cx = cell(u);
+      const int64_t cy = cell(v);
+      cells_[cellKey(cx, cy)].push_back(entry);
+    }
+    built_ = true;
+    return true;
+  }
+
+  // False when converting the query's cell range to int64 could overflow.
+  // Callers with unbounded image coordinates should use the legacy full-cloud
+  // scan for such non-physical inputs instead of invoking the cell iterator.
+  bool queryIsRepresentable(const Eigen::Vector2d& pixel) const {
+    if (!built_ || !pixel.allFinite() || options_.max_pixel_radius < 0.0 ||
+        !std::isfinite(options_.max_pixel_radius)) {
+      return false;
+    }
+    const double cell_limit =
+        static_cast<double>(std::numeric_limits<int64_t>::max() / 4) *
+        cell_size_;
+    return std::abs(pixel.x()) + options_.max_pixel_radius <= cell_limit &&
+           std::abs(pixel.y()) + options_.max_pixel_radius <= cell_limit;
+  }
+
+  DepthSample query(const Eigen::Vector2d& pixel,
+                    const DepthMetadata& metadata = DepthMetadata()) const {
+    using namespace depth_service_detail;
+    if (!built_) return failure("invalid_input", metadata);
+    if (!pixel.allFinite()) return failure("non_finite", metadata);
+    if (!queryIsRepresentable(pixel)) {
+      return failure("unrepresentable_query", metadata);
+    }
+    if (!insideImage(pixel.x(), pixel.y(), options_)) {
+      return failure("no_projection_hit", metadata);
+    }
+
+    const double radius = options_.max_pixel_radius;
+    const int64_t min_cx = cell(pixel.x() - radius);
+    const int64_t max_cx = cell(pixel.x() + radius);
+    const int64_t min_cy = cell(pixel.y() - radius);
+    const int64_t max_cy = cell(pixel.y() + radius);
+    const double radius2 = radius * radius;
+    double best_z = std::numeric_limits<double>::infinity();
+    for (int64_t cx = min_cx; cx <= max_cx; ++cx) {
+      for (int64_t cy = min_cy; cy <= max_cy; ++cy) {
+        const auto it = cells_.find(cellKey(cx, cy));
+        if (it == cells_.end()) continue;
+        for (const Entry& entry : it->second) {
+          if (entry.z >= best_z) continue;
+          const double du = entry.u - pixel.x();
+          const double dv = entry.v - pixel.y();
+          if (du * du + dv * dv <= radius2) best_z = entry.z;
+        }
+      }
+    }
+    if (std::isfinite(best_z)) {
+      return makeSample(true, "", metadata, best_z);
+    }
+    if (finite_camera_points_ == 0) return failure("non_finite", metadata);
+    if (depth_candidates_ == 0) {
+      if (range_rejected_points_ > 0) return failure("out_of_range", metadata);
+      if (behind_points_ > 0) return failure("behind_camera", metadata);
+    }
+    return failure("no_projection_hit", metadata);
+  }
+
+  DepthSample queryRay(const Eigen::Vector3d& ray_camera,
+                       const DepthMetadata& metadata = DepthMetadata()) const {
+    using namespace depth_service_detail;
+    if (!ray_camera.allFinite()) return failure("non_finite", metadata);
+    if (!(ray_camera.z() > 0.0)) return failure("behind_camera", metadata);
+    const double u = K_.fx * ray_camera.x() / ray_camera.z() + K_.cx;
+    const double v = K_.fy * ray_camera.y() / ray_camera.z() + K_.cy;
+    if (!std::isfinite(u) || !std::isfinite(v)) {
+      return failure("non_finite", metadata);
+    }
+    return query({u, v}, metadata);
+  }
+
+ private:
+  struct Entry {
+    double u{0.0};
+    double v{0.0};
+    double z{0.0};
+  };
+  using CellKey = std::pair<int64_t, int64_t>;
+  struct CellHash {
+    std::size_t operator()(const CellKey& key) const noexcept {
+      const uint64_t x = static_cast<uint64_t>(key.first);
+      const uint64_t y = static_cast<uint64_t>(key.second);
+      return static_cast<std::size_t>(x ^ (y + 0x9e3779b97f4a7c15ULL +
+                                           (x << 6) + (x >> 2)));
+    }
+  };
+
+  static bool failBuild(const std::string& reason, std::string* out) {
+    if (out) *out = reason;
+    return false;
+  }
+
+  void clear() {
+    cells_.clear();
+    built_ = false;
+    finite_camera_points_ = 0;
+    behind_points_ = 0;
+    range_rejected_points_ = 0;
+    depth_candidates_ = 0;
+  }
+
+  int64_t cell(double pixel) const {
+    return static_cast<int64_t>(std::floor(pixel / cell_size_));
+  }
+
+  static CellKey cellKey(int64_t cx, int64_t cy) { return {cx, cy}; }
+
+  DepthOptions options_;
+  CameraIntrinsics K_;
+  Eigen::Isometry3d T_cw_{Eigen::Isometry3d::Identity()};
+  double cell_size_{1.0};
+  bool built_{false};
+  std::size_t finite_camera_points_{0};
+  std::size_t behind_points_{0};
+  std::size_t range_rejected_points_{0};
+  std::size_t depth_candidates_{0};
+  std::unordered_map<CellKey, std::vector<Entry>, CellHash> cells_;
+};
 
 // Scalar-intrinsics convenience overload.
 inline DepthSample depthFromWorldCloud(

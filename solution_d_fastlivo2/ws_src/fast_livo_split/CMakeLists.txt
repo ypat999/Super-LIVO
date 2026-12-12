@@ -121,12 +121,12 @@ if(fast_livo_FOUND AND cv_bridge_FOUND)
   target_link_libraries(fl2_lio_rgb_node fast_livo_split_types fast_livo::laser_mapping fast_livo::vio fast_livo::lio fast_livo::pre fast_livo::imu_proc fast_livo::utils ${OpenCV_LIBS} ${PCL_LIBRARIES} ${Sophus_LIBRARIES})
   ament_target_dependencies(fl2_lio_rgb_node rclcpp nav_msgs cv_bridge image_transport)
 
-  # Keep Eigen's aligned-allocation ABI identical to FL2 builds configured
-  # with FAST-LIVO2's native x86 flags. FL2 does not export those flags, so
-  # disable this option and rebuild FL2 with a matching Eigen configuration
-  # when linking a generic / non-native FL2 installation.
+  # Keep Eigen's aligned-allocation ABI identical to FL2 and system PCL.
+  # Native AVX builds can select 32-byte handmade aligned storage while the
+  # distro PCL filter returns ordinary 16-byte-malloc storage. Enable this only
+  # together with FL2_ENABLE_NATIVE_ARCH=ON and a matching PCL/Eigen ABI.
   option(FAST_LIVO_SPLIT_FL2_NATIVE_FLAGS
-    "Match FAST-LIVO2 native x86 Eigen allocation flags" ON)
+    "Match a deliberately native FL2 x86 Eigen allocation ABI" OFF)
   if(FAST_LIVO_SPLIT_FL2_NATIVE_FLAGS AND
       CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
     message(STATUS "Using native x86 flags for FL2 adapter Eigen ABI")
@@ -138,10 +138,15 @@ if(fast_livo_FOUND AND cv_bridge_FOUND)
   else()
     message(STATUS "Not forcing native x86 flags for FL2 adapters; ensure Eigen ABI matches FL2")
   endif()
+  set(FAST_LIVO_SPLIT_MP_PROC_NUM "4" CACHE STRING
+    "Must match the linked FL2 MP_PROC_NUM; values <=1 disable MP_EN in adapters")
   foreach(_fl2_adapter_target
       fl2_frame_bridge fl2_lio_node fl2_vio_node fl2_lio_rgb_node)
     target_compile_definitions(${_fl2_adapter_target} PRIVATE
-      MP_EN MP_PROC_NUM=4 X86_ARCH)
+      MP_PROC_NUM=${FAST_LIVO_SPLIT_MP_PROC_NUM} X86_ARCH)
+    if(FAST_LIVO_SPLIT_MP_PROC_NUM GREATER 1)
+      target_compile_definitions(${_fl2_adapter_target} PRIVATE MP_EN)
+    endif()
   endforeach()
 
   install(TARGETS fl2_frame_bridge
@@ -156,6 +161,14 @@ if(BUILD_TESTING)
   add_executable(test_split_types tests/test_split_types.cpp)
   target_link_libraries(test_split_types fast_livo_split_types Eigen3::Eigen)
   ament_target_dependencies(test_split_types fast_livo_split_msgs)
+  if(FAST_LIVO_SPLIT_FL2_NATIVE_FLAGS)
+    target_compile_definitions(test_split_types PRIVATE FL2_TEST_NATIVE_FLAGS=1)
+  endif()
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND
+      PCL_DIR STREQUAL "/usr/lib/x86_64-linux-gnu/cmake/pcl")
+    target_compile_definitions(test_split_types PRIVATE
+      FL2_TEST_SYSTEM_PCL_EIGEN16=1)
+  endif()
   add_test(NAME test_split_types COMMAND test_split_types)
 
   add_executable(test_depth_service tests/test_depth_service.cpp)
@@ -170,6 +183,23 @@ if(BUILD_TESTING)
   add_executable(test_vio_match tests/test_vio_match.cpp)
   target_link_libraries(test_vio_match fast_livo_split_types Eigen3::Eigen)
   add_test(NAME test_vio_match COMMAND test_vio_match)
+
+  if(fast_livo_FOUND AND cv_bridge_FOUND)
+    add_executable(test_vio_parity_codec tests/test_vio_parity_codec.cpp)
+    target_compile_definitions(test_vio_parity_codec PRIVATE
+      FAST_LIVO_SPLIT_HAS_FL2=1
+      MP_PROC_NUM=${FAST_LIVO_SPLIT_MP_PROC_NUM} X86_ARCH)
+    if(FAST_LIVO_SPLIT_MP_PROC_NUM GREATER 1)
+      target_compile_definitions(test_vio_parity_codec PRIVATE MP_EN)
+    endif()
+    target_link_libraries(test_vio_parity_codec
+      fast_livo_split_types
+      fast_livo::laser_mapping fast_livo::vio fast_livo::lio
+      fast_livo::pre fast_livo::imu_proc fast_livo::utils
+      ${OpenCV_LIBS} ${PCL_LIBRARIES} ${Sophus_LIBRARIES})
+    ament_target_dependencies(test_vio_parity_codec rclcpp fast_livo_split_msgs)
+    add_test(NAME test_vio_parity_codec COMMAND test_vio_parity_codec)
+  endif()
 endif()
 
 ament_package()
