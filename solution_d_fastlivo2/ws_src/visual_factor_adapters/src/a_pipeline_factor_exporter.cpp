@@ -6,7 +6,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
+#include <iomanip>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -14,6 +17,7 @@
 
 #include <cv_bridge/cv_bridge.h>
 #include <rclcpp/rclcpp.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
@@ -25,6 +29,8 @@
 #include "super_livo_visual_a/app/visual_pipeline_options.hpp"
 #include "super_livo_visual_a/pipeline/visual_pipeline.hpp"
 #include "visual_factor_adapters/adapters.hpp"
+#include "visual_factor_adapters/adapters_a.hpp"
+#include "visual_factor_adapters/imu_pose_mapping.hpp"
 #include "lio_frame_input.hpp"
 
 namespace {
@@ -39,19 +45,58 @@ std::string visualParam(const std::string& name) {
   return "super_livo_visual." + name;
 }
 
+std::string defaultPublicationPath(const std::string& diagnostics_path) {
+  if (diagnostics_path.empty()) return "";
+  const std::size_t slash = diagnostics_path.find_last_of("/\\");
+  const std::string directory = slash == std::string::npos
+                                    ? std::string()
+                                    : diagnostics_path.substr(0, slash + 1);
+  return directory + "a_factor_publication.csv";
+}
+
+int64_t systemWallNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
 class APipelineExporter {
  public:
   explicit APipelineExporter(rclcpp::Node::SharedPtr node) : node_(std::move(node)) {
     auto opt = loadOptions();
     image_offset_ = opt.img_time_offset;
+    pose_history_gap_ = opt.pose_history_max_gap_sec;
+    factor_mode_ = param<std::string>(*node_, "a_export.factor_mode", "pose6d");
+    if (factor_mode_ != "pose6d" && factor_mode_ != "reprojection") {
+      throw std::invalid_argument("a_export.factor_mode must be pose6d or reprojection");
+    }
+    min_observations_ = static_cast<uint32_t>(std::max(
+        1, param<int>(*node_, "a_export.min_observations",
+                      opt.reproj.min_constraints)));
+    require_a_accepted_ = param<bool>(
+        *node_, "a_export.require_a_accepted", true);
+    diagnostics_path_ = param<std::string>(
+        *node_, "a_export.diagnostics_csv", "");
+    factor_dump_path_ = param<std::string>(
+        *node_, "a_export.factor_dump_csv", "");
+    publication_path_ = param<std::string>(
+        *node_, "a_export.publication_csv",
+        defaultPublicationPath(diagnostics_path_));
+    openDiagnostics();
     RCLCPP_INFO(node_->get_logger(),
                 "A effective options: visual_localization=%d exposure_pose=%d "
-                "eskf_inject=%d correction_export=%d queue_latency=%.3f",
+                "eskf_inject=%d correction_export=%d queue_latency=%.3f "
+                "history_gap=%.3f future_gap=%.3f wait_pose=%.3f "
+                "debug=%d/%d factor_mode=%s min_obs=%u imu_prop=%d",
                 opt.visual_localization_enabled ? 1 : 0,
                 opt.use_exposure_pose ? 1 : 0,
                 opt.eskf_inject_enabled ? 1 : 0,
                 opt.pose_correction_export_enabled ? 1 : 0,
-                opt.max_queue_latency);
+                opt.max_queue_latency, opt.pose_history_max_gap_sec,
+                opt.max_future_pose_s, opt.wait_future_pose_s,
+                opt.debug_enable ? 1 : 0, opt.debug_visual ? 1 : 0,
+                factor_mode_.c_str(), min_observations_,
+                opt.use_imu_propagation ? 1 : 0);
 
     factor_topic_ = param<std::string>(
         *node_, "split.factor_topic", "/lio/visual_factor");
@@ -83,11 +128,7 @@ class APipelineExporter {
     }
     pipeline_->setFactorCallback(
         [this](const superlivo_a::VisualPipeline::FactorSnapshot& snapshot) {
-          ++snapshots_;
-          tracked_observations_ += snapshot.observations.size();
-          if (snapshot.valid) ++valid_snapshots_;
-          last_snapshot_observations_.store(snapshot.observations.size(),
-                                            std::memory_order_relaxed);
+          onFactorSnapshot(snapshot);
         });
     pipeline_->setLogCallback([this](superlivo_a::VisualPipeline::LogLevel level,
                                      const std::string& msg) {
@@ -118,6 +159,14 @@ class APipelineExporter {
           superlivo_common::DegeneracySignature sig;
           if (sig.fromArray(msg->data)) pipeline_->submitDegeneracy(sig);
         });
+    if (pipeline_->visualLocalizationEnabled() &&
+        param<bool>(*node_, "a_export.use_imu_propagation", false)) {
+      imu_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
+          imu_propagation_topic_, rclcpp::QoS(imu_qos_depth_).best_effort(),
+          [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
+            onImuPropagation(msg);
+          });
+    }
 
     report_timer_ = node_->create_wall_timer(std::chrono::seconds(5), [this]() {
       report();
@@ -243,6 +292,40 @@ class APipelineExporter {
     opt.reinject = param<bool>(*node_, visualParam("update.reinject"), false);
     opt.use_exposure_pose =
         param<bool>(*node_, visualParam("visual.use_exposure_pose"), true);
+    opt.max_future_pose_s = param<double>(
+        *node_, visualParam("visual.max_future_pose_s"), 0.15);
+    opt.wait_future_pose_s = param<double>(
+        *node_, "a_export.wait_future_pose_s", 0.25);
+    opt.max_pending_visual_images = static_cast<std::size_t>(std::max(
+        1, param<int>(*node_, "a_export.max_pending_visual_images", 8)));
+    opt.use_imu_propagation =
+        param<bool>(*node_, "a_export.use_imu_propagation", false);
+    imu_propagation_topic_ = param<std::string>(
+        *node_, "a_export.imu_propagation_topic", "/LIVO2/imu_propagate");
+    imu_propagation_body_ = param<std::string>(
+        *node_, "a_export.imu_propagation_body", "imu");
+    if (imu_propagation_body_ != "imu" && imu_propagation_body_ != "lidar") {
+      throw std::invalid_argument(
+          "a_export.imu_propagation_body must be imu or lidar");
+    }
+    imu_stamp_offset_s_ =
+        param<double>(*node_, "a_export.imu_propagation_stamp_offset_s", 0.0);
+    imu_max_age_s_ =
+        param<double>(*node_, "a_export.imu_propagation_max_age_s", 0.5);
+    imu_qos_depth_ = static_cast<std::size_t>(std::max(
+        1, param<int>(*node_, "a_export.imu_propagation_qos_depth", 20)));
+    opt.debug_enable = param<bool>(*node_, visualParam("debug.enable"), false);
+    opt.debug_visual = opt.debug_enable &&
+        param<bool>(*node_, visualParam("debug.visual"), false);
+    opt.debug_pose = opt.debug_enable &&
+        param<bool>(*node_, visualParam("debug.pose"), false);
+    opt.debug_timing = opt.debug_enable &&
+        param<bool>(*node_, visualParam("debug.timing"), false);
+    opt.pose_history_max_gap_sec = param<double>(
+        *node_, "a_export.pose_history_max_gap_s", 1.5);
+    // The D host consumes the final A decision. Keep standalone callback
+    // timing unchanged and record accepted/dx after VisualUpdate.
+    opt.factor_snapshot_after_update = true;
 
     opt.visual_decimate = param<int>(*node_, visualParam("visual.decimate"), 1);
     opt.max_queue_latency =
@@ -269,6 +352,13 @@ class APipelineExporter {
       opt.reinject = false;
       opt.pose_history_max_gap_sec = param<double>(
           *node_, "a_export.pose_history_max_gap_s", 1.5);
+      opt.max_future_pose_s = param<double>(
+          *node_, visualParam("visual.max_future_pose_s"), 0.15);
+      opt.wait_future_pose_s = param<double>(
+          *node_, "a_export.wait_future_pose_s", 0.25);
+      opt.max_pending_visual_images = static_cast<std::size_t>(std::max(
+          1, param<int>(*node_, "a_export.max_pending_visual_images", 8)));
+      opt.factor_snapshot_after_update = true;
       return opt;
     }
 
@@ -402,6 +492,41 @@ class APipelineExporter {
     }
   }
 
+  void onImuPropagation(const nav_msgs::msg::Odometry::ConstSharedPtr& msg) {
+    ++imu_messages_;
+    Eigen::Isometry3d T_wi = Eigen::Isometry3d::Identity();
+    const auto& q = msg->pose.pose.orientation;
+    const auto& p = msg->pose.pose.position;
+    T_wi.linear() = Eigen::Quaterniond(q.w, q.x, q.y, q.z).toRotationMatrix();
+    T_wi.translation() = Eigen::Vector3d(p.x, p.y, p.z);
+    if (!T_wi.matrix().allFinite()) {
+      ++imu_invalid_;
+      return;
+    }
+    Eigen::Matrix4d T_il = Eigen::Matrix4d::Identity();
+    {
+      std::lock_guard<std::mutex> lock(extrinsic_mutex_);
+      if (!have_T_il_) {
+        ++imu_missing_extrinsic_;
+        return;
+      }
+      T_il = T_il_;
+    }
+    const Eigen::Matrix4d T_wl =
+        visual_factor_adapters::propagatedLidarPose(
+            T_wi.matrix(), T_il, imu_propagation_body_);
+    const double stamp = fast_livo_split::secondsFromStamp(msg->header.stamp) +
+                         imu_stamp_offset_s_;
+    const double latest_lio = latest_frame_stamp_.load(std::memory_order_relaxed);
+    if (!std::isfinite(stamp) ||
+        (latest_lio > 0.0 && latest_lio - stamp > imu_max_age_s_)) {
+      ++imu_stale_;
+      return;
+    }
+    pipeline_->submitImuPropagation(T_wl, stamp);
+    last_imu_stamp_.store(stamp, std::memory_order_relaxed);
+  }
+
   void onFrame(const fast_livo_split_msgs::msg::LioFrame::ConstSharedPtr& msg) {
     std::string error;
     if (!fast_livo_split::validateFrame(*msg, error)) {
@@ -414,6 +539,19 @@ class APipelineExporter {
     const double stamp = fast_livo_split::framePoseTime(*msg);
     latest_frame_stamp_.store(stamp, std::memory_order_relaxed);
     latest_frame_sequence_.store(msg->sequence, std::memory_order_relaxed);
+    if (msg->state.has_extrinsic_il && msg->state.extrinsic_il.size() == 16) {
+      Eigen::Matrix4d T_il;
+      for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 4; ++col) {
+          T_il(row, col) = msg->state.extrinsic_il[row * 4 + col];
+        }
+      }
+      if (T_il.allFinite()) {
+        std::lock_guard<std::mutex> lock(extrinsic_mutex_);
+        T_il_ = T_il;
+        have_T_il_ = true;
+      }
+    }
     Eigen::Isometry3d T_wl;
     if (!std::isfinite(stamp) ||
         !visual_factor_adapters::frameLidarPose(*msg, T_wl, error)) {
@@ -441,22 +579,38 @@ class APipelineExporter {
     }
 
     if (msg->has_world_cloud) {
-      fast_livo_split::CloudI cloud;
-      std::string cloud_error;
-      if (!fast_livo_split::fromCloudMsg(msg->world_cloud, cloud, &cloud_error)) {
-        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
-                             "A pipeline world cloud decode: %s", cloud_error.c_str());
-      } else {
-        std::vector<Eigen::Vector3d> points;
-        points.reserve(cloud.size());
-        for (const auto& p : cloud.points) {
-          if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
-            points.emplace_back(p.x, p.y, p.z);
+      std::vector<superlivo_a::LidarWorldPoint> points;
+      points.reserve(msg->points.size());
+      for (const auto& src : msg->points) {
+        superlivo_a::LidarWorldPoint p;
+        p.xyz = Eigen::Vector3d(src.point_w.x, src.point_w.y, src.point_w.z);
+        if (!p.xyz.allFinite()) continue;
+        p.has_normal = src.has_normal;
+        p.normal = Eigen::Vector3d(src.normal.x, src.normal.y, src.normal.z);
+        p.has_covariance = src.has_covariance && src.covariance.size() == 9;
+        if (p.has_covariance) {
+          for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+              p.covariance(r, c) = src.covariance[r * 3 + c];
+        }
+        points.push_back(p);
+      }
+      if (points.empty()) {
+        // Compatibility with older frames that carry XYZ only in world_cloud.
+        fast_livo_split::CloudI cloud;
+        std::string cloud_error;
+        if (fast_livo_split::fromCloudMsg(msg->world_cloud, cloud, &cloud_error)) {
+          for (const auto& p : cloud.points) {
+            if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+              superlivo_a::LidarWorldPoint lp;
+              lp.xyz = Eigen::Vector3d(p.x, p.y, p.z);
+              points.push_back(lp);
+            }
           }
         }
-        pipeline_->submitWorldCloud(points);
-        ++world_clouds_;
       }
+      pipeline_->submitLidarWorldPoints(points);
+      ++world_clouds_;
     }
 
     if (msg->has_degeneracy) {
@@ -465,8 +619,235 @@ class APipelineExporter {
     }
   }
 
+  static std::string csvNumber(double value) {
+    if (!std::isfinite(value)) return "";
+    std::ostringstream out;
+    out << std::setprecision(17) << value;
+    return out.str();
+  }
+
+  static std::string csvInt(int value) {
+    return value < 0 ? std::string() : std::to_string(value);
+  }
+
+  static std::string csvLong(long value) {
+    return value < 0 ? std::string() : std::to_string(value);
+  }
+
+  void openDiagnostics() {
+    if (!diagnostics_path_.empty()) {
+      diagnostics_.open(diagnostics_path_, std::ios::out | std::ios::trunc);
+      if (diagnostics_) {
+        diagnostics_ << std::setprecision(17)
+          << "sequence,image_stamp,exposure_stamp,valid,obs,"
+             "pose_ok,pose_clamped,pose_oldest,pose_newest,pose_gap_limit,"
+             "tracked,detected,depth_valid,depth_local_map,depth_sweep,"
+             "depth_recent_anchor,reproj_candidates,reproj_pixel_outliers,"
+             "reproj_blocks,gate_mode_enum,gate_reason_text,gate_weight,spread,rmse,"
+             "bias_px,condition,degeneracy,update_accepted,update_dx_rot,"
+             "update_dx_pos,published,export_status,"
+             "pose_source,imu_lookup,pose_newest_propagated,"
+             "image_queue_wait_ms,image_process_ms,depth_missing,behind_camera,"
+             "pixel_outlier_local_map,pixel_outlier_sweep,"
+             "pixel_outlier_recent_anchor,H_norm,H_eig_min,H_eig_max,b_norm,"
+             "predicted_dx_rot,predicted_dx_pos,"
+             "local_map_queries,sweep_queries,recent_lookups,"
+             "candidates_local_map,candidates_sweep,"
+             "consistency_rejected_local_map,consistency_rejected_sweep,"
+             "recent_cache_miss,recent_stale,recent_out_of_depth,"
+             "returned_blocks_local_map,returned_blocks_sweep,"
+             "returned_blocks_recent_anchor,"
+             "model_variance_samples_local_map,model_variance_samples_sweep,"
+             "model_variance_samples_recent_anchor,"
+             "model_variance_mean_local_map,model_variance_mean_sweep,"
+             "model_variance_mean_recent_anchor,"
+             "anchor_age_median_recent_image_frames,"
+             "depth_association_frame_a_image,"
+             "anchor_frame_median_recent_a_image,"
+             "anchor_exposure_stamp_median_recent,"
+             "anchor_age_s_median_recent,"
+             "transported_lidar_normal_available,"
+             "transported_lidar_covariance_available\n";
+      }
+    }
+    if (!factor_dump_path_.empty()) {
+      factor_dump_.open(factor_dump_path_, std::ios::out | std::ios::trunc);
+      if (factor_dump_) {
+        factor_dump_ << std::setprecision(17)
+          << "sequence,image_stamp,exposure_stamp,host_lio_stamp,"
+             "lio_sequence,quality,fx,fy,cx,cy,"
+             "T_wl_raw_00,T_wl_raw_01,T_wl_raw_02,T_wl_raw_03,"
+             "T_wl_raw_10,T_wl_raw_11,T_wl_raw_12,T_wl_raw_13,"
+             "T_wl_raw_20,T_wl_raw_21,T_wl_raw_22,T_wl_raw_23,"
+             "T_wl_raw_30,T_wl_raw_31,T_wl_raw_32,T_wl_raw_33,"
+             "T_wl_00,T_wl_01,T_wl_02,T_wl_03,"
+             "T_wl_10,T_wl_11,T_wl_12,T_wl_13,"
+             "T_wl_20,T_wl_21,T_wl_22,T_wl_23,"
+             "T_wl_30,T_wl_31,T_wl_32,T_wl_33,"
+             "T_lc_00,T_lc_01,T_lc_02,T_lc_03,"
+             "T_lc_10,T_lc_11,T_lc_12,T_lc_13,"
+             "T_lc_20,T_lc_21,T_lc_22,T_lc_23,"
+             "T_lc_30,T_lc_31,T_lc_32,T_lc_33,"
+             "observation_index,feature_id,p_w_x,p_w_y,p_w_z,u,v,"
+             "variance,weight,valid,a_snapshot_sequence\n";
+      }
+    }
+    if (!publication_path_.empty()) {
+      publication_.open(publication_path_, std::ios::out | std::ios::trunc);
+      if (publication_) {
+        publication_ << "factor_sequence,exposure_stamp,lio_sequence,"
+                        "publish_wall_ns,factor_mode\n";
+      } else {
+        RCLCPP_WARN(node_->get_logger(),
+                    "无法创建 A 因子发布时间 CSV: %s",
+                    publication_path_.c_str());
+      }
+    }
+  }
+
+  void recordPublication(uint64_t sequence, double exposure_stamp,
+                         int64_t publish_wall_ns) {
+    if (!publication_) return;
+    std::lock_guard<std::mutex> lock(diagnostics_mutex_);
+    publication_ << sequence << ',' << csvNumber(exposure_stamp) << ','
+                 << latest_frame_sequence_.load(std::memory_order_relaxed) << ','
+                 << publish_wall_ns << ',' << factor_mode_ << '\n';
+    publication_.flush();
+  }
+
+  void onFactorSnapshot(const superlivo_a::VisualPipeline::FactorSnapshot& snapshot) {
+    ++snapshots_;
+    tracked_observations_ += snapshot.observations.size();
+    if (snapshot.valid) ++valid_snapshots_;
+    last_snapshot_observations_.store(snapshot.observations.size(),
+                                      std::memory_order_relaxed);
+    bool published = false;
+    std::string export_status = "not_selected";
+    uint64_t factor_sequence = 0;
+    const bool a_gate_passed = snapshot.diagnostics.update_accepted == 1 ||
+        (!require_a_accepted_ && snapshot.diagnostics.update_accepted != 0);
+    if (enable_factors_ && factor_mode_ == "reprojection" && snapshot.valid &&
+        a_gate_passed) {
+      factor_sequence = ++sequence_;
+      auto factor = visual_factor_adapters::factorFromA(
+          snapshot, latest_frame_sequence_.load(std::memory_order_relaxed),
+          latest_frame_stamp_.load(std::memory_order_relaxed), factor_sequence,
+          snapshot.quality, max_age_, min_observations_);
+      const int64_t publish_wall_ns = systemWallNs();
+      factor_pub_->publish(factor);
+      ++published_;
+      recordPublication(factor_sequence, snapshot.exposure_stamp, publish_wall_ns);
+      published = true;
+      export_status = "published";
+      dumpFactor(snapshot, factor_sequence);
+    } else if (factor_mode_ == "reprojection") {
+      if (!enable_factors_) {
+        export_status = "factors_disabled";
+      } else if (!snapshot.valid) {
+        export_status = "invalid_or_empty";
+      } else if (!a_gate_passed) {
+        export_status = "a_gate_rejected";
+      }
+    }
+    if (diagnostics_) {
+      const auto& d = snapshot.diagnostics;
+      std::lock_guard<std::mutex> lock(diagnostics_mutex_);
+      diagnostics_ << snapshot.sequence << ',' << csvNumber(snapshot.stamp) << ','
+                   << csvNumber(snapshot.exposure_stamp) << ','
+                   << (snapshot.valid ? 1 : 0)
+                   << ',' << snapshot.observations.size()
+                   << ',' << csvInt(d.pose_ok) << ',' << csvInt(d.pose_clamped)
+                   << ',' << csvNumber(d.pose_oldest) << ',' << csvNumber(d.pose_newest)
+                   << ',' << csvNumber(d.pose_history_gap_limit)
+                   << ',' << csvInt(d.tracked) << ',' << csvInt(d.detected)
+                   << ',' << csvInt(d.depth_valid) << ',' << csvInt(d.depth_local_map)
+                   << ',' << csvInt(d.depth_sweep) << ',' << csvInt(d.depth_recent_anchor)
+                   << ',' << csvInt(d.reprojection_candidates)
+                   << ',' << csvInt(d.reprojection_rejected_pixel)
+                   << ',' << csvInt(d.reprojection_blocks)
+                   << ',' << csvInt(d.gate_mode) << ",\"" << d.gate_reason << "\","
+                   << csvNumber(d.gate_weight) << ',' << csvNumber(d.spread)
+                   << ',' << csvNumber(d.rmse) << ',' << csvNumber(d.bias_px)
+                   << ',' << csvNumber(d.condition) << ',' << csvNumber(d.degeneracy)
+                   << ',' << csvInt(d.update_accepted) << ','
+                   << csvNumber(d.update_dx_rot) << ',' << csvNumber(d.update_dx_pos)
+                   << ',' << (published ? 1 : 0) << ",\"" << export_status << '"'
+                   << ',' << csvInt(d.pose_source) << ',' << csvInt(d.imu_lookup)
+                   << ',' << csvNumber(d.pose_newest_propagated)
+                   << ',' << csvNumber(d.image_queue_wait_ms)
+                   << ',' << csvNumber(d.image_process_ms)
+                   << ',' << csvInt(d.depth_missing) << ',' << csvInt(d.behind_camera)
+                   << ',' << csvInt(d.pixel_outlier_local_map)
+                   << ',' << csvInt(d.pixel_outlier_sweep)
+                   << ',' << csvInt(d.pixel_outlier_recent_anchor)
+                   << ',' << csvNumber(d.H_norm) << ',' << csvNumber(d.H_eig_min)
+                   << ',' << csvNumber(d.H_eig_max) << ',' << csvNumber(d.b_norm)
+                   << ',' << csvNumber(d.predicted_dx_rot)
+                   << ',' << csvNumber(d.predicted_dx_pos)
+                   << ',' << csvInt(d.local_map_queries)
+                   << ',' << csvInt(d.sweep_queries)
+                   << ',' << csvInt(d.recent_lookups)
+                   << ',' << csvInt(d.candidates_local_map)
+                   << ',' << csvInt(d.candidates_sweep)
+                   << ',' << csvInt(d.consistency_rejected_local_map)
+                   << ',' << csvInt(d.consistency_rejected_sweep)
+                   << ',' << csvInt(d.recent_cache_miss)
+                   << ',' << csvInt(d.recent_stale)
+                   << ',' << csvInt(d.recent_out_of_depth)
+                   << ',' << csvInt(d.returned_blocks_local_map)
+                   << ',' << csvInt(d.returned_blocks_sweep)
+                   << ',' << csvInt(d.returned_blocks_recent_anchor)
+                   << ',' << csvInt(d.variance_samples_local_map)
+                   << ',' << csvInt(d.variance_samples_sweep)
+                   << ',' << csvInt(d.variance_samples_recent_anchor)
+                   << ',' << csvNumber(d.variance_mean_local_map)
+                   << ',' << csvNumber(d.variance_mean_sweep)
+                   << ',' << csvNumber(d.variance_mean_recent_anchor)
+                   << ',' << csvNumber(d.anchor_age_median_recent)
+                   << ',' << csvLong(d.depth_association_frame)
+                   << ',' << csvNumber(d.anchor_frame_median_recent)
+                   << ',' << csvNumber(d.anchor_exposure_stamp_median_recent)
+                   << ',' << csvNumber(d.anchor_age_s_median_recent)
+                   << ',' << csvInt(d.lidar_normal_available)
+                   << ',' << csvInt(d.lidar_covariance_available) << '\n';
+      diagnostics_.flush();
+    }
+  }
+
+  void dumpFactor(const superlivo_a::VisualPipeline::FactorSnapshot& snapshot,
+                  uint64_t sequence) {
+    if (!factor_dump_) return;
+    std::lock_guard<std::mutex> lock(diagnostics_mutex_);
+    for (size_t i = 0; i < snapshot.observations.size(); ++i) {
+      const auto& o = snapshot.observations[i];
+      factor_dump_ << sequence << ',' << csvNumber(snapshot.stamp) << ','
+                   << csvNumber(snapshot.exposure_stamp) << ','
+                   << csvNumber(latest_frame_stamp_.load(std::memory_order_relaxed)) << ','
+                   << latest_frame_sequence_.load(std::memory_order_relaxed) << ','
+                   << csvNumber(snapshot.quality) << ','
+                   << csvNumber(snapshot.fx) << ',' << csvNumber(snapshot.fy) << ','
+                   << csvNumber(snapshot.cx) << ',' << csvNumber(snapshot.cy);
+      for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+          factor_dump_ << ',' << csvNumber(snapshot.T_wl_raw(row, col));
+      for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+          factor_dump_ << ',' << csvNumber(snapshot.T_wl(row, col));
+      for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+          factor_dump_ << ',' << csvNumber(snapshot.T_lc(row, col));
+      factor_dump_ << ',' << i << ',' << o.feature_id << ','
+                   << csvNumber(o.p_world.x()) << ',' << csvNumber(o.p_world.y())
+                   << ',' << csvNumber(o.p_world.z()) << ',' << csvNumber(o.uv.x())
+                   << ',' << csvNumber(o.uv.y()) << ',' << csvNumber(o.variance)
+                   << ',' << csvNumber(o.weight) << ',' << (o.valid ? 1 : 0)
+                   << ',' << snapshot.sequence << '\n';
+    }
+    factor_dump_.flush();
+  }
+
   void exportLoop() {
-    while (enable_factors_ && running_.load(std::memory_order_relaxed) && rclcpp::ok()) {
+    while (enable_factors_ && factor_mode_ == "pose6d" && running_.load(std::memory_order_relaxed) && rclcpp::ok()) {
       double stamp = 0.0;
       Eigen::Matrix4d T_delta = Eigen::Matrix4d::Identity();
       if (!pipeline_->takeCorrection(stamp, T_delta)) {
@@ -491,8 +872,9 @@ class APipelineExporter {
         continue;
       }
 
+      const uint64_t factor_sequence = ++sequence_;
       auto factor = visual_factor_adapters::fromPoseDelta(
-          stamp, T, sigma_rot_, sigma_pos_, max_age_, quality_, ++sequence_);
+          stamp, T, sigma_rot_, sigma_pos_, max_age_, quality_, factor_sequence);
       factor.source = "a-pipeline-correction";
       factor.body_frame = "lidar";  // A: T_wl_out * T_wl_solve^-1.
       factor.image_capture_time = stamp;
@@ -500,11 +882,13 @@ class APipelineExporter {
       factor.host_pose_time = latest_frame_stamp_.load(std::memory_order_relaxed);
       factor.lio_sequence = latest_frame_sequence_.load(std::memory_order_relaxed);
       factor.header.stamp = fast_livo_split::stampSeconds(stamp);
+      const int64_t publish_wall_ns = systemWallNs();
       factor_pub_->publish(factor);
 
       last_dr_.store(std::abs(dr), std::memory_order_relaxed);
       last_dp_.store(dp, std::memory_order_relaxed);
       ++published_;
+      recordPublication(factor_sequence, stamp, publish_wall_ns);
     }
   }
 
@@ -514,6 +898,7 @@ class APipelineExporter {
                 "world_clouds=%lu images=%lu body_clouds=%lu body_fail=%lu "
                 "color_frames=%lu color_input=%lu color_valid=%lu "
                 "last_color=%zu/%zu last_dr=%.6g last_dp=%.6g "
+                "imu_msgs=%lu imu_invalid=%lu imu_no_t_il=%lu imu_stale=%lu "
                 "t_lio=%.6f t_img_pose=%.6f dt=%.4f",
                 static_cast<unsigned long>(published_.load(std::memory_order_relaxed)),
                 static_cast<unsigned long>(no_correction_.load(std::memory_order_relaxed)),
@@ -529,6 +914,10 @@ class APipelineExporter {
                 last_color_input_.load(std::memory_order_relaxed),
                 last_dr_.load(std::memory_order_relaxed),
                 last_dp_.load(std::memory_order_relaxed),
+                static_cast<unsigned long>(imu_messages_.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(imu_invalid_.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(imu_missing_extrinsic_.load(std::memory_order_relaxed)),
+                static_cast<unsigned long>(imu_stale_.load(std::memory_order_relaxed)),
                 last_frame_stamp_.load(std::memory_order_relaxed),
                 last_image_pose_.load(std::memory_order_relaxed),
                 last_image_pose_.load(std::memory_order_relaxed) -
@@ -549,14 +938,27 @@ class APipelineExporter {
   rclcpp::Publisher<fast_livo_split_msgs::msg::VisualFactor>::SharedPtr factor_pub_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
   rclcpp::Subscription<fast_livo_split_msgs::msg::LioFrame>::SharedPtr frame_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr imu_sub_;
   rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr degen_sub_;
   rclcpp::TimerBase::SharedPtr report_timer_;
   std::thread export_thread_;
   std::atomic<bool> running_{true};
 
   std::string image_topic_, frame_topic_, factor_topic_;
+  std::string factor_mode_{"pose6d"}, diagnostics_path_, factor_dump_path_;
+  std::string imu_propagation_topic_{"/LIVO2/imu_propagate"};
+  std::string imu_propagation_body_{"imu"};
+  double imu_stamp_offset_s_{0.0}, imu_max_age_s_{0.5};
+  std::size_t imu_qos_depth_{20};
+  std::mutex extrinsic_mutex_;
+  Eigen::Matrix4d T_il_{Eigen::Matrix4d::Identity()};
+  bool have_T_il_{false};
   double max_age_{0.20}, sigma_rot_{0.0017}, sigma_pos_{0.005}, quality_{1.0};
-  double image_offset_{0.1};
+  double image_offset_{0.1}, pose_history_gap_{1.5};
+  uint32_t min_observations_{8};
+  std::string publication_path_;
+  std::ofstream diagnostics_, factor_dump_, publication_;
+  std::mutex diagnostics_mutex_;
   std::atomic<uint64_t> sequence_{0};
   std::atomic<uint64_t> published_{0}, no_correction_{0}, invalid_frames_{0};
   std::atomic<uint64_t> world_clouds_{0}, images_{0}, snapshots_{0},
@@ -564,12 +966,15 @@ class APipelineExporter {
   std::atomic<uint64_t> body_clouds_{0}, body_cloud_failures_{0},
       color_frames_{0}, color_input_points_{0}, color_valid_points_{0};
   std::atomic<size_t> last_body_points_{0}, last_color_input_{0}, last_color_valid_{0};
-  bool enable_body_color_{false}, enable_factors_{true};
+  bool enable_body_color_{false}, enable_factors_{true}, require_a_accepted_{true};
   std::atomic<size_t> last_snapshot_observations_{0};
   std::atomic<double> last_dr_{0.0}, last_dp_{0.0};
   std::atomic<double> last_frame_stamp_{0.0}, last_image_raw_{0.0},
       last_image_pose_{0.0}, latest_frame_stamp_{0.0};
   std::atomic<uint64_t> latest_frame_sequence_{0};
+  std::atomic<uint64_t> imu_messages_{0}, imu_invalid_{0},
+      imu_missing_extrinsic_{0}, imu_stale_{0};
+  std::atomic<double> last_imu_stamp_{0.0};
 };
 
 }  // namespace
