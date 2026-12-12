@@ -11,6 +11,9 @@ which is included as part of this source code package.
 */
 
 #include "voxel_map.h"
+
+#include <cstdlib>
+
 using namespace Eigen;
 void calcBodyCov(Eigen::Vector3d &pb, const float range_inc, const float degree_inc, Eigen::Matrix3d &cov)
 {
@@ -351,8 +354,49 @@ VoxelOctoTree *VoxelOctoTree::Insert(const pointWithVar &pv)
   return nullptr;
 }
 
+bool VoxelMapManager::downsampleAugmentedRepresentatives(
+    const PointCloudXYZI::Ptr &input,
+    const std::vector<paper_ports::fl2::LidarRowObservation> &metadata,
+    double voxel_size, PointCloudXYZI *output,
+    std::vector<paper_ports::fl2::LidarRowObservation> *output_metadata) {
+  if (!input || !output || !output_metadata ||
+      input->points.size() != metadata.size() ||
+      !std::isfinite(voxel_size) || voxel_size <= 0.0) {
+    return false;
+  }
+  std::vector<paper_ports::fl2::Vec3> points;
+  points.reserve(input->points.size());
+  for (const auto &p : input->points)
+    points.emplace_back(p.x, p.y, p.z);
+  std::vector<size_t> selected;
+  if (!paper_ports::fl2::selectLidarRepresentatives(
+          points, metadata, voxel_size, &selected)) {
+    return false;
+  }
+  output->clear();
+  output_metadata->clear();
+  output->reserve(selected.size());
+  output_metadata->reserve(selected.size());
+  for (const size_t index : selected) {
+    output->push_back(input->points[index]);
+    output_metadata->push_back(metadata[index]);
+  }
+  output->width = static_cast<uint32_t>(output->size());
+  output->height = 1;
+  output->is_dense = input->is_dense;
+  return true;
+}
+
 void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
 {
+  rs_lio_frame_joint_updates = 0;
+  rs_lio_frame_base_only = 0;
+  rs_lio_frame_row_coupled = 0;
+  rs_lio_frame_nonzero_knots = 0;
+  rs_lio_frame_out_of_window = 0;
+  rs_lio_frame_clone_dx_norm = 0.0;
+  rs_lio_frame_cross_cov_delta = 0.0;
+  rs_lio_frame_inverse_condition = 1.0;
   cross_mat_list_.clear();
   cross_mat_list_.reserve(feats_down_size_);
   body_cov_list_.clear();
@@ -379,6 +423,16 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
   pv_list_.resize(feats_down_size_);
 
   int rematch_num = 0;
+  const MatrixXd lio_prior_aug_P =
+      (rs_joint_lio_active && rs_aug) ? rs_aug->P() : MatrixXd();
+  const StatesGroup lio_entry_state = state_;
+  const std::vector<paper_ports::fl2::PoseClone> lio_entry_clones =
+      (rs_joint_lio_active && rs_aug) ? rs_aug->clones()
+                                      : std::vector<paper_ports::fl2::PoseClone>();
+  MatrixXd lio_final_aug_P = lio_prior_aug_P;
+  StatesGroup lio_good_state = lio_entry_state;
+  std::vector<paper_ports::fl2::PoseClone> lio_good_clones = lio_entry_clones;
+  MatrixXd lio_good_P = lio_prior_aug_P;
   MD(DIM_STATE, DIM_STATE) G, H_T_H, I_STATE;
   G.setZero();
   H_T_H.setZero();
@@ -387,6 +441,37 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
   bool flg_EKF_inited, flg_EKF_converged, EKF_stop_flg = 0;
   for (int iterCount = 0; iterCount < config_setting_.max_iterations_; iterCount++)
   {
+    // Build the current nominal row trajectory before transforming/matching
+    // points.  Out-of-window points stay explicitly base-only.
+    rs_lidar_trajectory = paper_ports::fl2::Trajectory();
+    if (rs_joint_lio_active && rs_aug && rs_aug->cloneCount() > 0 &&
+        static_cast<int>(rs_acquisition_rows.size()) == feats_down_size_) {
+      rs_lidar_trajectory.valid = true;
+      rs_lidar_trajectory.t_start = rs_aug->clones().front().t_sec;
+      for (const auto &clone : rs_aug->clones()) {
+        paper_ports::fl2::Knot knot;
+        knot.t = clone.t_sec;
+        knot.R_wi = clone.R_wi;
+        knot.p_wi = clone.p_wi;
+        rs_lidar_trajectory.knots.push_back(knot);
+        rs_lidar_trajectory.t_start =
+            std::min(rs_lidar_trajectory.t_start, clone.t_sec);
+      }
+      paper_ports::fl2::Knot base_knot;
+      base_knot.t = rs_lidar_window_end_sec > 0.0
+          ? rs_lidar_window_end_sec
+          : rs_aug->clones().back().t_sec;
+      base_knot.R_wi = state_.rot_end;
+      base_knot.p_wi = state_.pos_end;
+      rs_lidar_trajectory.t_end = base_knot.t;
+      rs_lidar_trajectory.knots.push_back(base_knot);
+      for (size_t k = 0; k < rs_lidar_trajectory.knots.size(); ++k)
+        rs_lidar_trajectory.knots[k].s =
+            static_cast<double>(k) / (rs_lidar_trajectory.knots.size() - 1);
+      if (!(rs_lidar_trajectory.t_end > rs_lidar_trajectory.t_start))
+        rs_lidar_trajectory.valid = false;
+    }
+
     double total_residual = 0.0;
     pcl::PointCloud<pcl::PointXYZI>::Ptr world_lidar(new pcl::PointCloud<pcl::PointXYZI>);
     TransformLidar(state_.rot_end, state_.pos_end, feats_down_body_, world_lidar);
@@ -397,6 +482,29 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       pointWithVar &pv = pv_list_[i];
       pv.point_b << feats_down_body_->points[i].x, feats_down_body_->points[i].y, feats_down_body_->points[i].z;
       pv.point_w << world_lidar->points[i].x, world_lidar->points[i].y, world_lidar->points[i].z;
+      pv.has_acquisition_metadata = false;
+      pv.row_coupled = false;
+      pv.row_segment = -1;
+      pv.row_lambda = 0.0;
+      if (!rs_lidar_trajectory.empty() && i < rs_acquisition_rows.size()) {
+        const auto &meta = rs_acquisition_rows[i];
+        pv.has_acquisition_metadata = true;
+        pv.p_imu_acquire = meta.p_imu;
+        pv.t_acquire_sec = meta.t_sec;
+        int segment = -1;
+        double lambda = 0.0;
+        if (paper_ports::fl2::locateLidarRowTime(
+                rs_lidar_trajectory, meta.t_sec, &segment, &lambda)) {
+          paper_ports::fl2::PoseSample row_pose;
+          if (paper_ports::fl2::poseAtSegment(
+                  rs_lidar_trajectory, segment, lambda, &row_pose)) {
+            pv.row_coupled = true;
+            pv.row_segment = segment;
+            pv.row_lambda = lambda;
+            pv.point_w = row_pose.R_wi * meta.p_imu + row_pose.p_wi;
+          }
+        }
+      }
 
       M3D cov = body_cov_list_[i];
       M3D point_crossmat = cross_mat_list_[i];
@@ -405,8 +513,6 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       pv.body_var = body_cov_list_[i];
     }
     ptpl_list_.clear();
-
-    // double t1 = omp_get_wtime();
 
     BuildResidualListOMP(pv_list_, ptpl_list_);
 
@@ -417,16 +523,24 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       total_residual += fabs(ptpl_list_[i].dis_to_plane_);
     }
     effct_feat_num_ = ptpl_list_.size();
-    cout << "[ LIO ] Raw feature num: " << feats_undistort_->size() << ", downsampled feature num:" << feats_down_size_ 
-         << " effective feature num: " << effct_feat_num_ << " average residual: " << total_residual / effct_feat_num_ << endl;
+    const double mean_abs_residual = effct_feat_num_ > 0
+        ? total_residual / effct_feat_num_ : 0.0;
+    cout << "[ LIO ] Raw feature num: " << feats_undistort_->size() << ", downsampled feature num:" << feats_down_size_
+         << " effective feature num: " << effct_feat_num_ << " average residual: " << mean_abs_residual << endl;
 
     /*** Computation of Measuremnt Jacobian matrix H and measurents covarience
      * ***/
     MatrixXd Hsub(effct_feat_num_, 6);
     MatrixXd Hsub_T_R_inv(6, effct_feat_num_);
+    MatrixXd H_lio_aug;
+    if (rs_joint_lio_active && rs_aug)
+      H_lio_aug = MatrixXd::Zero(effct_feat_num_, rs_aug->dim());
     VectorXd R_inv(effct_feat_num_);
     VectorXd meas_vec(effct_feat_num_);
     meas_vec.setZero();
+    uint64_t iter_row_coupled = 0;
+    uint64_t iter_nonzero_knots = 0;
+    uint64_t iter_out_of_window = 0;
     for (int i = 0; i < effct_feat_num_; i++)
     {
       auto &ptpl = ptpl_list_[i];
@@ -470,6 +584,31 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       Hsub.row(i) << VEC_FROM_ARRAY(A), ptpl_list_[i].normal_[0], ptpl_list_[i].normal_[1], ptpl_list_[i].normal_[2];
       Hsub_T_R_inv.col(i) << A[0] * R_inv(i), A[1] * R_inv(i), A[2] * R_inv(i), ptpl_list_[i].normal_[0] * R_inv(i),
           ptpl_list_[i].normal_[1] * R_inv(i), ptpl_list_[i].normal_[2] * R_inv(i);
+      if (rs_joint_lio_active && rs_aug && H_lio_aug.cols() == rs_aug->dim()) {
+        if (ptpl.row_coupled) {
+          const auto j = paper_ports::fl2::lidarEndpointJacobians(
+              ptpl.p_imu_acquire, ptpl.normal_, rs_lidar_trajectory,
+              ptpl.row_segment, ptpl.row_lambda);
+          if (j.first_state >= 0 && j.second_state >= 0 &&
+              j.first_state + 6 <= H_lio_aug.cols() &&
+              j.second_state + 6 <= H_lio_aug.cols()) {
+            H_lio_aug.block<1, 6>(i, j.first_state) = j.j0;
+            H_lio_aug.block<1, 6>(i, j.second_state) += j.j1;
+            ++iter_row_coupled;
+            if (j.j0.block<1, 3>(0, 0).norm() > 1e-12 ||
+                j.j1.block<1, 3>(0, 0).norm() > 1e-12 ||
+                j.j0.block<1, 3>(0, 3).norm() > 1e-12 ||
+                j.j1.block<1, 3>(0, 3).norm() > 1e-12)
+              ++iter_nonzero_knots;
+          } else {
+            H_lio_aug.block<1, 6>(i, 0) = Hsub.row(i);
+            ++iter_out_of_window;
+          }
+        } else {
+          H_lio_aug.block<1, 6>(i, 0) = Hsub.row(i);
+          ++iter_out_of_window;
+        }
+      }
       meas_vec(i) = -ptpl_list_[i].dis_to_plane_;
     }
     EKF_stop_flg = false;
@@ -486,8 +625,131 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
     auto vec = state_propagat - state_;
     VD(DIM_STATE)
     solution = K_1.block<DIM_STATE, 6>(0, 0) * HTz + vec.block<DIM_STATE, 1>(0, 0) - G.block<DIM_STATE, 6>(0, 0) * vec.block<6, 1>(0, 0);
+    VectorXd joint_dx;
+    VectorXd joint_prior_error;
+    MatrixXd P_post;
+    if (rs_joint_lio_active && rs_aug && rs_aug->cloneCount() > 0) {
+      const int n = rs_aug->dim();
+      rs_aug->setP(lio_prior_aug_P);
+      const MatrixXd &H = H_lio_aug;
+      VectorXd prior_error = joint_prior_error = rs_aug->priorError(
+          state_.rot_end, state_.pos_end, state_.inv_expo_time,
+          state_.vel_end, state_.bias_g, state_.bias_a, state_.gravity,
+          state_propagat.rot_end, state_propagat.pos_end,
+          state_propagat.inv_expo_time, state_propagat.vel_end,
+          state_propagat.bias_g, state_propagat.bias_a,
+          state_propagat.gravity);
+      static const int test_fail_at = [] {
+        const char *value = std::getenv("RS_AUG_TEST_FAIL_LIO_SOLVE_AT");
+        return value ? std::max(0, std::atoi(value)) : 0;
+      }();
+      static int test_solve_count = 0;
+      ++test_solve_count;
+      if (test_fail_at > 0 && test_solve_count == test_fail_at)
+        rs_aug->armSolveFailureForTest();
+      if (!rs_aug->solveUpdate(H, -meas_vec, R_inv, prior_error,
+                               &joint_dx, &P_post)) {
+        rs_joint_lio_error = rs_aug->lastError();
+        static int rs_lio_fail_debug = 0;
+        if (rs_lio_fail_debug++ < 8) {
+          fprintf(stderr, "[RS-AUG-LIO] solve failed: %s\n",
+                  rs_joint_lio_error.c_str());
+        }
+        // Do not combine a current-iteration legacy dx with an entry-state
+        // rollback.  Restore the last fully consistent accepted joint pair
+        // and stop iterating; the mapper then marginalizes/aborts clones for
+        // the subsequent VIO stage.
+        state_ = lio_good_state;
+        state_.cov = lio_good_P.topLeftCorner(DIM_STATE, DIM_STATE);
+        rs_aug->restoreClones(lio_good_clones);
+        rs_aug->setP(lio_good_P);
+        lio_final_aug_P = lio_good_P;
+        joint_dx.resize(0);
+        rs_joint_lio_active = false;
+        rs_abort_augmented_requested = true;
+        break;
+      } else {
+        solution = joint_dx.head<DIM_STATE>();
+        lio_final_aug_P = P_post;
+      }
+    }
     int minRow, minCol;
     state_ += solution;
+    if (rs_aug && joint_dx.size() == rs_aug->dim()) {
+      bool clones_applied = true;
+      for (int c = 0; c < rs_aug->cloneCount(); ++c) {
+        const int off = DIM_STATE + 6 * c;
+        if (!rs_aug->applyCloneDelta(c, joint_dx.segment<6>(off))) {
+          rs_joint_lio_error = "clone delta application failed";
+          state_ = lio_good_state;
+          state_.cov = lio_good_P.topLeftCorner(DIM_STATE, DIM_STATE);
+          rs_aug->restoreClones(lio_good_clones);
+          rs_aug->setP(lio_good_P);
+          lio_final_aug_P = lio_good_P;
+          joint_dx.resize(0);
+          rs_joint_lio_active = false;
+          rs_abort_augmented_requested = true;
+          clones_applied = false;
+          break;
+        }
+      }
+      if (!clones_applied) break;
+      if (clones_applied) {
+        double frame_clone_norm = 0.0;
+        double clone_prior_norm = 0.0;
+        double clone_measurement_norm = 0.0;
+        for (int c = 0; c < rs_aug->cloneCount(); ++c) {
+          const int off = DIM_STATE + 6 * c;
+          const Eigen::Matrix<double, 6, 1> clone_dx =
+              joint_dx.segment<6>(off);
+          frame_clone_norm += clone_dx.norm();
+          clone_prior_norm += joint_prior_error.segment<6>(off).norm();
+          clone_measurement_norm +=
+              (clone_dx - joint_prior_error.segment<6>(off)).norm();
+          rs_lio_frame_clone_dx_norm += clone_dx.norm();
+        }
+        if (frame_clone_norm > 5.0) {
+          fprintf(stderr,
+                  "[RS-AUG-LIO] large dx iter=%d eff=%d rows=%d "
+                  "base6=%.6f clone=%.6f prior=%.6f measurement=%.6f "
+                  "res_mean=%.6f inv_cond=%.3e\n",
+                  iterCount, effct_feat_num_,
+                  static_cast<int>(H_lio_aug.rows()),
+                  joint_dx.head<6>().norm(), frame_clone_norm,
+                  clone_prior_norm, clone_measurement_norm,
+                  mean_abs_residual, rs_aug->lastInverseCondition());
+        }
+        if (P_post.rows() == lio_prior_aug_P.rows() &&
+            P_post.cols() == lio_prior_aug_P.cols() &&
+            P_post.rows() > DIM_STATE) {
+          const int cc = P_post.rows() - DIM_STATE;
+          rs_lio_frame_cross_cov_delta = std::max(
+              rs_lio_frame_cross_cov_delta,
+              (P_post.topRightCorner(DIM_STATE, cc) -
+               lio_prior_aug_P.topRightCorner(DIM_STATE, cc))
+                  .cwiseAbs()
+                  .maxCoeff());
+        }
+        lio_good_state = state_;
+        lio_good_state.cov = P_post.topLeftCorner(DIM_STATE, DIM_STATE);
+        lio_good_clones = rs_aug->clones();
+        lio_good_P = P_post;
+        ++rs_joint_lio_updates;
+        ++rs_lio_frame_joint_updates;
+        rs_lio_frame_inverse_condition =
+            rs_aug->lastInverseCondition();
+        rs_lio_row_coupled_rows += iter_row_coupled;
+        rs_lio_nonzero_knot_rows += iter_nonzero_knots;
+        rs_lio_out_of_window_rows += iter_out_of_window;
+        rs_lio_frame_row_coupled += iter_row_coupled;
+        rs_lio_frame_nonzero_knots += iter_nonzero_knots;
+        rs_lio_frame_out_of_window += iter_out_of_window;
+        const uint64_t iter_base_only =
+            effct_feat_num_ - iter_row_coupled;
+        rs_lio_base_only_rows += iter_base_only;
+        rs_lio_frame_base_only += iter_base_only;
+      }
+    }
     auto rot_add = solution.block<3, 1>(0, 0);
     auto t_add = solution.block<3, 1>(3, 0);
     if ((rot_add.norm() * 57.3 < 0.01) && (t_add.norm() * 100 < 0.015)) { flg_EKF_converged = true; }
@@ -513,6 +775,11 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
       EKF_stop_flg = true;
     }
     if (EKF_stop_flg) break;
+  }
+
+  if (rs_joint_lio_active && rs_aug && lio_final_aug_P.size() == rs_aug->P().size()) {
+    rs_aug->setP(lio_final_aug_P);
+    state_.cov = lio_final_aug_P.topLeftCorner(DIM_STATE, DIM_STATE);
   }
 
   // double t2 = omp_get_wtime();
@@ -766,6 +1033,11 @@ void VoxelMapManager::build_single_residual(pointWithVar &pv, const VoxelOctoTre
           single_ptpl.center_ = plane.center_;
           single_ptpl.d_ = plane.d_;
           single_ptpl.layer_ = current_layer;
+          single_ptpl.p_imu_acquire = pv.p_imu_acquire;
+          single_ptpl.t_acquire_sec = pv.t_acquire_sec;
+          single_ptpl.row_segment = pv.row_segment;
+          single_ptpl.row_lambda = pv.row_lambda;
+          single_ptpl.row_coupled = pv.row_coupled;
           single_ptpl.dis_to_plane_ = plane.normal_(0) * p_w(0) + plane.normal_(1) * p_w(1) + plane.normal_(2) * p_w(2) + plane.d_;
         }
         return;

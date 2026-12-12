@@ -30,6 +30,15 @@ void ensureDirectory(const std::string &path) {
 
 const char *bool01(bool value) { return value ? "1" : "0"; }
 
+std::string csvField(const std::string &value) {
+  std::string escaped = value;
+  for (size_t pos = 0; (pos = escaped.find('"', pos)) != std::string::npos;
+       pos += 2) {
+    escaped.insert(pos, 1, '"');
+  }
+  return "\"" + escaped + "\"";
+}
+
 }  // namespace
 
 RsFrameLogger::~RsFrameLogger() { flush(); }
@@ -70,7 +79,13 @@ void RsFrameLogger::writeHeader() {
              "mean_photo_residual,pose_correction_norm,map_created,"
              "map_candidates,features_created,color_projected,color_rejected,"
              "query_ms,update_ms,map_ms,color_ms,augmented_requested,"
-             "augmented_active,trajectory_model,status\n";
+             "augmented_active,trajectory_model,status,clones,lio_active,"
+             "lidar_clone_coupling,vio_joint_updates,vio_joint_rejections,"
+             "nonzero_knot_rows,photometric_residuals,reference_warp_rows,"
+             "lio_joint_updates,lio_base_only_rows,lio_row_coupled_rows,"
+             "lio_nonzero_knot_rows,lio_out_of_window_rows,lio_clone_dx_norm,"
+             "lio_cross_cov_delta,lio_inverse_condition,vio_td_gradient,"
+             "vio_td_jac_sq,vio_td_step,augmented_reason\n";
   header_written_ = true;
 }
 
@@ -82,7 +97,7 @@ void RsFrameLogger::writeFrame(
     int map_candidates, int features_created, int color_projected,
     int color_rejected, int configured_kmax, double query_ms, double update_ms,
     double map_ms, double color_ms, bool augmented_requested,
-    bool augmented_active) {
+    bool augmented_active, const RsAugStats &aug) {
   if (!enabled_) return;
   if (!header_written_) writeHeader();
   std::ostringstream segments;
@@ -110,7 +125,23 @@ void RsFrameLogger::writeFrame(
           << features_created << ',' << color_projected << ',' << color_rejected << ','
           << query_ms << ',' << update_ms << ',' << map_ms << ',' << color_ms << ','
           << bool01(augmented_requested) << ',' << bool01(augmented_active) << ','
-          << "local_constant_motion_nominal,no_cross_covariance\n";
+          << (augmented_active ? "imu_integrated_clones"
+                               : "local_constant_motion_nominal")
+          << ',' << (augmented_active ? "joint_base_clone"
+                                      : "no_cross_covariance")
+          << ',' << aug.clones << ',' << aug.lio_active << ','
+          << csvField(aug.lidar_coupling) << ',' << aug.vio_joint_updates << ','
+          << aug.vio_joint_rejections << ',' << aug.nonzero_knot_rows << ','
+          << aug.photometric_residuals << ',' << aug.reference_warp_rows << ','
+          << aug.lio_joint_updates << ',' << aug.lio_base_only_rows << ','
+          << aug.lio_row_coupled_rows << ',' << aug.lio_nonzero_knot_rows << ','
+          << aug.lio_out_of_window_rows << ',' << aug.lio_clone_dx_norm << ','
+          << aug.lio_cross_cov_delta << ',' << std::scientific
+          << std::setprecision(6) << aug.lio_inverse_condition << std::fixed
+          << std::setprecision(9) << ','
+          << aug.vio_td_gradient << ',' << aug.vio_td_jac_sq << ','
+          << aug.vio_td_step << ','
+          << csvField(aug.reason) << '\n';
   flush();
 }
 

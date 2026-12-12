@@ -28,9 +28,12 @@ def parameters(path):
 def main():
     base = parameters(BASE)
     assert EXPECTED <= set(base["rs_trajectory"]), "missing baseline RS keys"
-    assert base["rs_trajectory"]["enable"] is False
+    for key in ("enable", "query_enable", "residual_enable",
+                "map_create_enable", "reference_warp_enable",
+                "color_enable", "augmented"):
+        assert base["rs_trajectory"][key] is False, (
+            f"experimental RS path must be off by default: {key}")
     assert base["rs_trajectory"]["readout_time_sec"] == 0.0
-    assert base["rs_trajectory"]["augmented"] is False
 
     for path in sorted(glob.glob(os.path.join(CONFIG, "rs_trajectory_*.yaml"))):
         overlay = parameters(path)
@@ -46,7 +49,15 @@ def main():
         assert merged["rs_trajectory"]["readout_time_sec"] == 0.0, (
             path, "preset must not invent an unmeasured camera readout")
         if overlay["rs_trajectory"].get("augmented", False):
-            assert "blocked" in os.path.basename(path)
+            feasible = (
+                merged["rs_trajectory"].get("enable", False)
+                and merged["rs_trajectory"].get("residual_enable", False)
+                and merged["rs_trajectory"].get("readout_time_sec", 0.0) > 0.0
+                and merged["rs_trajectory"].get("kmax", 0) > 0
+            )
+            if not feasible:
+                assert "blocked" in os.path.basename(path), (
+                    path, "infeasible augmented preset must be named blocked")
 
     print("FL2 RS YAML presets valid; non-RS parameters unchanged")
     return 0

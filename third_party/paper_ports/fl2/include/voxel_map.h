@@ -14,6 +14,8 @@ which is included as part of this source code package.
 #define VOXEL_MAP_H_
 
 #include "common_lib.h"
+#include "rs_lidar.h"
+#include "rs_augmented.h"
 #include <Eigen/Dense>
 #include <fstream>
 #include <math.h>
@@ -64,6 +66,11 @@ typedef struct PointToPlane
   double eigen_value_;
   bool is_valid_;
   float dis_to_plane_;
+  Eigen::Vector3d p_imu_acquire = Eigen::Vector3d::Zero();
+  double t_acquire_sec = 0.0;
+  int row_segment = -1;
+  double row_lambda = 0.0;
+  bool row_coupled = false;
 } PointToPlane;
 
 typedef struct VoxelPlane
@@ -204,6 +211,26 @@ public:
   float ave_ekf_time = 0.0;
   int scan_count = 0;
   StatesGroup state_;
+  paper_ports::fl2::RsAugmentedState *rs_aug = nullptr;
+  bool rs_joint_lio_active = false;
+  bool rs_abort_augmented_requested = false;
+  std::string rs_joint_lio_error;
+  uint64_t rs_joint_lio_updates = 0;
+  uint64_t rs_lio_base_only_rows = 0;
+  uint64_t rs_lio_row_coupled_rows = 0;
+  uint64_t rs_lio_nonzero_knot_rows = 0;
+  uint64_t rs_lio_out_of_window_rows = 0;
+  uint64_t rs_lio_frame_joint_updates = 0;
+  uint64_t rs_lio_frame_base_only = 0;
+  uint64_t rs_lio_frame_row_coupled = 0;
+  uint64_t rs_lio_frame_nonzero_knots = 0;
+  uint64_t rs_lio_frame_out_of_window = 0;
+  double rs_lio_frame_clone_dx_norm = 0.0;
+  double rs_lio_frame_cross_cov_delta = 0.0;
+  double rs_lio_frame_inverse_condition = 1.0;
+  std::vector<paper_ports::fl2::LidarRowObservation> rs_acquisition_rows;
+  paper_ports::fl2::Trajectory rs_lidar_trajectory;
+  double rs_lidar_window_end_sec = 0.0;
   V3D position_last_;
 
   V3D last_slide_position = {0,0,0};
@@ -227,6 +254,14 @@ public:
   };
 
   void StateEstimation(StatesGroup &state_propagat);
+  // Opt-in augmented-LIO downsampling.  One real input point represents each
+  // voxel so its raw coordinates, acquisition time and deskewed body point
+  // remain a consistent observation.  Returns false when metadata is absent.
+  bool downsampleAugmentedRepresentatives(
+      const PointCloudXYZI::Ptr &input,
+      const std::vector<paper_ports::fl2::LidarRowObservation> &metadata,
+      double voxel_size, PointCloudXYZI *output,
+      std::vector<paper_ports::fl2::LidarRowObservation> *output_metadata);
   void TransformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d t, const PointCloudXYZI::Ptr &input_cloud,
                       pcl::PointCloud<pcl::PointXYZI>::Ptr &trans_cloud);
 

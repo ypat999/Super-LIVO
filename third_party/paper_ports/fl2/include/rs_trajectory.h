@@ -160,6 +160,11 @@ bool locateSegment(const Trajectory &trajectory, double s, int *segment,
                    double *lambda);
 
 bool poseAtS(const Trajectory &trajectory, double s, PoseSample *out);
+// Evaluate a known segment/weight directly.  This is required for adaptive,
+// non-uniform knot times where a normalized time cannot encode both segment
+// and lambda by a single index fraction.
+bool poseAtSegment(const Trajectory &trajectory, int segment, double lambda,
+                   PoseSample *out);
 
 Mat3 so3Exp(const Vec3 &phi);
 Vec3 so3Log(const Mat3 &R);

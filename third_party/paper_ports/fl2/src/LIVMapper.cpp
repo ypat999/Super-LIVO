@@ -11,10 +11,24 @@ which is included as part of this source code package.
 */
 
 #include "LIVMapper.h"
+#include "parity_trace.hpp"
 #include "rs_augmented.h"
+#include <openssl/sha.h>
+#include <rclcpp/serialization.hpp>
+#include <rclcpp/serialized_message.hpp>
+#if defined(FAST_LIVO_HAS_ROSBAG2_CPP)
+#include <rosbag2_cpp/reader.hpp>
+#include <rosbag2_storage/storage_options.hpp>
+#include <rosbag2_cpp/converter_options.hpp>
+#include <rosbag2_storage/serialized_bag_message.hpp>
+#endif
 #include <stdexcept>
 #include <vikit/camera_loader.h>
 #include <opencv2/imgproc.hpp>
+// The distro PCL library uses a different Eigen allocation path than this
+// -march=native target.  Instantiate VoxelGrid in this TU so output point
+// buffers are allocated and released consistently.
+#include <pcl/filters/impl/voxel_grid.hpp>
 
 using namespace Sophus;
 LIVMapper::LIVMapper(rclcpp::Node::SharedPtr &node, std::string node_name,
@@ -48,7 +62,13 @@ LIVMapper::LIVMapper(rclcpp::Node::SharedPtr &node, std::string node_name,
   vio_manager->rs_cfg = rs_pending_config;
   vio_manager->rs_augmented_requested = rs_pending_augmented;
   vio_manager->rs_augmented_active = false;
-  vio_manager->rs_augmented_block_reason = paper_ports::fl2::augmentedIntegrationBlocker();
+  vio_manager->rs_augmented_block_reason =
+      (rs_pending_augmented && !rs_pending_config.augmented)
+          ? "invalid augmented RS configuration"
+          : paper_ports::fl2::augmentedIntegrationBlocker();
+  p_imu->configureAugmented(rs_pending_config.augmented,
+                            rs_pending_config.kmax,
+                            rs_pending_config.readout_time_sec);
   if (rs_pending_config.diagnostic_enable)
   {
     std::string error;
@@ -128,6 +148,12 @@ void LIVMapper::readParameters(rclcpp::Node::SharedPtr &node)
   this->node->declare_parameter<double>("rs_trajectory.projection_tol_px", 0.05);
   this->node->declare_parameter<bool>("rs_trajectory.diagnostic_enable", false);
   this->node->declare_parameter<std::string>("rs_trajectory.diagnostic_dir", "Log/rs_trajectory");
+  this->node->declare_parameter<std::string>("parity.trace_path", "");
+  this->node->declare_parameter<std::string>("parity.direct_bag", "");
+  this->node->declare_parameter<std::string>("parity.direct_done_path", "");
+  this->node->declare_parameter<double>("parity.direct_start", 0.0);
+  this->node->declare_parameter<double>("parity.direct_window", 0.0);
+  this->node->declare_parameter<double>("parity.direct_stall_timeout", 120.0);
 
   this->node->declare_parameter<bool>("uav.imu_rate_odom", false);
   this->node->declare_parameter<bool>("uav.gravity_align_en", false);
@@ -180,6 +206,21 @@ void LIVMapper::readParameters(rclcpp::Node::SharedPtr &node)
   this->node->get_parameter("common.lidar_en", lidar_en);
   this->node->get_parameter("split.vio_update_en", vio_update_en);
   this->node->get_parameter("common.img_topic", img_topic);
+  this->node->get_parameter("parity.trace_path", parity_trace_path_);
+  this->node->get_parameter("parity.direct_bag", parity_direct_bag_);
+  this->node->get_parameter("parity.direct_done_path", parity_direct_done_path_);
+  this->node->get_parameter("parity.direct_start", parity_direct_start_);
+  this->node->get_parameter("parity.direct_window", parity_direct_window_);
+  this->node->get_parameter("parity.direct_stall_timeout", parity_direct_stall_timeout_);
+  parity_trace_enabled_ = !parity_trace_path_.empty();
+  if (parity_trace_enabled_) {
+    parity_trace_stream_.open(parity_trace_path_, std::ios::out | std::ios::trunc);
+    if (!parity_trace_stream_)
+      throw std::runtime_error("cannot open parity trace: " + parity_trace_path_);
+  }
+  parity_direct_enabled_ = !parity_direct_bag_.empty();
+  if (parity_direct_enabled_ && parity_direct_done_path_.empty())
+    throw std::runtime_error("parity.direct_done_path is required with direct_bag");
 
   this->node->get_parameter("vio.normal_en", normal_en);
   this->node->get_parameter("vio.inverse_composition_en", inverse_composition_en);
@@ -238,6 +279,8 @@ void LIVMapper::readParameters(rclcpp::Node::SharedPtr &node)
   this->node->get_parameter("rs_trajectory.diagnostic_dir", rs_input.diagnostic_dir);
   const auto rs_validated = paper_ports::fl2::validateRsConfig(rs_input);
   rs_pending_config = rs_validated.value;
+  // Raw request for diagnostics only.  All synchronization/execution must
+  // use rs_pending_config.augmented after validation.
   rs_pending_augmented = rs_input.augmented;
   for (const auto &warning : rs_validated.warnings)
     RCLCPP_WARN(this->node->get_logger(), "[rs_trajectory] %s", warning.c_str());
@@ -416,6 +459,9 @@ void LIVMapper::initializeFiles()
 
 void LIVMapper::initializeSubscribersAndPublishers(rclcpp::Node::SharedPtr &node, image_transport::ImageTransport &it_)
 {
+  // Create /tf exactly once.  Rebuilding it per frame both churns publishers
+  // and throws RCLError if SIGINT invalidates the context mid-frame.
+  tf_broadcaster = std::make_shared<tf2_ros::TransformBroadcaster>(node);
   initializePublishers(node, it_);
   initializeSensorSubscriptions();
 }
@@ -520,11 +566,118 @@ void LIVMapper::gravityAlignment()
   }
 }
 
-void LIVMapper::processImu() 
+void LIVMapper::processImu()
 {
   // double t0 = omp_get_wtime();
 
+  if (rs_pending_config.augmented && slam_mode_ == LIVO &&
+      !p_imu->imu_need_init &&
+      !(LidarMeasures.lio_vio_flg == VIO && p_imu->augmentedReadyForVio()) &&
+      !LidarMeasures.measures.empty()) {
+    const MeasureGroup &group = LidarMeasures.measures.back();
+    const double frame_end = LidarMeasures.lio_vio_flg == VIO
+        ? group.vio_time : group.lio_time;
+    const double exposure_start = frame_end - rs_pending_config.readout_time_sec;
+    // In the LIVO state machine the LIO group is cut at the synchronized
+    // image/exposure-end time; its vio_time field is not populated until the
+    // following empty-IMU VIO group.
+    if (LidarMeasures.lio_vio_flg == LIO || LidarMeasures.lio_vio_flg == VIO) {
+      const int intervals = std::max(1, std::min(rs_pending_config.kmax,
+                                                  paper_ports::fl2::kHardMaxClones));
+      std::vector<double> exposure_knots;
+      exposure_knots.reserve(intervals);
+      for (int i = 0; i < intervals; ++i) {
+        exposure_knots.push_back(exposure_start +
+                                 (frame_end - exposure_start) * i / intervals);
+      }
+      std::vector<double> knot_times = exposure_knots;
+      bool attempted_scan_extension = false;
+      if (LidarMeasures.lio_vio_flg == LIO) {
+        // The LIO cloud curvature has already been rebased to the same
+        // propagation origin as ImuProcess::prop_beg_time.  Extend the clone
+        // trajectory over the earlier scan with the remaining hard capacity;
+        // exposure knots keep the configured VIO resolution.
+        const PointCloudXYZI::Ptr *source = nullptr;
+        if (LidarMeasures.pcl_proc_cur && !LidarMeasures.pcl_proc_cur->empty())
+          source = &LidarMeasures.pcl_proc_cur;
+        else if (LidarMeasures.lidar)
+          source = &LidarMeasures.lidar;
+        if (source && *source && !(*source)->empty() &&
+            p_imu->hasLastPropagationEnd() &&
+            exposure_start - p_imu->lastPropagationEnd() > 0.002) {
+          float min_curvature_ms = std::numeric_limits<float>::infinity();
+          for (const auto &point : (*source)->points) {
+            if (std::isfinite(point.curvature))
+              min_curvature_ms = std::min(min_curvature_ms, point.curvature);
+          }
+          double scan_start = 0.0;
+          double scan_duration = 0.0;
+          int scan_slots = 0;
+          if (std::isfinite(min_curvature_ms)) {
+            scan_start = p_imu->lastPropagationEnd() +
+                         static_cast<double>(min_curvature_ms) / 1000.0;
+            scan_duration = exposure_start - scan_start;
+            const int spare = std::max(
+                0, paper_ports::fl2::kHardMaxClones - intervals);
+            const double duration_slots =
+                std::floor(scan_duration / 0.003);
+            if (std::isfinite(duration_slots)) {
+              scan_slots = std::min(
+                  spare, std::max(0, static_cast<int>(duration_slots)));
+            }
+          }
+          if (scan_slots > 0 && scan_duration > 0.0) {
+            std::vector<double> scan_knots;
+            scan_knots.reserve(scan_slots);
+            for (int i = 0; i < scan_slots; ++i) {
+              scan_knots.push_back(
+                  scan_start + scan_duration * i / scan_slots);
+            }
+            knot_times.insert(knot_times.begin(), scan_knots.begin(),
+                               scan_knots.end());
+            attempted_scan_extension = true;
+          }
+        }
+      }
+      bool prepared = LidarMeasures.lio_vio_flg == VIO
+          ? p_imu->beginAugmentedFrame(knot_times, exposure_start, frame_end,
+                                       _state, false)
+          : p_imu->beginAugmentedFrame(
+                knot_times, exposure_start, frame_end, _state, true,
+                paper_ports::fl2::kHardMaxClones);
+      if (!prepared && attempted_scan_extension &&
+          LidarMeasures.lio_vio_flg == LIO) {
+        // A scan-wide IMU gap must not disable the already validated exposure
+        // trajectory.  Out-of-window LIO points then stay explicitly base-only.
+        RCLCPP_WARN(this->node->get_logger(),
+                    "[RS-AUG] scan-wide knots unavailable (%s); retry exposure-only",
+                    p_imu->augmentedBlockReason().c_str());
+        knot_times = exposure_knots;
+        prepared = p_imu->beginAugmentedFrame(
+            knot_times, exposure_start, frame_end, _state, true);
+      }
+      if (!prepared) {
+        static int rs_aug_prepare_warnings = 0;
+        if (rs_aug_prepare_warnings++ < 8) {
+          RCLCPP_WARN(this->node->get_logger(),
+                      "[RS-AUG] frame skipped to 19D row path: %s",
+                      p_imu->augmentedBlockReason().c_str());
+        }
+      }
+    }
+  }
+
   p_imu->Process2(LidarMeasures, _state, feats_undistort);
+  if (rs_pending_config.augmented && !p_imu->augmentedReadyForVio()) {
+    static int rs_aug_prop_warnings = 0;
+    if (rs_aug_prop_warnings++ < 12) {
+      RCLCPP_WARN(this->node->get_logger(),
+                  "[RS-AUG] propagation unavailable after %s: %s (clones=%d)",
+                  LidarMeasures.lio_vio_flg == LIO ? "LIO" : "VIO",
+                  p_imu->augmentedBlockReason().c_str(),
+                  p_imu->augmented() ? p_imu->augmented()->cloneCount() : -1);
+    }
+  }
 
   if (gravity_align_en) gravityAlignment();
 
@@ -560,8 +713,10 @@ void LIVMapper::stateEstimationAndMapping()
   }
 }
 
-void LIVMapper::handleVIO() 
+void LIVMapper::handleVIO()
 {
+  vio_manager->rs_aug = p_imu->augmented();
+  vio_manager->rs_augmented_active = false;
   euler_cur = RotMtoEuler(_state.rot_end);
   fout_pre << std::setw(20) << LidarMeasures.last_lio_update_time - _first_lidar_time << " " << euler_cur.transpose() * 57.3 << " "
             << _state.pos_end.transpose() << " " << _state.vel_end.transpose() << " " << _state.bias_g.transpose() << " "
@@ -570,6 +725,8 @@ void LIVMapper::handleVIO()
   if (pcl_w_wait_pub->empty() || (pcl_w_wait_pub == nullptr)) 
   {
     std::cout << "[ VIO ] No point!!!" << std::endl;
+    p_imu->abortAugmentedFrame("no visual points");
+    vio_manager->rs_augmented_active = false;
     return;
   }
     
@@ -640,10 +797,41 @@ void LIVMapper::handleVIO()
     }
   }
 
+  vio_manager->rs_last_lio_active = voxelmap_manager->rs_joint_lio_active;
+  vio_manager->rs_last_lio_coupling =
+      !voxelmap_manager->rs_joint_lio_active
+          ? "none"
+          : (voxelmap_manager->rs_lio_frame_row_coupled > 0 ? "mixed_row"
+                                                           : "base_only");
+  vio_manager->rs_last_lio_error = voxelmap_manager->rs_joint_lio_error;
+  // Frame statistics are per current LIO update (summed over EKF iterations);
+  // the manager's rs_lio_*_rows totals remain process-lifetime counters.
+  vio_manager->rs_last_lio_joint_updates =
+      voxelmap_manager->rs_lio_frame_joint_updates;
+  vio_manager->rs_last_lio_base_only_rows =
+      voxelmap_manager->rs_lio_frame_base_only;
+  vio_manager->rs_last_lio_row_coupled_rows =
+      voxelmap_manager->rs_lio_frame_row_coupled;
+  vio_manager->rs_last_lio_nonzero_knot_rows =
+      voxelmap_manager->rs_lio_frame_nonzero_knots;
+  vio_manager->rs_last_lio_out_of_window_rows =
+      voxelmap_manager->rs_lio_frame_out_of_window;
+  vio_manager->rs_last_lio_clone_dx_norm =
+      voxelmap_manager->rs_lio_frame_clone_dx_norm;
+  vio_manager->rs_last_lio_cross_cov_delta =
+      voxelmap_manager->rs_lio_frame_cross_cov_delta;
+  vio_manager->rs_last_lio_inverse_condition =
+      voxelmap_manager->rs_lio_frame_inverse_condition;
   vio_manager->processFrame(LidarMeasures.measures.back().img, _pv_list,
                             voxelmap_manager->voxel_map_,
                             LidarMeasures.last_lio_update_time - _first_lidar_time,
                             LidarMeasures.measures.back().vio_time);
+  if (vio_manager->rs_augmented_active) {
+    p_imu->finishAugmentedFrame(&_state);
+  } else {
+    p_imu->abortAugmentedFrame(vio_manager->rs_augmented_block_reason);
+  }
+  vio_manager->rs_augmented_active = false;
 
   if (vio_manager->td_estimate_enable && vio_manager->td_step_pending != 0.0)
   {
@@ -709,14 +897,27 @@ void LIVMapper::handleVIO()
             << _state.bias_a.transpose() << " " << V3D(_state.inv_expo_time, 0, 0).transpose() << " " << feats_undistort->points.size() << std::endl;
 }
 
-void LIVMapper::handleLIO() 
-{    
+void LIVMapper::handleLIO()
+{
+  voxelmap_manager->rs_aug = p_imu->augmented();
+  voxelmap_manager->rs_joint_lio_active =
+      rs_pending_config.augmented && slam_mode_ == LIVO &&
+      p_imu->augmentedReadyForVio() &&
+      p_imu->augmented() && p_imu->augmented()->cloneCount() > 0;
+  voxelmap_manager->rs_joint_lio_error.clear();
+  voxelmap_manager->rs_abort_augmented_requested = false;
+  voxelmap_manager->rs_lidar_window_end_sec =
+      p_imu->augmentedExposureEnd();
+  vio_manager->rs_last_lio_active = voxelmap_manager->rs_joint_lio_active;
+  vio_manager->rs_last_lio_coupling =
+      voxelmap_manager->rs_joint_lio_active ? "mixed_row" : "none";
+  vio_manager->rs_last_lio_error.clear();
   euler_cur = RotMtoEuler(_state.rot_end);
   fout_pre << setw(20) << LidarMeasures.last_lio_update_time - _first_lidar_time << " " << euler_cur.transpose() * 57.3 << " "
            << _state.pos_end.transpose() << " " << _state.vel_end.transpose() << " " << _state.bias_g.transpose() << " "
            << _state.bias_a.transpose() << " " << V3D(_state.inv_expo_time, 0, 0).transpose() << endl;
            
-  if (feats_undistort->empty() || (feats_undistort == nullptr)) 
+  if (!feats_undistort || feats_undistort->empty())
   {
     std::cout << "[ LIO ]: No point!!!" << std::endl;
     return;
@@ -724,9 +925,20 @@ void LIVMapper::handleLIO()
 
   double t0 = omp_get_wtime();
 
-  downSizeFilterSurf.setInputCloud(feats_undistort);
-  downSizeFilterSurf.filter(*feats_down_body);
-  
+  voxelmap_manager->rs_acquisition_rows.clear();
+  const auto &acquisition = p_imu->lidarAcquisitionRows();
+  const bool use_row_representatives =
+      voxelmap_manager->rs_joint_lio_active &&
+      acquisition.size() == feats_undistort->size() &&
+      voxelmap_manager->downsampleAugmentedRepresentatives(
+          feats_undistort, acquisition, filter_size_surf_min,
+          feats_down_body.get(), &voxelmap_manager->rs_acquisition_rows);
+  if (!use_row_representatives) {
+    downSizeFilterSurf.setInputCloud(feats_undistort);
+    downSizeFilterSurf.filter(*feats_down_body);
+    voxelmap_manager->rs_acquisition_rows.clear();
+  }
+
   double t_down = omp_get_wtime();
 
   feats_down_size = feats_down_body->points.size();
@@ -734,8 +946,8 @@ void LIVMapper::handleLIO()
   transformLidar(_state.rot_end, _state.pos_end, feats_down_body, feats_down_world);
   voxelmap_manager->feats_down_world_ = feats_down_world;
   voxelmap_manager->feats_down_size_ = feats_down_size;
-  
-  if (!lidar_map_inited) 
+
+  if (!lidar_map_inited)
   {
     lidar_map_inited = true;
     voxelmap_manager->BuildVoxelMap();
@@ -746,6 +958,18 @@ void LIVMapper::handleLIO()
   voxelmap_manager->StateEstimation(state_propagat);
   _state = voxelmap_manager->state_;
   _pv_list = voxelmap_manager->pv_list_;
+  if (voxelmap_manager->rs_abort_augmented_requested) {
+    p_imu->abortAugmentedFrame(voxelmap_manager->rs_joint_lio_error.empty()
+                                   ? "LIO joint update fallback"
+                                   : voxelmap_manager->rs_joint_lio_error);
+    voxelmap_manager->rs_joint_lio_active = false;
+  }
+  vio_manager->rs_last_lio_active = voxelmap_manager->rs_joint_lio_active;
+  vio_manager->rs_last_lio_coupling =
+      !voxelmap_manager->rs_joint_lio_active
+          ? "none"
+          : (voxelmap_manager->rs_lio_frame_row_coupled > 0 ? "mixed_row"
+                                                           : "base_only");
 
   double t2 = omp_get_wtime();
 
@@ -951,15 +1175,21 @@ void LIVMapper::run(rclcpp::Node::SharedPtr &node)
 
     // ---- 坏帧护栏 ----
     // 判据对齐 Super-LIO Guard（frame_gap_guard_en / frame_gap_max=0.2 /
-    // imu_cover_max=0.03 / max_consecutive=9）。窗口时间在 processImu 内会被
-    // 改写（meas.last_lio_update_time = prop_end_time），必须先取窗再传播。
+    // imu_cover_max=0.03 / max_consecutive=9）。覆盖窗口必须在 processImu
+    // 前从 ImuProcess 取实际上一次传播终点；初始化期间该检查不适用。
     // 跳过的包只丢 EKF 观测与建图，IMU 预传播照常推进（时间簿记不变）。
     ++guard_frame_num_;
     const EKF_STATE guard_flg = LidarMeasures.lio_vio_flg;
     double guard_imu_head_gap = 1e9, guard_imu_tail_gap = 1e9;
-    if (guard_en_ && guard_flg == LIO && !LidarMeasures.measures.empty()) {
+    bool guard_imu_coverage_applicable = false;
+    if (guard_en_ && guard_flg == LIO && !LidarMeasures.measures.empty() &&
+        lidarImuCoverageGuardApplicable(p_imu->imu_need_init,
+                                        p_imu->hasLastPropagationEnd())) {
       const MeasureGroup &g = LidarMeasures.measures.back();
-      const double win_beg = LidarMeasures.last_lio_update_time;
+      // This is the origin used by UndistortPcl, not the synchronization
+      // group's last_lio_update_time, which remains stale during init.
+      const double win_beg = p_imu->lastPropagationEnd();
+      guard_imu_coverage_applicable = true;
       if (!g.imu.empty()) {
         guard_imu_head_gap = stamp2Sec(g.imu.front()->header.stamp) - win_beg;
         guard_imu_tail_gap = g.lio_time - stamp2Sec(g.imu.back()->header.stamp);
@@ -968,12 +1198,16 @@ void LIVMapper::run(rclcpp::Node::SharedPtr &node)
     processImu();
     bool guard_pass = true;
     if (guard_en_ && guard_flg == LIO) {
-      const double lidar_gap = (guard_prev_lidar_hdr_ < 0.0 || guard_cur_lidar_hdr_ < 0.0)
-          ? 0.0 : (guard_cur_lidar_hdr_ - guard_prev_lidar_hdr_);
+      // sync_packages may consume several lidar headers in one LIVO group.
+      // guard_lidar_input_gap_ is the maximum gap between adjacent actual
+      // input headers, including the boundary from the previous group.
+      const double lidar_gap = guard_lidar_input_gap_;
+      const bool imu_coverage_over = guard_imu_coverage_applicable &&
+          (guard_imu_head_gap > guard_imu_cover_max_ ||
+           guard_imu_tail_gap > guard_imu_cover_max_);
       guard_prev_lidar_hdr_ = guard_cur_lidar_hdr_;
       if (guard_cur_lidar_hdr_ >= 0.0 &&
-          (lidar_gap > guard_frame_gap_max_ || guard_imu_head_gap > guard_imu_cover_max_ ||
-           guard_imu_tail_gap > guard_imu_cover_max_)) {
+          (lidar_gap > guard_frame_gap_max_ || imu_coverage_over)) {
         ++guard_consec_skip_;
         ++guard_skip_total_;
         guard_pass = false;
@@ -1433,6 +1667,8 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       meas.lidar_frame_beg_time = lid_header_time_buffer.front();                                                // generate lidar_frame_beg_time
       meas.lidar_frame_end_time = meas.lidar_frame_beg_time + meas.lidar->points.back().curvature / double(1000); // calc lidar scan end time
       guard_cur_lidar_hdr_ = meas.lidar_frame_beg_time; // 坏帧护栏：记录本包最近雷达帧头
+      guard_lidar_input_gap_ = guard_prev_lidar_hdr_ < 0.0 ? 0.0
+          : std::max(0.0, guard_cur_lidar_hdr_ - guard_prev_lidar_hdr_);
       meas.pcl_proc_cur = meas.lidar;
       lidar_pushed = true;                                                                                       // flag
     }
@@ -1484,7 +1720,10 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
     {
       // printf("!!! meas.lio_vio_flg: %d \n", meas.lio_vio_flg);
       const double rs_bulk_shift = rolling_shutter_enable ? (0.5 - rs_anchor_factor) * rs_tr_readout : 0.0;
-      double img_capture_time = img_time_buffer.front() + exposure_time_init + rs_bulk_shift;
+      const double rs_aug_shift = rs_pending_config.augmented
+          ? (1.0 - rs_pending_config.base_row_s) * rs_pending_config.readout_time_sec
+          : 0.0;
+      double img_capture_time = img_time_buffer.front() + exposure_time_init + rs_bulk_shift + rs_aug_shift;
       /*** has img topic, but img topic timestamp larger than lidar end time,
        * process lidar topic. After LIO update, the meas.lidar_frame_end_time
        * will be refresh. ***/
@@ -1551,11 +1790,18 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       meas.pcl_proc_next->reserve(max_size);
       // deque<PointCloudXYZI::Ptr> lidar_buffer_tmp;
 
+      guard_lidar_input_gap_ = 0.0;
+      double previous_input_header = guard_prev_lidar_hdr_;
+
       while (!lid_raw_data_buffer.empty())
       {
         if (lid_header_time_buffer.front() > img_capture_time) break;
         auto pcl(lid_raw_data_buffer.front()->points);
         double frame_header_time(lid_header_time_buffer.front());
+        if (previous_input_header >= 0.0)
+          guard_lidar_input_gap_ = std::max(
+              guard_lidar_input_gap_, frame_header_time - previous_input_header);
+        previous_input_header = frame_header_time;
         guard_cur_lidar_hdr_ = frame_header_time; // 坏帧护栏：最后一次覆盖即本包最近雷达帧头
         float max_offs_time_ms = (m.lio_time - frame_header_time) * 1000.0f;
 
@@ -1590,7 +1836,10 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
     case LIO:
     {
       const double rs_bulk_shift = rolling_shutter_enable ? (0.5 - rs_anchor_factor) * rs_tr_readout : 0.0;
-      double img_capture_time = img_time_buffer.front() + exposure_time_init + rs_bulk_shift;
+      const double rs_aug_shift = rs_pending_config.augmented
+          ? (1.0 - rs_pending_config.base_row_s) * rs_pending_config.readout_time_sec
+          : 0.0;
+      double img_capture_time = img_time_buffer.front() + exposure_time_init + rs_bulk_shift + rs_aug_shift;
       meas.lio_vio_flg = VIO;
       // printf("[ Data Cut ] VIO \n");
       meas.measures.clear();
@@ -1640,6 +1889,8 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       meas.lidar_frame_beg_time = lid_header_time_buffer.front(); // generate lidar_beg_time
       meas.lidar_frame_end_time  = meas.lidar_frame_beg_time + meas.lidar->points.back().curvature / double(1000); // calc lidar scan end time
       guard_cur_lidar_hdr_ = meas.lidar_frame_beg_time; // 坏帧护栏：记录本包最近雷达帧头
+      guard_lidar_input_gap_ = guard_prev_lidar_hdr_ < 0.0 ? 0.0
+          : std::max(0.0, guard_cur_lidar_hdr_ - guard_prev_lidar_hdr_);
       lidar_pushed = true;
     }
     struct MeasureGroup m; // standard method to keep imu message.
@@ -1941,8 +2192,7 @@ void LIVMapper::publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry
   odomAftMapped.header.stamp = sec2Stamp(LidarMeasures.last_lio_update_time);
   set_posestamp(odomAftMapped.pose.pose);
 
-  static std::shared_ptr<tf2_ros::TransformBroadcaster> br;
-  br = std::make_shared<tf2_ros::TransformBroadcaster>(this->node);
+  if (!rclcpp::ok() || !tf_broadcaster) return;
   tf2::Transform transform;
   tf2::Quaternion q;
   transform.setOrigin(tf2::Vector3(_state.pos_end(0), _state.pos_end(1), _state.pos_end(2)));
@@ -1951,7 +2201,7 @@ void LIVMapper::publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry
   q.setY(geoQuat.y);
   q.setZ(geoQuat.z);
   transform.setRotation(q);
-  br->sendTransform(geometry_msgs::msg::TransformStamped(createTransformStamped(transform, odomAftMapped.header.stamp, "camera_init", "aft_mapped")));
+  tf_broadcaster->sendTransform(geometry_msgs::msg::TransformStamped(createTransformStamped(transform, odomAftMapped.header.stamp, "camera_init", "aft_mapped")));
   pubOdomAftMapped->publish(odomAftMapped);
 }
 

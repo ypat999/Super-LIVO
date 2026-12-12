@@ -86,6 +86,8 @@ find_package(visualization_msgs REQUIRED)
 find_package(pcl_ros REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(rosbag2_cpp QUIET)
+find_package(OpenSSL QUIET)
 # Support both livox_ros_driver2 (newer) and livox_interfaces (older) CustomMsg
 find_package(livox_ros_driver2 QUIET)
 find_package(livox_interfaces QUIET
@@ -160,6 +162,9 @@ endif()
 if(livox_interfaces_FOUND)
   list(APPEND dependencies livox_interfaces)
 endif()
+if(rosbag2_cpp_FOUND)
+  list(APPEND dependencies rosbag2_cpp)
+endif()
 
 set(COMMON_DEPENDENCIES OpenMP::OpenMP_CXX fmt::fmt)
 
@@ -173,6 +178,7 @@ set(COMMON_DEPENDENCIES OpenMP::OpenMP_CXX fmt::fmt)
 add_library(rs_trajectory_math
   src/rs_trajectory.cpp
   src/rs_augmented.cpp
+  src/rs_lidar.cpp
   src/rs_diagnostics.cpp
 )
 target_include_directories(rs_trajectory_math PUBLIC
@@ -194,6 +200,13 @@ if(FL2_BUILD_RS_TESTS AND BUILD_TESTING)
   add_executable(rs_diagnostics_test tests/rs_diagnostics_test.cpp)
   target_link_libraries(rs_diagnostics_test PRIVATE rs_trajectory_math)
   add_test(NAME rs_diagnostics_csv COMMAND rs_diagnostics_test)
+  add_executable(rs_augmented_runtime_test tests/rs_augmented_runtime_test.cpp)
+  target_link_libraries(rs_augmented_runtime_test PRIVATE rs_trajectory_math)
+  add_test(NAME rs_augmented_runtime COMMAND rs_augmented_runtime_test)
+  add_executable(rs_lidar_row_test tests/rs_lidar_row_test.cpp)
+  target_link_libraries(rs_lidar_row_test PRIVATE rs_trajectory_math)
+  add_test(NAME rs_lidar_row_jacobian COMMAND rs_lidar_row_test)
+
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     add_test(NAME rs_config_presets
@@ -209,12 +222,30 @@ add_library(pre src/preprocess.cpp)
 add_library(imu_proc src/IMU_Processing.cpp)
 add_library(laser_mapping src/LIVMapper.cpp)
 add_library(utils src/utils.cpp)
+if(rosbag2_cpp_FOUND)
+  target_compile_definitions(laser_mapping PUBLIC FAST_LIVO_HAS_ROSBAG2_CPP=1)
+endif()
+if(OpenSSL_FOUND)
+  target_link_libraries(laser_mapping OpenSSL::Crypto)
+  target_link_libraries(vio OpenSSL::Crypto)
+endif()
 
 ament_target_dependencies(vio ${dependencies} )
 ament_target_dependencies(lio ${dependencies})
 ament_target_dependencies(pre ${dependencies})
 ament_target_dependencies(imu_proc ${dependencies})
 ament_target_dependencies(laser_mapping ${dependencies})
+
+if(FL2_BUILD_RS_TESTS AND BUILD_TESTING)
+  add_executable(rs_imu_propagation_test tests/rs_imu_propagation_test.cpp)
+  target_link_libraries(rs_imu_propagation_test imu_proc rs_trajectory_math)
+  ament_target_dependencies(rs_imu_propagation_test ${dependencies})
+  add_test(NAME rs_imu_propagation COMMAND rs_imu_propagation_test)
+  # Preserve the ROS runtime library path captured at configure time so a
+  # direct `ctest` invocation does not require a sourced shell.
+  set_tests_properties(rs_imu_propagation PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=$ENV{LD_LIBRARY_PATH}")
+endif()
 
 # linking libraries or executables to public dependencies
 find_library(VIKIT_COMMON_LIB vikit_common

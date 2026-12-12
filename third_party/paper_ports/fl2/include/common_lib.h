@@ -63,6 +63,16 @@ enum EKF_STATE
   LO = 3
 };
 
+// IMU coverage is defined by the propagation interval actually used by
+// ImuProcess.  During initialization, and before its first valid origin,
+// LidarMeasureGroup::last_lio_update_time can still be the initial LiDAR header
+// and must not be mistaken for a real propagation start.
+inline bool lidarImuCoverageGuardApplicable(bool imu_initializing,
+                                            bool has_prop_origin)
+{
+  return !imu_initializing && has_prop_origin;
+}
+
 struct MeasureGroup
 {
   double vio_time;
@@ -113,6 +123,15 @@ typedef struct pointWithVar
   Eigen::Matrix3d var;
   Eigen::Matrix3d point_crossmat;
   Eigen::Vector3d normal;
+  // Optional acquisition metadata used by frame-local augmented LIO.  It is
+  // filled only on that opt-in path and never affects legacy residual math.
+  Eigen::Vector3d raw_point_lidar = Eigen::Vector3d::Zero();
+  Eigen::Vector3d p_imu_acquire = Eigen::Vector3d::Zero();
+  double t_acquire_sec = 0.0;
+  int row_segment = -1;
+  double row_lambda = 0.0;
+  bool has_acquisition_metadata = false;
+  bool row_coupled = false;
   pointWithVar()
   {
     var_nostate = Eigen::Matrix3d::Zero();

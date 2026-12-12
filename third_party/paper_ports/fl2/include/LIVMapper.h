@@ -23,6 +23,8 @@ which is included as part of this source code package.
 #endif
 #include <image_transport/image_transport.hpp>
 #include <functional>
+#include <fstream>
+#include <memory>
 #include <tf2_ros/transform_broadcaster.h>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <nav_msgs/msg/path.hpp>
@@ -132,9 +134,44 @@ public:
   int guard_max_consecutive_ = 9;      // 连续跳过安全阀：强制放行一帧防纯 IMU 漂移
   double guard_cur_lidar_hdr_ = -1.0;  // 本包包含的最近雷达帧头时间（sync_packages 内更新）
   double guard_prev_lidar_hdr_ = -1.0; // 上一个 LIO 包的最近雷达帧头时间
+  // 相邻输入雷达头的最大间隔，覆盖一个同步包内消费多帧以及上一组尾帧到
+  // 本组首帧的边界。仅用于 guard 判定，不改变点云切分或传播时间。
+  double guard_lidar_input_gap_ = 0.0;
   int guard_consec_skip_ = 0;
   long guard_skip_total_ = 0;
   long guard_frame_num_ = 0;
+
+  // Opt-in deterministic bag input and stage traces. Empty trace/direct bag
+  // preserves ordinary ROS subscriptions and performs no SHA work.
+  std::string parity_trace_path_;
+  std::ofstream parity_trace_stream_;
+  bool parity_trace_enabled_ = false;
+  uint64_t parity_sequence_ = 0;
+  uint64_t parity_input_sequence_ = 0;
+  std::string parity_direct_bag_;
+  std::string parity_direct_done_path_;
+  double parity_direct_start_ = 0.0;
+  double parity_direct_window_ = 0.0;
+  double parity_direct_stall_timeout_ = 120.0;
+  uint64_t parity_direct_bag_origin_ns_ = 0;
+  uint64_t parity_direct_end_ns_ = 0;
+  uint64_t parity_direct_next_index_ = 0;
+  uint64_t parity_direct_accepted_ = 0;
+  uint64_t parity_direct_last_queue_size_ = 0;
+  uint64_t parity_direct_unchanged_syncs_ = 0;
+  bool parity_direct_enabled_ = false;
+  bool parity_direct_initialized_ = false;
+  bool parity_direct_eof_ = false;
+  bool parity_direct_finished_ = false;
+  std::shared_ptr<void> parity_direct_reader_;
+  std::shared_ptr<void> parity_direct_pending_;
+  std::chrono::steady_clock::time_point parity_direct_wait_since_;
+  void parityTrace(const char *stage, const char *result = nullptr);
+  void parityInputTrace(const char *stage, const char *topic, double stamp,
+                        size_t bytes, const std::string &sha256,
+                        uint64_t bag_index, int64_t bag_timestamp_ns);
+  bool parityDirectPump();
+  void parityDirectFinish(const std::string &status, const std::string &reason);
 
   int pub_scan_num = 1;
 
@@ -254,6 +291,7 @@ public:
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudEffect;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudMap;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pubOdomAftMapped;
+  std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pubPath;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudDyn;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudDynRmed;

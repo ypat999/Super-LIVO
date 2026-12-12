@@ -14,6 +14,7 @@ which is included as part of this source code package.
 
 #include "rs_augmented.h"
 
+#include <cstdlib>
 #include <sstream>
 
 using namespace Eigen;
@@ -204,8 +205,16 @@ void VIOManager::configureRowTrajectoryForFrame(double image_time)
 {
   if (rs_diagnostic_pending) writeRsFrameDiagnostics();
   rs_last_image_time = image_time;
-  rs_last_exposure_start = image_time - rs_cfg.base_row_s * rs_cfg.readout_time_sec;
-  rs_last_exposure_end = rs_last_exposure_start + rs_cfg.readout_time_sec;
+  if (rs_cfg.augmented) {
+    // The mapper waits through the exposure end only when augmented mode
+    // survived config validation.  Keep requested-vs-effective separate for
+    // diagnostics; using the raw request here would misalign blocked configs.
+    rs_last_exposure_end = image_time;
+    rs_last_exposure_start = image_time - rs_cfg.readout_time_sec;
+  } else {
+    rs_last_exposure_start = image_time - rs_cfg.base_row_s * rs_cfg.readout_time_sec;
+    rs_last_exposure_end = rs_last_exposure_start + rs_cfg.readout_time_sec;
+  }
   rs_query_stats.reset();
   rs_residual_stats.reset();
   rs_color_stats.reset();
@@ -217,14 +226,90 @@ void VIOManager::configureRowTrajectoryForFrame(double image_time)
   rs_last_accepted_iterations = 0;
   rs_last_photo_error = 0.0;
   rs_last_pose_correction = 0.0;
+  rs_augmented_block_reason.clear();
 
   if (!rs_cfg.row_enable) return;
+  rs_augmented_active = rs_augmented_requested && rs_aug &&
+                        rs_aug->cloneCount() > 0;
+  rs_last_clones = rs_augmented_active ? rs_aug->cloneCount() : 0;
+  if (rs_augmented_active) {
+    paper_ports::fl2::Trajectory trajectory;
+    trajectory.knots.reserve(rs_aug->cloneCount() + 1);
+    const double readout = std::max(1e-9, rs_cfg.readout_time_sec);
+    auto make_knot = [&](double t, const M3D &R, const V3D &p) {
+      paper_ports::fl2::Knot k;
+      k.t = t;
+      k.s = (t - rs_last_exposure_start) / readout;
+      k.R_wi = R;
+      k.p_wi = p;
+      return k;
+    };
+    rs_aug_clone_offset_ = 0;
+    while (rs_aug_clone_offset_ < rs_aug->cloneCount() &&
+           rs_aug->clone(rs_aug_clone_offset_).t_sec <
+               rs_last_exposure_start - 1e-5) {
+      ++rs_aug_clone_offset_;
+    }
+    for (int i = rs_aug_clone_offset_; i < rs_aug->cloneCount(); ++i) {
+      const auto &c = rs_aug->clone(i);
+      trajectory.knots.push_back(make_knot(c.t_sec, c.R_wi, c.p_wi));
+    }
+    trajectory.knots.push_back(make_knot(image_time, state->rot_end, state->pos_end));
+    trajectory.t_start = rs_last_exposure_start;
+    trajectory.t_end = rs_last_exposure_end;
+    constexpr double kExposureTimeToleranceS = 1e-5;
+    trajectory.valid = trajectory.knots.size() >= 2 &&
+                       trajectory.knots.front().s <= kExposureTimeToleranceS &&
+                       trajectory.knots.back().s >= 1.0 - kExposureTimeToleranceS;
+    bool monotonic = trajectory.valid;
+    for (size_t i = 1; i < trajectory.knots.size(); ++i) {
+      if (trajectory.knots[i].t <= trajectory.knots[i - 1].t)
+        monotonic = false;
+    }
+    if (!monotonic) {
+      rs_augmented_active = false;
+      rs_augmented_block_reason = trajectory.valid
+          ? "non-monotonic IMU clone times"
+          : "IMU clones do not cover the complete exposure window";
+    } else {
+      new_frame_->rs_trajectory = trajectory;
+      new_frame_->rs_image_time = image_time;
+      new_frame_->rs_has_trajectory = true;
+      rs_pending_trajectory = trajectory;
+      paper_ports::fl2::poseAtS(trajectory, rs_cfg.base_row_s,
+                                &new_frame_->rs_base_row_pose);
+      return;
+    }
+  }
   refreshRowTrajectoryFromState();
 }
 
 void VIOManager::refreshRowTrajectoryFromState()
 {
   if (!rsRowActive()) return;
+  if (rs_augmented_active && rs_aug && rs_aug->cloneCount() > 0) {
+    // Times and segment membership are fixed by the IMU propagation.  Only
+    // nominal poses change during iterated VIO; the terminal knot is base.
+    auto &knots = new_frame_->rs_trajectory.knots;
+    const int k_total = rs_aug->cloneCount();
+    const int k = k_total - rs_aug_clone_offset_;
+    if (rs_aug_clone_offset_ >= 0 && k >= 1 &&
+        static_cast<int>(knots.size()) == k + 1) {
+      for (int i = 0; i < k; ++i) {
+        const auto &c = rs_aug->clone(rs_aug_clone_offset_ + i);
+        knots[i].R_wi = c.R_wi;
+        knots[i].p_wi = c.p_wi;
+      }
+      knots[k].R_wi = state->rot_end;
+      knots[k].p_wi = state->pos_end;
+      new_frame_->rs_trajectory.valid = true;
+      rs_pending_trajectory = new_frame_->rs_trajectory;
+      return;
+    }
+    rs_augmented_active = false;
+    rs_augmented_block_reason = "trajectory/clone count mismatch";
+    ++rs_joint_rejections;
+  }
   rs_motion.omega_wi_body = rs_omega_b;
   rs_motion.accel_world = rs_accel_w;
   rs_intrinsics = {fx, fy, cx, cy};
@@ -358,6 +443,31 @@ void VIOManager::recordColorProjection(bool valid)
 void VIOManager::writeRsFrameDiagnostics()
 {
   if (!rs_logger.enabled() || !rs_diagnostic_pending) return;
+  paper_ports::fl2::RsAugStats aug;
+  aug.clones = rs_last_clones;
+  aug.lio_active = rs_last_lio_active ? 1 : 0;
+  aug.lidar_coupling = rs_last_lio_coupling.c_str();
+  aug.vio_joint_updates = rs_joint_updates;
+  aug.vio_joint_rejections = rs_joint_rejections;
+  aug.nonzero_knot_rows = rs_nonzero_knot_rows;
+  aug.photometric_residuals = rs_photometric_residuals;
+  aug.reference_warp_rows = rs_reference_warp_rows;
+  aug.lio_joint_updates = rs_last_lio_joint_updates;
+  aug.lio_base_only_rows = rs_last_lio_base_only_rows;
+  aug.lio_row_coupled_rows = rs_last_lio_row_coupled_rows;
+  aug.lio_nonzero_knot_rows = rs_last_lio_nonzero_knot_rows;
+  aug.lio_out_of_window_rows = rs_last_lio_out_of_window_rows;
+  aug.lio_clone_dx_norm = rs_last_lio_clone_dx_norm;
+  aug.lio_cross_cov_delta = rs_last_lio_cross_cov_delta;
+  aug.lio_inverse_condition = rs_last_lio_inverse_condition;
+  aug.vio_td_gradient = td_last_grad_sum;
+  aug.vio_td_jac_sq = td_last_jac_sq_sum;
+  aug.vio_td_step = td_last_computed_step;
+  aug.reason = rs_augmented_block_reason;
+  if (!rs_last_lio_error.empty()) {
+    if (!aug.reason.empty()) aug.reason += ";";
+    aug.reason += "lio:" + rs_last_lio_error;
+  }
   rs_logger.writeFrame(
       rs_pending_frame_id, rs_last_image_time, rs_last_exposure_start,
       rs_last_exposure_end, rs_pending_trajectory, rs_query_stats,
@@ -367,7 +477,7 @@ void VIOManager::writeRsFrameDiagnostics()
       rs_last_features_created, rs_last_color_projected,
       rs_last_color_rejected, rs_cfg.kmax, rs_last_query_ms, rs_last_update_ms,
       rs_last_map_ms, rs_last_color_ms, rs_augmented_requested,
-      rs_augmented_active);
+      rs_last_augmented_active, aug);
   rs_diagnostic_pending = false;
 }
 
@@ -999,9 +1109,11 @@ void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &
       SE3 T_cur_ref = new_frame_->T_f_w_ * T_ref_w.inverse();
       bool rs_reference = rsRowActive() && rs_cfg.reference_warp_enable &&
                           ref_ftr->rs_has_creation_geometry;
-      if (rs_reference)
+      if (rs_reference) {
         T_ref_w = se3FromImuPose(ref_ftr->rs_creation_row_pose.R_wi,
                                  ref_ftr->rs_creation_row_pose.p_wi);
+        ++rs_reference_warp_rows;
+      }
       if (rsRowActive() && rs_cfg.query_enable)
         T_cur_ref = se3FromImuPose(query_pose.R_wi, query_pose.p_wi) * T_ref_w.inverse();
       else
@@ -1105,7 +1217,7 @@ void VIOManager::computeJacobianAndUpdateEKF(cv::Mat img)
 
   for (int level = patch_pyrimid_level - 1; level >= 0; level--)
   {
-    if (inverse_composition_en)
+    if (inverse_composition_en && !rs_augmented_active)
     {
       has_ref_patch_cache = false;
       updateStateInverse(img, level);
@@ -1942,7 +2054,13 @@ void VIOManager::updateState(cv::Mat img, int level)
   }
   const double rs_update_start = omp_get_wtime();
   bool rs_row_active_last_level_ = false;
-  StatesGroup old_state = (*state);
+  const StatesGroup level_entry_state = (*state);
+  const std::vector<paper_ports::fl2::PoseClone> level_entry_clones =
+      (rs_augmented_active && rs_aug) ? rs_aug->clones()
+                                      : std::vector<paper_ports::fl2::PoseClone>();
+  StatesGroup old_state = level_entry_state;
+  std::vector<paper_ports::fl2::PoseClone> old_clones = level_entry_clones;
+  bool aug_any_accepted = false;
 
   VectorXd z;
   MatrixXd H_sub;
@@ -1950,6 +2068,30 @@ void VIOManager::updateState(cv::Mat img, int level)
   float last_error = std::numeric_limits<float>::max();
 
   const int H_DIM = total_points * patch_size_total;
+  bool augmented_update = rs_augmented_active && rs_aug &&
+                          rs_aug->cloneCount() > 0;
+  const int aug_dim = augmented_update ? rs_aug->dim() : DIM_STATE;
+  // Each pyramid level is a sequential EKF update.  Pair its incoming P with
+  // the current base/clone means, then keep those nominals fixed throughout
+  // the internal iterations of this level.
+  const StatesGroup aug_prior_state = *state;
+  if (augmented_update) rs_aug->commitClonePriorsToCurrent();
+  const std::vector<paper_ports::fl2::PoseClone> aug_prior_clones =
+      augmented_update ? rs_aug->clones()
+                       : std::vector<paper_ports::fl2::PoseClone>();
+  const MatrixXd aug_prior_P = augmented_update ? rs_aug->P() : MatrixXd();
+  MatrixXd aug_final_P = aug_prior_P;
+  StatesGroup aug_good_state = aug_prior_state;
+  std::vector<paper_ports::fl2::PoseClone> aug_good_clones = aug_prior_clones;
+  MatrixXd aug_good_P = aug_prior_P;
+  MatrixXd H_aug;
+  VectorXd w_aug;
+  if (augmented_update) {
+    H_aug.resize(H_DIM, aug_dim);
+    H_aug.setZero();
+    w_aug.resize(H_DIM);
+    w_aug.setConstant(1.0 / std::max(1.0, static_cast<double>(img_point_cov)));
+  }
   z.resize(H_DIM);
   z.setZero();
   H_sub.resize(H_DIM, 7);
@@ -1990,6 +2132,7 @@ void VIOManager::updateState(cv::Mat img, int level)
     // iteration. This also prevents an all-rejected frame from reusing stale
     // Jacobians and accepting a zero-error update.
     H_sub.setZero();
+    if (augmented_update) H_aug.setZero();
     z.setZero();
     double td_grad_sum = 0.0;
     double td_jac_sq_sum = 0.0;
@@ -2014,16 +2157,21 @@ void VIOManager::updateState(cv::Mat img, int level)
     // int desired_threads = std::min(max_threads, total_points);
     // omp_set_num_threads(desired_threads);
 
+    uint64_t nonzero_rows_iter = 0;
+    uint64_t photo_rows_iter = 0;
     #ifdef MP_EN
       omp_set_num_threads(MP_PROC_NUM);
-      #pragma omp parallel for reduction(+:error, n_meas, td_grad_sum, td_jac_sq_sum)
+      #pragma omp parallel for reduction(+:error, n_meas, td_grad_sum, td_jac_sq_sum, nonzero_rows_iter, photo_rows_iter)
     #endif
     for (int i = 0; i < total_points; i++)
     {
       // printf("thread is %d, i=%d, i address is %p\n", omp_get_thread_num(), i, &i);
-      MD(1, 2) Jimg;
-      MD(2, 3) Jdpi;
-      MD(1, 3) Jdphi, Jdp, JdR, Jdt;
+      MD(1, 2) Jimg = MD(1, 2)::Zero();
+      MD(2, 3) Jdpi = MD(2, 3)::Zero();
+      MD(1, 3) Jdphi = MD(1, 3)::Zero();
+      MD(1, 3) Jdp = MD(1, 3)::Zero();
+      MD(1, 3) JdR = MD(1, 3)::Zero();
+      MD(1, 3) Jdt = MD(1, 3)::Zero();
 
       float patch_error = 0.0;
       int search_level = visual_submap->search_levels[i];
@@ -2041,6 +2189,7 @@ void VIOManager::updateState(cv::Mat img, int level)
       V3D Pcw_f = Pcw_anchor;
       M3D Jdp_dt_f = Jdp_dt_anchor;
       paper_ports::fl2::Mat26 J_row_base = paper_ports::fl2::Mat26::Zero();
+      paper_ports::fl2::EndpointJacobians J_endpoints;
       bool row_valid = true;
 
       if (rs_row_update)
@@ -2058,10 +2207,13 @@ void VIOManager::updateState(cv::Mat img, int level)
         paper_ports::fl2::CameraExtrinsic ext;
         ext.R_ci = Rci;
         ext.p_ci = Pci;
-        const auto endpoints = paper_ports::fl2::endpointKnotJacobians(
+        J_endpoints = paper_ports::fl2::endpointKnotJacobians(
             pt->pos_, rp, new_frame_->rs_trajectory, ext, rs_intrinsics);
+        // TD estimation and the legacy H_sub/exposure block always need the
+        // reduced six-column row derivative, even when H_aug also scatters
+        // the unreduced endpoint blocks into clone columns.
         J_row_base = paper_ports::fl2::reduceEndpointJacobiansToBase(
-            endpoints, new_frame_->rs_trajectory, state->rot_end);
+            J_endpoints, new_frame_->rs_trajectory, state->rot_end);
       }
       else
       {
@@ -2099,14 +2251,6 @@ void VIOManager::updateState(cv::Mat img, int level)
       computeProjectionJacobian(pf, Jdpi);
       M3D p_hat;
       p_hat << SKEW_SYM_MATRX(pf);
-      if (rs_row_update)
-      {
-        // Actual adjacent-knot SLERP/linear blocks are rigidly reduced to the
-        // common 19D base. This is not a covariance-coupled clone update.
-        JdR = Jimg * J_row_base.block<2, 3>(0, 0);
-        Jdt = Jimg * J_row_base.block<2, 3>(0, 3);
-      }
-
       float u_ref = pc[0];
       float v_ref = pc[1];
       int u_ref_i = floorf(pc[0] / scale) * scale;
@@ -2143,10 +2287,14 @@ void VIOManager::updateState(cv::Mat img, int level)
           Jimg = Jimg * inv_scale;
           if (rs_row_update)
           {
+            // Per-pixel image gradients differ, so these must be recomputed
+            // inside the patch loop.  In augmented mode this reduced base
+            // derivative is used for time-offset diagnostics/H_sub; the two
+            // endpoint blocks below are the actual joint-update Jacobian.
             JdR = Jimg * J_row_base.block<2, 3>(0, 0);
             Jdt = Jimg * J_row_base.block<2, 3>(0, 3);
           }
-          else
+          else if (!rs_row_update)
           {
             Jdphi = Jimg * Jdpi * p_hat;
             Jdp = -Jimg * Jdpi;
@@ -2171,12 +2319,58 @@ void VIOManager::updateState(cv::Mat img, int level)
           patch_error += res * res;
           n_meas += 1;
           
-          if (exposure_estimate_en) { H_sub.block<1, 7>(i * patch_size_total + x * patch_size + y, 0) << JdR, Jdt, cur_value; }
-          else { H_sub.block<1, 6>(i * patch_size_total + x * patch_size + y, 0) << JdR, Jdt; }
+          const int row_index = i * patch_size_total + x * patch_size + y;
+          if (augmented_update && rs_row_update) {
+            const int m = J_endpoints.segment;
+            const int k_total = rs_aug->cloneCount();
+            const int k_exposure = k_total - rs_aug_clone_offset_;
+            if (m < 0 || m >= k_exposure ||
+                rs_aug_clone_offset_ < 0 ||
+                rs_aug_clone_offset_ + m >= k_total) {
+              // Invalid endpoint mapping must not leak a stale/zero row into
+              // the normal equations.  Zero residual makes this pixel inert.
+              z[row_index] = 0.0;
+              continue;
+            }
+            const auto endpoint =
+                paper_ports::fl2::globalEndpointStateIndices(
+                    k_total, rs_aug_clone_offset_, m, DIM_STATE);
+            if (!endpoint.valid || endpoint.first == endpoint.second) {
+              z[row_index] = 0.0;
+              continue;
+            }
+            const int i0 = endpoint.first;
+            const int i1 = endpoint.second;
+            const Eigen::Matrix<double, 1, 3> Jr0 =
+                Jimg * J_endpoints.j0.block<2, 3>(0, 0);
+            const Eigen::Matrix<double, 1, 3> Jt0 =
+                Jimg * J_endpoints.j0.block<2, 3>(0, 3);
+            const Eigen::Matrix<double, 1, 3> Jr1 =
+                Jimg * J_endpoints.j1.block<2, 3>(0, 0);
+            const Eigen::Matrix<double, 1, 3> Jt1 =
+                Jimg * J_endpoints.j1.block<2, 3>(0, 3);
+            H_aug.block<1, 3>(row_index, i0) = Jr0;
+            H_aug.block<1, 3>(row_index, i0 + 3) = Jt0;
+            H_aug.block<1, 3>(row_index, i1) = Jr1;
+            H_aug.block<1, 3>(row_index, i1 + 3) = Jt1;
+            if (exposure_estimate_en) H_aug(row_index, 6) = cur_value;
+            if (Jr0.norm() + Jt0.norm() + Jr1.norm() + Jt1.norm() > 1e-12)
+              ++nonzero_rows_iter;
+          }
+          if (rs_row_update) ++photo_rows_iter;
+          if (exposure_estimate_en) { H_sub.block<1, 7>(row_index, 0) << JdR, Jdt, cur_value; }
+          else { H_sub.block<1, 6>(row_index, 0) << JdR, Jdt; }
         }
       }
       visual_submap->errors[i] = patch_error;
       error += patch_error;
+    }
+
+    if (rs_row_update) {
+      // Photometric row observations exist in both the 19D reduced-base mode
+      // and the joint base/clone mode.  Knot-block counts remain augmented-only.
+      rs_photometric_residuals += photo_rows_iter;
+      if (augmented_update) rs_nonzero_knot_rows += nonzero_rows_iter;
     }
 
     if (n_meas == 0)
@@ -2193,7 +2387,14 @@ void VIOManager::updateState(cv::Mat img, int level)
       }
       // No scalar residual means no valid update. Do not treat 0/0 as zero
       // error and do not accept the zeroed/stale normal equations.
-      (*state) = old_state;
+      if (augmented_update && rs_aug) {
+        *state = aug_good_state;
+        rs_aug->restoreClones(aug_good_clones);
+        rs_aug->setP(aug_good_P);
+        aug_final_P = aug_good_P;
+      } else {
+        (*state) = old_state;
+      }
       td_iter_accepted = false;
       td_grad_converged = 0.0;
       td_jac_sq_converged = 0.0;
@@ -2221,6 +2422,7 @@ void VIOManager::updateState(cv::Mat img, int level)
     if (error <= last_error)
     {
       old_state = (*state);
+      if (augmented_update && rs_aug) old_clones = rs_aug->clones();
       last_error = error;
 
       td_grad_converged   = td_grad_sum;
@@ -2231,40 +2433,120 @@ void VIOManager::updateState(cv::Mat img, int level)
       // vec = (*state_propagat) - (*state); G = K*H;
       // (*state) += (-K*z + vec - G*vec);
 
-      auto &&H_sub_T = H_sub.transpose();
-      H_T_H.setZero();
-      G.setZero();
-      H_T_H.block<7, 7>(0, 0) = H_sub_T * H_sub;
-      MD(DIM_STATE, DIM_STATE) &&K_1 = (H_T_H + (state->cov / img_point_cov).inverse()).inverse();
-      auto &&HTz = H_sub_T * z;
-      // K = K_1.block<DIM_STATE,6>(0,0) * H_sub_T;
-      auto vec = (*state_propagat) - (*state);
-      G.block<DIM_STATE, 7>(0, 0) = K_1.block<DIM_STATE, 7>(0, 0) * H_T_H.block<7, 7>(0, 0);
-      MD(DIM_STATE, 1)
-      solution = -K_1.block<DIM_STATE, 7>(0, 0) * HTz + vec - G.block<DIM_STATE, 7>(0, 0) * vec.block<7, 1>(0, 0);
-
-      (*state) += solution;
-      if (rs_row_update)
+      VectorXd base_solution;
+      if (augmented_update) {
+        const Eigen::VectorXd prior_error = rs_aug->priorError(
+            state->rot_end, state->pos_end, state->inv_expo_time,
+            state->vel_end, state->bias_g, state->bias_a, state->gravity,
+            aug_prior_state.rot_end, aug_prior_state.pos_end,
+            aug_prior_state.inv_expo_time, aug_prior_state.vel_end,
+            aug_prior_state.bias_g, aug_prior_state.bias_a,
+            aug_prior_state.gravity);
+        // H_aug, H_sub and z are cleared at the start of every iteration;
+        // rejected projections leave both their row and residual at zero.
+        VectorXd dx;
+        MatrixXd P_post;
+        rs_aug->setP(aug_prior_P);
+        static const int test_fail_at = [] {
+          const char *value = std::getenv("RS_AUG_TEST_FAIL_VIO_SOLVE_AT");
+          return value ? std::max(0, std::atoi(value)) : 0;
+        }();
+        static int test_solve_count = 0;
+        ++test_solve_count;
+        if (test_fail_at > 0 && test_solve_count == test_fail_at)
+          rs_aug->armSolveFailureForTest();
+        if (!rs_aug->solveUpdate(H_aug, z, w_aug, prior_error,
+                                 &dx, &P_post)) {
+          ++rs_joint_rejections;
+          rs_augmented_active = false;
+          rs_augmented_block_reason = rs_aug->lastError();
+          static int rs_vio_solve_debug = 0;
+          if (rs_vio_solve_debug++ < 8) {
+            fprintf(stderr, "[RS-AUG-VIO] solve failed: %s\n",
+                    rs_augmented_block_reason.c_str());
+          }
+          *state = aug_good_state;
+          rs_aug->restoreClones(aug_good_clones);
+          rs_aug->setP(aug_good_P);
+          aug_final_P = aug_good_P;
+          rs_augmented_active = aug_any_accepted;
+          EKF_end = true;
+        } else {
+          // dx is the incremental right/Additive correction at the current
+          // iterate.  priorError supplies the prior-minus-current term, so it
+          // must be applied on top of the current base and clone nominals.
+          if (!rs_aug->applyDelta(dx, &state->rot_end, &state->pos_end,
+                                  &state->inv_expo_time, &state->vel_end,
+                                  &state->bias_g, &state->bias_a,
+                                  &state->gravity)) {
+            *state = aug_good_state;
+            rs_aug->restoreClones(aug_good_clones);
+            rs_aug->setP(aug_good_P);
+            aug_final_P = aug_good_P;
+            rs_augmented_active = aug_any_accepted;
+            EKF_end = true;
+          } else {
+            aug_final_P = P_post;
+            aug_any_accepted = true;
+            aug_good_state = *state;
+            aug_good_state.cov = P_post.topLeftCorner(DIM_STATE, DIM_STATE);
+            aug_good_clones = rs_aug->clones();
+            aug_good_P = P_post;
+            ++rs_joint_updates;
+            base_solution = dx.head<DIM_STATE>();
+          }
+        }
+      } else {
+        auto &&H_sub_T = H_sub.transpose();
+        H_T_H.setZero();
+        G.setZero();
+        H_T_H.block<7, 7>(0, 0) = H_sub_T * H_sub;
+        MD(DIM_STATE, DIM_STATE) &&K_1 = (H_T_H + (state->cov / img_point_cov).inverse()).inverse();
+        auto &&HTz = H_sub_T * z;
+        auto vec = (*state_propagat) - (*state);
+        G.block<DIM_STATE, 7>(0, 0) = K_1.block<DIM_STATE, 7>(0, 0) * H_T_H.block<7, 7>(0, 0);
+        MD(DIM_STATE, 1)
+        solution = -K_1.block<DIM_STATE, 7>(0, 0) * HTz + vec - G.block<DIM_STATE, 7>(0, 0) * vec.block<7, 1>(0, 0);
+        (*state) += solution;
+        base_solution = solution;
+      }
+      if (base_solution.size() == DIM_STATE && rs_row_update)
       {
         ++rs_last_accepted_iterations;
-        rs_last_pose_correction += solution.head<6>().norm();
+        rs_last_pose_correction += base_solution.head<6>().norm();
       }
-      auto &&rot_add = solution.block<3, 1>(0, 0);
-      auto &&t_add = solution.block<3, 1>(3, 0);
-
-      auto &&expo_add = solution.block<1, 1>(6, 0);
-      // if ((rot_add.norm() * 57.3f < 0.001f) && (t_add.norm() * 100.0f < 0.001f) && (expo_add.norm() < 0.001f)) EKF_end = true;
-      if ((rot_add.norm() * 57.3f < 0.001f) && (t_add.norm() * 100.0f < 0.001f))  EKF_end = true;
+      if (base_solution.size() == DIM_STATE) {
+        auto &&rot_add = base_solution.block<3, 1>(0, 0);
+        auto &&t_add = base_solution.block<3, 1>(3, 0);
+        if ((rot_add.norm() * 57.3f < 0.001f) && (t_add.norm() * 100.0f < 0.001f)) EKF_end = true;
+      }
     }
     else
     {
-      (*state) = old_state;
+      if (augmented_update && rs_aug) {
+        *state = aug_good_state;
+        rs_aug->restoreClones(aug_good_clones);
+        rs_aug->setP(aug_good_P);
+        aug_final_P = aug_good_P;
+      } else {
+        *state = old_state;
+      }
       EKF_end = true;
     }
 
     update_ekf_time += omp_get_wtime() - t3;
 
     if (iteration == max_iterations || EKF_end) break;
+  }
+  if (augmented_update && rs_aug && aug_any_accepted) {
+    rs_aug->acceptUpdate(aug_final_P);
+    state->cov = aug_final_P.topLeftCorner(DIM_STATE, DIM_STATE);
+  } else if (augmented_update && rs_aug) {
+    // No joint step survived this pyramid level.  Restore the exact level
+    // entry pair so base and clones cannot come from different iterations.
+    *state = level_entry_state;
+    rs_aug->restoreClones(level_entry_clones);
+    rs_aug->setP(aug_prior_P);
   }
   if (rs_measure_frame)
   {
@@ -2280,6 +2562,7 @@ void VIOManager::updateState(cv::Mat img, int level)
   // online td (img_time_offset) refinement — only on the finest pyramid level,
   // using the accumulators from the converged EKF iteration.
   td_step_pending = 0.0;
+  td_last_computed_step = 0.0;
   td_last_grad_sum = 0.0;
   td_last_jac_sq_sum = 0.0;
   if (td_estimate_enable && level == 0 && td_iter_accepted)
@@ -2294,6 +2577,7 @@ void VIOManager::updateState(cv::Mat img, int level)
       if (dtd_step >  td_step_cap) dtd_step =  td_step_cap;
       if (dtd_step < -td_step_cap) dtd_step = -td_step_cap;
       td_step_pending = dtd_step;
+      td_last_computed_step = dtd_step;
     }
   }
   // if (state->inv_expo_time < 0.0)  {ROS_ERROR("reset expo time!!!!!!!!!!\n"); state->inv_expo_time = 0.0;}
@@ -2456,6 +2740,8 @@ void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg,
   
   if(colmap_output_en)  dumpDataForColmap();
 
+  rs_last_augmented_active = rs_augmented_active;
+  rs_last_clones = rs_aug ? rs_aug->cloneCount() : 0;
   if (rs_cfg.row_enable && !rs_cfg.color_enable)
   {
     rs_last_color_ms = 0.0;

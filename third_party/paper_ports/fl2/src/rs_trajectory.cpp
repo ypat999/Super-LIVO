@@ -53,13 +53,14 @@ ConfigValidation validateRsConfig(const RsConfig &input) {
       c.projection_max_iterations, 5, 1, 20));
   c.projection_tol_px = finiteOr(c.projection_tol_px, 0.05, 1e-4, 10.0);
 
-  if (c.augmented) {
-    // Fail closed.  In particular, do not silently reinterpret this as the
-    // nominal-only row path or as constant-velocity "clones".
+  if (c.augmented && (!c.row_enable || !c.residual_enable ||
+                      c.readout_time_sec <= 0.0 || c.kmax <= 0)) {
+    // There is no row-time observation to which clones can be attached.  Keep
+    // the request visible as blocked and run the validated non-augmented path.
     out.augmented_blocked = true;
     out.warnings.push_back(
-        "rs_augmented is blocked: the 19D ESKF has no clone selection, "
-        "cross-covariance propagation, joint update or marginalization path");
+        "rs_augmented requires row_enable=true, residual_enable=true, "
+        "readout_time_sec>0 and kmax>0; request disabled for this configuration");
     c.augmented = false;
   }
   return out;
@@ -282,6 +283,18 @@ bool poseAtS(const Trajectory &trajectory, double s, PoseSample *out) {
   int m = 0;
   double lambda = 0.0;
   if (!locateSegment(trajectory, s, &m, &lambda)) return false;
+  if (!poseAtSegment(trajectory, m, lambda, out)) return false;
+  out->s = std::max(0.0, std::min(1.0, s));
+  return true;
+}
+
+bool poseAtSegment(const Trajectory &trajectory, int m, double lambda,
+                   PoseSample *out) {
+  if (!out || trajectory.empty() || m < 0 ||
+      m + 1 >= static_cast<int>(trajectory.knots.size()) ||
+      !std::isfinite(lambda) || lambda < 0.0 || lambda > 1.0) {
+    return false;
+  }
   const Knot &a = trajectory.knots[m];
   const Knot &b = trajectory.knots[m + 1];
 
@@ -294,7 +307,8 @@ bool poseAtS(const Trajectory &trajectory, double s, PoseSample *out) {
 
   out->R_wi = q.toRotationMatrix();
   out->p_wi = (1.0 - lambda) * a.p_wi + lambda * b.p_wi;
-  out->s = std::max(0.0, std::min(1.0, s));
+  out->s = static_cast<double>(m + lambda) /
+           static_cast<double>(std::max(1, static_cast<int>(trajectory.knots.size()) - 1));
   out->t = (1.0 - lambda) * a.t + lambda * b.t;
   out->segment = m;
   out->lambda = lambda;

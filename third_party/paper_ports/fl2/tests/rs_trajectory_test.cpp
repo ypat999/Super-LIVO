@@ -178,6 +178,31 @@ void testProjectionAndJacobian() {
   CHECK_TRUE(rp.iterations > 0);
   CHECK_TRUE(rp.pixel.allFinite());
 
+  // The converged pixel must back-project to the world point along the ray
+  // of the exact interpolated row pose, not merely some nearby frame pose.
+  const Vec3 ray_cam((rp.pixel.x() - K.cx) / K.fx,
+                     (rp.pixel.y() - K.cy) / K.fy, 1.0);
+  const Vec3 ray_imu = ext.R_ci.transpose() * ray_cam.normalized();
+  const Vec3 ray_world = (rp.pose.R_wi * ray_imu).normalized();
+  const Vec3 camera_center =
+      rp.pose.p_wi - rp.pose.R_wi * ext.R_ci.transpose() * ext.p_ci;
+  const Vec3 bearing_world = (p_world - camera_center).normalized();
+  CHECK_TRUE(ray_world.isApprox(bearing_world, 2e-5));
+  const Vec3 p_cam_reconstructed = ext.R_ci * rp.pose.R_wi.transpose() *
+                                      (p_world - rp.pose.p_wi) +
+                                  ext.p_ci;
+  CHECK_TRUE((p_cam_reconstructed - rp.p_cam).norm() < 1e-10);
+
+  // Synthetic image patch: a smooth nonconstant intensity field.  Its exact
+  // gradient lets the existing projection FD check also cover the scalar
+  // photometric chain dI/du * du/dknot, not only pixel geometry.
+  auto intensity = [](const Vec2 &uv) {
+    return 120.0 + 0.7 * uv.x() + 1.3 * uv.y() +
+           0.02 * uv.x() * uv.x() - 0.01 * uv.y() * uv.y();
+  };
+  const Vec2 intensity_grad(0.7 + 0.04 * rp.pixel.x(),
+                             1.3 - 0.02 * rp.pixel.y());
+
   const Mat26 J = rowImuJacobian(p_world, rp, ext, K);
   CHECK_TRUE(J.allFinite());
   const double eps = 1e-6;
@@ -264,6 +289,15 @@ void testProjectionAndJacobian() {
       const Mat26 &block = endpoint == 0 ? knot_jac.j0 : knot_jac.j1;
       const Vec2 analytic = block.col(col);
       CHECK_TRUE(fd.isApprox(analytic, 5e-4));
+      const double photo_fd =
+          (intensity(uvp) - intensity(uvm)) / (2.0 * h);
+      const double photo_analytic = intensity_grad.dot(analytic);
+      if (std::abs(photo_fd - photo_analytic) > 2e-2) {
+        std::cerr << "photo endpoint=" << endpoint << " col=" << col
+                  << " fd=" << photo_fd << " analytic=" << photo_analytic
+                  << '\n';
+        ++failures;
+      }
       if (!fd.isApprox(analytic, 5e-4)) {
         std::cerr << "endpoint=" << endpoint << " col=" << col
                   << " fd=" << fd.transpose()
@@ -314,7 +348,15 @@ void testConfigAndStats() {
   CHECK_TRUE(v.value.readout_time_sec == 0.0);
   CHECK_TRUE(v.augmented_blocked);
   CHECK_TRUE(!v.value.augmented);
-  CHECK_TRUE(!augmentedIntegrationBlocker().empty());
+  CHECK_TRUE(augmentedIntegrationBlocker().empty());
+  RsConfig valid_aug;
+  valid_aug.row_enable = true;
+  valid_aug.residual_enable = true;
+  valid_aug.augmented = true;
+  valid_aug.readout_time_sec = 0.01;
+  const auto av = validateRsConfig(valid_aug);
+  CHECK_TRUE(!av.augmented_blocked);
+  CHECK_TRUE(av.value.augmented);
 
   FrameRsStats stats;
   RowProjection rp;

@@ -91,7 +91,9 @@ laserMapping:
 
     uav:
       imu_rate_odom: false
-      gravity_align_en: true
+      # 2026-12-11 实测：Bright 手持数据开启后首帧后 effective feature num=0，
+      # LIO 不再推进。gravity_align 是 UAV 空中初始化路径，本序列必须关闭。
+      gravity_align_en: false
 
     publish:
       dense_map_en: true
@@ -102,7 +104,10 @@ laserMapping:
 
     evo:
       seq_name: "Bright_Screen_Wall"
-      pose_output_en: true
+      # 2026-12-11 实测：Log/result 目录不存在时，第 2 帧起打开结果文件失败会
+      # 直接 return，跳过本帧 odom/LioFrame 发布（只导出 1 帧）。实验 runner
+      # 自己写 pre/post.tum，这里关闭，避免隐式文件依赖。
+      pose_output_en: false
 
     pcd_save:
       pcd_save_en: true

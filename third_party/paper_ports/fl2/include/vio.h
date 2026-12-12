@@ -16,6 +16,7 @@ which is included as part of this source code package.
 #include "voxel_map.h"
 #include "feature.h"
 #include "rs_diagnostics.h"
+#include "rs_augmented.h"
 #include <opencv2/imgproc/imgproc_c.h>
 #include <pcl/filters/voxel_grid.h>
 #include <set>
@@ -146,9 +147,29 @@ public:
   bool rs_augmented_requested = false;
   bool rs_augmented_active = false;
   std::string rs_augmented_block_reason;
+  paper_ports::fl2::RsAugmentedState *rs_aug = nullptr;
+  uint64_t rs_joint_updates = 0;
+  uint64_t rs_joint_rejections = 0;
+  uint64_t rs_nonzero_knot_rows = 0;
+  uint64_t rs_photometric_residuals = 0;
+  uint64_t rs_reference_warp_rows = 0;
+  int rs_last_clones = 0;
+  bool rs_last_augmented_active = false;
+  bool rs_last_lio_active = false;
+  std::string rs_last_lio_coupling = "none";
+  std::string rs_last_lio_error;
+  uint64_t rs_last_lio_joint_updates = 0;
+  uint64_t rs_last_lio_base_only_rows = 0;
+  uint64_t rs_last_lio_row_coupled_rows = 0;
+  uint64_t rs_last_lio_nonzero_knot_rows = 0;
+  uint64_t rs_last_lio_out_of_window_rows = 0;
+  double rs_last_lio_clone_dx_norm = 0.0;
+  double rs_last_lio_cross_cov_delta = 0.0;
+  double rs_last_lio_inverse_condition = 1.0;
   long rs_pending_frame_id = -1;
   bool rs_diagnostic_pending = false;
   paper_ports::fl2::Trajectory rs_pending_trajectory;
+  int rs_aug_clone_offset_ = 0;
 
   // --- online td (img_time_offset) refinement: decoupled 1D Gauss-Newton ---
   bool   td_estimate_enable = false;
@@ -157,6 +178,7 @@ public:
   double td_lambda          = 100.0;     // Tikhonov damping
   double td_min_jac_sq      = 1.0;       // minimum accumulated jac^2 to trust the step
   double td_step_pending    = 0.0;       // step computed this frame, to be consumed by LIVMapper
+  double td_last_computed_step = 0.0;    // diagnostic: not cleared by mapper consumption
   double td_last_grad_sum   = 0.0;       // diagnostic
   double td_last_jac_sq_sum = 0.0;       // diagnostic
 
