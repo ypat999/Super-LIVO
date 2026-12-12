@@ -1,0 +1,69 @@
+/**:
+  ros__parameters:
+    super_livo_visual:
+      runtime:
+        mode: visual-debug
+        cpu_set: ""
+      debug:
+        enable: false
+        visual: false
+        pose: false
+        timing: false
+      color:
+        enable_output: false
+      inject: false
+      update:
+        enable: false
+        reinject: false
+      klt.max_features: 150
+      klt.pyramid_levels: 3
+      klt.min_distance: 10.0
+      klt.use_backward_check: false
+      klt.min_track_length: 3
+      klt.trace_window: 5
+      depth.pixel_radius: 3
+      depth.search_radius: 0.3
+      depth.min_depth: 0.5
+      depth.max_depth: 80.0
+      depth.max_neighbors: 5
+      depth.anchor_window: 5
+      reproj.huber_delta: 1.0
+      reproj.min_constraints: 8
+      reproj.max_pixel_error: 8.0
+      reproj.sigma_pix: 1.5
+      reproj.sigma_anchor: 0.05
+      gate.min_tracked_features: 30
+      gate.max_reprojection_rmse: 3.0
+      gate.max_condition: 1.0e5
+      gate.assist_degeneracy: 0.3
+      gate.high_degeneracy: 0.7
+      visual.use_exposure_pose: true
+      evo.pose_output_en: false
+      image_save.img_save_en: false
+      pcd.save_uncolored: false
+      pcd.save_highlight: false
+      pcd.save_frame: false
+      pcd.nn_color_transfer: false
+
+    combo:
+      min_observations: 8
+      max_factor_age_s: 0.20
+      # FL2 split LIO in this environment can emit only ~1.5 Hz during its
+      # initial map setup. Super-LIO stays at the pipeline default 0.5 s;
+      # the FL2 launcher overrides this to 1.5 s explicitly.
+      pose_history_max_gap_s: 0.5
+      publish_pose_delta: false
+      pose_sigma_rot_rad: 0.0017
+      pose_sigma_pos_m: 0.005
+
+    split:
+      inject: false
+      max_factor_age_s: 0.20
+      super_state_pose_is: "lidar"
+      # p_i=R_il*p_l+t_il; Retail official avia.yaml / retail_lio.yaml.
+      # The bridge warns and uses the actual lio.extrinsic.lidar_imu when they
+      # differ; keeping this explicit makes the intended convention auditable.
+      T_il: [1.0, 0.0, 0.0, 0.04165,
+             0.0, 1.0, 0.0, 0.02326,
+             0.0, 0.0, 1.0, -0.0284,
+             0.0, 0.0, 0.0, 1.0]

@@ -5,6 +5,51 @@
     # 官方 super_lio_node 不认识本分支，未声明的 override 被静默忽略，故同一份文件
     # 直接喂 super_lio_node 也能跑（这就是本仓库统一参数格式的目的）。
     super_livo_visual:
+        runtime:
+          mode: production
+          cpu_set: ""
+        debug:
+          enable: false
+          visual: false
+          pose: false
+          texture_dump: false
+          timing: false
+        color:
+          enable_output: true
+          # true=使用原始图，在每个雷达点采样时正向映射畸变；false=整图 remap。
+          # 仅 production/color-only 生效，visual-debug 仍需去畸变灰度图。
+          raw_distorted_sampling: false
+          # 实验：production 下仅运行 KLT + LiDAR 深度绑定 + 独立相机小修正，
+          # 不运行重投影更新/退化门控/ESKF 注入。默认关闭；开启会增加视觉 CPU。
+          feature_pose_refine: false
+          # klt=光流短轨迹；surf=描述子匹配+RANSAC PnP（实验，需 nonfree OpenCV）。
+          feature_backend: klt
+          surf_hessian_threshold: 100.0
+          surf_n_octaves: 4
+          surf_match_ratio: 0.78
+          surf_geometry_gate_px: 15.0
+          surf_max_features: 600
+          surf_ransac_px: 4.0
+          surf_min_matches: 20
+          surf_min_inliers: 15
+          surf_min_holdout: 8
+          feature_anchor_window: 5
+          # 像素阈值以 f=1000 归一化；Bright 会自动放大到约 11.6px。
+          feature_max_reproj_px: 9.0
+          feature_min_ncc: 0.65
+          feature_rebind_distance: 0.5
+          feature_optimize_translation: false
+          feature_min_holdout_improve_ratio: 0.10
+          feature_max_holdout_rmse_px: 9.0
+          feature_min_holdout_gain_px: 0.25
+          # texture_refine 是 visual-debug 旧入口，保持 6DoF；彩色实验层
+          # 自行覆盖为旋转优先、更严格的留出验收，并拒绝顶到限幅的解。
+          # texture_refine.max_holdout_rmse_px: 12.0
+          # texture_refine.optimize_translation: true
+          # production 默认关闭已证实低收益且增加 CPU 的光度精修/地图锚定。
+          photo_refine: false
+          photo_map_anchor: false
+        inject: false
         # ========================================================================
         # topic 订阅/发布（需与 Super-LIO 及 bag 的实际 topic 对齐）
         # ========================================================================
@@ -56,7 +101,10 @@
         # ========================================================================
         klt.max_features: 150
         klt.pyramid_levels: 3
-        klt.min_distance: 10.0
+        # Retail 20-60 s 同窗口单变量对照（2026-12-11）：10 -> 20 px 后
+        # 发布因子 210 -> 334/332，门控拒绝 171 -> 55，残差中位
+        # 1.330 -> 1.299/1.283 px；不改变 max_features 或门限。
+        klt.min_distance: 20.0
         klt.fb_error_threshold: 1.0
         klt.min_track_length: 3
         klt.trace_window: 5
@@ -111,7 +159,8 @@
         # ========================================================================
         # 视觉更新 VisualUpdate
         # ========================================================================
-        update.enable: true
+        update.enable: false
+        update.reinject: false
         update.max_dx_norm: 0.5
         # LiDAR 先验信息量（贝叶斯正则）。原实现解 (w·H)dx=-(w·b)，w 会被左右约掉，
         # 门控权重对 dx 大小毫无影响；加入 H_prior=diag(1/σ_rot²,1/σ_pos²) 后 w 才真正
@@ -159,10 +208,20 @@
         # （平色体素 100%），官方参考是 5.66。抹平的是局部纹理，正是肉眼"发糊/不实"的来源，
         # 平均色指标完全看不见。故按官方口径关闭：逐帧逐点保留原始采样，不做任何融合。
         pcd.median_voxel_size: 0.0
+        # >0 时只把与体素中位色距离超过该 RGB 阈值、且至少 median_min_count
+        # 帧支持的点替换为中位色；0=原行为。离线全序列 mv16 的阈值为 45。
+        pcd.median_outlier_distance: 0.0
+        pcd.median_min_count: 3
+        # 实验性旧地图在线重投影：每帧最多选 N 个 5cm 体素代表点补充颜色观测，
+        # 不追加几何。60-100s 半速回放中 5000/帧虽产生约 77 万次有效观测，
+        # 但仍发生 114 次排队丢弃；默认 0=关闭，待异步/降频后再评估。
+        pcd.online_map_reproject_max_points: 0
+        pcd.online_map_reproject_radius: 12.0
+        pcd.online_map_reproject_voxel: 0.05
         # 未染色点云最近邻染色：退出时每个未染色点在彩色地图中找最近彩色点，
         # 距离 <= max_dist（默认 10cm）借其色写入结果、超界的点不写入，另存
         # super_livo_visual_a_nn_colored.pcd（不影响彩色/未染色整图）。
-        pcd.nn_color_transfer: true
+        pcd.nn_color_transfer: false
         pcd.nn_color_transfer_max_dist: 0.02
         # 分片伴随帧只出 PNG（image_save），不再写 frame_%05zu.jpg。
         pcd.save_frame: false
@@ -178,6 +237,6 @@
         evo.save_dir: ""
         evo.seq_name: "scene_move"
         evo.interval: 1
-        image_save.img_save_en: true
+        image_save.img_save_en: false
         image_save.dir: ""
         image_save.interval: 1
