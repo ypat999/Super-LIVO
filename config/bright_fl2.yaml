@@ -79,9 +79,13 @@ laserMapping:
       dept_err: 0.02
       beam_err: 0.05
       min_eigen_value: 0.0025
-      voxel_size: 0.4
-      max_layer: 2
-      max_points_num: 50
+      # Bright 全段回归（2026-12-12）：0.4/2/50 与 0.5/2/50 均出现沿墙
+      # 切向跳变和文字重影。0.1 m 单层平面 + 20 点在两轮无 A 前端全段及
+      # 一轮 A 因子注入全段中重复改善；同尺度 50 点会明显掉覆盖，原
+      # 0.5 m / 2 层下仅改 20 点无效。此配置只用于 Bright，勿直接外推。
+      voxel_size: 0.1
+      max_layer: 0
+      max_points_num: 20
       layer_init_num: [5, 5, 5, 5, 5]
 
     local_map:
