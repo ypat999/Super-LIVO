@@ -21,7 +21,13 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
     const std::vector<Eigen::Vector3f>& points_lidar,
     const std::vector<double>& point_stamps,
     const std::vector<TimedImage>& images,
-    const std::vector<PoseSample>& poses) const {
+    const std::vector<PoseSample>& poses,
+    Stats* stats,
+    const std::vector<double>* raw_distortion) const {
+  Stats local_stats;
+  if (stats == nullptr) stats = &local_stats;
+  *stats = Stats{};
+  stats->input = points_lidar.size();
   std::vector<ColoredPoint> output;
   if (points_lidar.empty() || point_stamps.size() != points_lidar.size()) {
     return output;
@@ -71,6 +77,7 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
       cached_ok = interpolator.poseAt(cached_stamp, T_wl);
     }
     if (!cached_ok) {
+      ++stats->pose_fail;
       continue;  // 该时刻没有可靠位姿，跳过（quality 保持 0）
     }
 
@@ -83,13 +90,16 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
 
     // 先用归一化坐标粗筛（无除法）：画面外的点直接跳过，不做除法/栅格写入。
     if (!projector.insideFrustum(p_c)) {
+      ++stats->behind_or_outside_frustum;
       continue;
     }
     const ProjectionResult projection = projector.project(p_c);
     if (!projection.in_fov) {
+      ++stats->fov_reject;
       continue;
     }
     hits.push_back(FrustumHit{i, projection.pixel, projection.depth});
+    ++stats->hits;
   }
 
   // ---- 第 3 步：把画面内点的深度写入 z-buffer ------------------------------
@@ -105,7 +115,12 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
     projection.pixel = hit.pixel;
     projection.depth = hit.depth;
 
-    if (!occlusion.isVisible(projection, hit.depth) || occlusion.isDepthEdge(projection)) {
+    if (occlusion.isDepthEdge(projection)) {
+      ++stats->depth_edge_reject;
+      continue;
+    }
+    if (!occlusion.isVisible(projection, hit.depth)) {
+      ++stats->occlusion_reject;
       continue;
     }
 
@@ -119,17 +134,63 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
     const double depth_factor = std::min(1.0, 1.0 / (1.0 + hit.depth / 50.0));
     const float quality = static_cast<float>(std::max(0.0, border_factor * depth_factor));
 
+    if (quality < options_.rgb.min_quality) {
+      ++stats->low_quality_reject;
+      continue;
+    }
     ColoredPoint& point = output[hit.index];
-    if (!assigner.assign(image.image, hit.pixel, quality, point)) {
+    Eigen::Vector2d sample_pixel = hit.pixel;
+    if (raw_distortion != nullptr && raw_distortion->size() >= 4) {
+      const auto& distortion = *raw_distortion;
+      // 针孔投影给出的是去畸变图像坐标；原始图采样需使用 OpenCV 正向畸变：
+      // x_d = x(1+k1r²+k2r⁴)+2p1xy+p2(r²+2x²)，
+      // y_d = y(1+k1r²+k2r⁴)+p1(r²+2y²)+2p2xy。
+      // 只变换实际通过遮挡/质量门控的点，避免整图 remap 和额外逐点开销。
+      const double x = (hit.pixel.x() - options_.intrinsics.cx) /
+                       options_.intrinsics.fx;
+      const double y = (hit.pixel.y() - options_.intrinsics.cy) /
+                       options_.intrinsics.fy;
+      const double x2 = x * x;
+      const double y2 = y * y;
+      const double r2 = x2 + y2;
+      const double radial = 1.0 + distortion[0] * r2 + distortion[1] * r2 * r2;
+      const double xd = x * radial + 2.0 * distortion[2] * x * y +
+                        distortion[3] * (r2 + 2.0 * x2);
+      const double yd = y * radial + distortion[2] * (r2 + 2.0 * y2) +
+                        2.0 * distortion[3] * x * y;
+      sample_pixel.x() = options_.intrinsics.fx * xd + options_.intrinsics.cx;
+      sample_pixel.y() = options_.intrinsics.fy * yd + options_.intrinsics.cy;
+    }
+    if (!assigner.assign(image.image, sample_pixel, quality, point)) {
+      ++stats->rgb_assign_fail;
       if (!point.highlight) {
         point.rgb.setZero();  // 非高光原因失败：颜色标记无效
       }
       // 高光点保留采样到的原色，供上层单独落盘、后期人工分离墙面/灯具。
       point.quality = 0.0F;
+    } else {
+      ++stats->assigned;
     }
   }
 
   return output;
+}
+
+std::vector<ColoredPoint> ColorizerPipeline::process(
+    const std::vector<Eigen::Vector3f>& points_lidar,
+    const std::vector<double>& point_stamps,
+    const std::vector<TimedImage>& images,
+    const std::vector<PoseSample>& poses,
+    Stats* stats) const {
+  return process(points_lidar, point_stamps, images, poses, stats, nullptr);
+}
+
+std::vector<ColoredPoint> ColorizerPipeline::process(
+    const std::vector<Eigen::Vector3f>& points_lidar,
+    const std::vector<double>& point_stamps,
+    const std::vector<TimedImage>& images,
+    const std::vector<PoseSample>& poses) const {
+  return process(points_lidar, point_stamps, images, poses, nullptr, nullptr);
 }
 
 const ColorizerPipeline::Options& ColorizerPipeline::options() const { return options_; }
