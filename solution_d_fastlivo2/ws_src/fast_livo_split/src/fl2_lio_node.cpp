@@ -90,6 +90,8 @@ int main(int argc, char** argv) {
   rclcpp::Node::SharedPtr node = mapper.node;
   const std::string frame_topic = node->declare_parameter<std::string>(
       "split.frame_topic", "/lio/fl2/frame");
+  const bool publish_lio_frame = node->declare_parameter<bool>(
+      "split.publish_lio_frame", true);
   auto pub = node->create_publisher<fast_livo_split_msgs::msg::LioFrame>(
       frame_topic, rclcpp::QoS(5).best_effort());
 
@@ -1079,7 +1081,7 @@ int main(int argc, char** argv) {
     // Keep raw_frame's map/world-point semantics unchanged: its points and
     // per-point covariances were produced by the LIO update. Post-correction
     // coloring is supplied separately through split.cam_pose_topic.
-    pub->publish(raw_frame);
+    if (publish_lio_frame) pub->publish(raw_frame);
     publish_odom(post_odom_pub, m._state, host_stamp);
     publish_odom(b_odom_pub, m._state, host_stamp);
     RCLCPP_INFO_THROTTLE(node->get_logger(), *node->get_clock(), 5000,
