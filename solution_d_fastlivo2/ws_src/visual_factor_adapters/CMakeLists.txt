@@ -21,7 +21,7 @@ find_package(cv_bridge QUIET)
 find_package(sensor_msgs QUIET)
 find_package(std_msgs QUIET)
 
-add_library(${PROJECT_NAME} SHARED src/adapters.cpp)
+add_library(${PROJECT_NAME} SHARED src/adapters.cpp src/snapshot_retry.cpp)
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
@@ -206,7 +206,7 @@ if(_a_src AND EXISTS "${_vfa_a_pipeline}" AND
   target_include_directories(a_pipeline_factor_exporter PRIVATE
     ${_a_src} ${PCL_INCLUDE_DIRS})
   ament_target_dependencies(a_pipeline_factor_exporter
-    rclcpp sensor_msgs std_msgs cv_bridge super_livo_common
+    rclcpp nav_msgs sensor_msgs std_msgs cv_bridge super_livo_common
     pointcloud_colorizer fast_livo_split_msgs)
   install(TARGETS a_pipeline_factor_exporter DESTINATION lib/${PROJECT_NAME})
   message(STATUS "visual_factor_adapters: A direct pipeline exporter enabled")
@@ -223,6 +223,7 @@ if(_c_src AND EXISTS "${_vfa_c_pipeline}" AND Ceres_FOUND)
       src/frontend/pyramid.cpp
       src/frontend/point_selector.cpp
       src/frontend/direct_tracker.cpp
+      src/frontend/metric_tracking.cpp
       src/map/stereo_depth.cpp
       src/imu/preintegration.cpp
       src/backend/marginalization.cpp
@@ -234,7 +235,9 @@ if(_c_src AND EXISTS "${_vfa_c_pipeline}" AND Ceres_FOUND)
   endforeach()
   add_executable(c_factor_exporter src/c_factor_exporter.cpp ${_vfa_c_all_sources})
   target_link_libraries(c_factor_exporter ${PROJECT_NAME} Ceres::ceres ${OpenCV_LIBS})
-  target_include_directories(c_factor_exporter PRIVATE ${_c_src})
+  target_include_directories(c_factor_exporter PRIVATE
+    ${_c_src}
+    "${CMAKE_CURRENT_SOURCE_DIR}/../fast_livo_split/include")
   ament_target_dependencies(c_factor_exporter rclcpp sensor_msgs cv_bridge
     super_livo_common fast_livo_split_msgs)
   install(TARGETS c_factor_exporter DESTINATION lib/${PROJECT_NAME})
@@ -253,8 +256,42 @@ ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_dependencies(fast_livo_split_msgs fast_livo_split Eigen3)
 
 if(BUILD_TESTING)
+  set(_vfa_test_library_path "$<TARGET_FILE_DIR:${PROJECT_NAME}>")
+  if(DEFINED ENV{LD_LIBRARY_PATH} AND NOT "$ENV{LD_LIBRARY_PATH}" STREQUAL "")
+    string(APPEND _vfa_test_library_path ":$ENV{LD_LIBRARY_PATH}")
+  endif()
+
   add_executable(test_visual_adapters tests/test_adapters.cpp)
   target_link_libraries(test_visual_adapters ${PROJECT_NAME})
+  if(_a_src AND EXISTS "${_a_src}/${_a_header}")
+    target_include_directories(test_visual_adapters PRIVATE ${_a_src})
+    target_compile_definitions(test_visual_adapters PRIVATE VFA_HAS_A=1)
+  endif()
   add_test(NAME test_visual_adapters COMMAND test_visual_adapters)
+  set_tests_properties(test_visual_adapters PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=${_vfa_test_library_path}")
+
+  add_executable(test_snapshot_retry tests/test_snapshot_retry.cpp)
+  target_link_libraries(test_snapshot_retry ${PROJECT_NAME})
+  add_test(NAME test_snapshot_retry COMMAND test_snapshot_retry)
+  set_tests_properties(test_snapshot_retry PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=${_vfa_test_library_path}")
+
+  if(TARGET c_factor_exporter)
+    add_executable(test_lio_reset_export
+      tests/test_lio_reset_export.cpp ${_vfa_c_all_sources})
+    target_link_libraries(test_lio_reset_export
+      ${PROJECT_NAME} Ceres::ceres ${OpenCV_LIBS})
+    target_include_directories(test_lio_reset_export PRIVATE
+      ${_c_src}
+      "${CMAKE_CURRENT_SOURCE_DIR}/../fast_livo_split/include")
+    target_compile_definitions(test_lio_reset_export PRIVATE
+      VFA_EXPORTER_TESTING=1)
+    ament_target_dependencies(test_lio_reset_export
+      rclcpp sensor_msgs cv_bridge super_livo_common fast_livo_split_msgs)
+    add_test(NAME test_lio_reset_export COMMAND test_lio_reset_export)
+    set_tests_properties(test_lio_reset_export PROPERTIES
+      ENVIRONMENT "LD_LIBRARY_PATH=${_vfa_test_library_path}")
+  endif()
 endif()
 ament_package()

@@ -198,10 +198,10 @@ void testConsecutiveCResetsThenLioResetChain(
   require(chain.size() == 3, "two C generations plus one LIO generation");
   auto old_snapshot = chain[1].snapshot;
   old_snapshot.sequence = 700;
-  old_snapshot.lio_generation = 1;
-  old_snapshot.stamp = 30.0;
+  old_snapshot.lio_generation = exporter.testState().lio_generation;
+  old_snapshot.stamp = 40.0;
   exporter.onSnapshotForTest(old_snapshot);
-  const auto old_claim = exporter.claimForTest({31.0, 701});
+  const auto old_claim = exporter.claimForTest({41.0, 701});
   require(old_claim.has_value(), "continuous-chain old claim is in flight");
 
   exporter.onLioFrameForTest(lioFrame(9.0, 90));
@@ -212,8 +212,8 @@ void testConsecutiveCResetsThenLioResetChain(
 
   auto new_snapshot = chain[2].snapshot;
   new_snapshot.sequence = 701;
-  new_snapshot.lio_generation = 1;
-  new_snapshot.stamp = 30.0;
+  new_snapshot.lio_generation = exporter.testState().lio_generation;
+  new_snapshot.stamp = 40.0;
   exporter.onSnapshotForTest(new_snapshot);
   require(exporter.testState().payload_size >= 1,
           "new-generation same-key payload retained");

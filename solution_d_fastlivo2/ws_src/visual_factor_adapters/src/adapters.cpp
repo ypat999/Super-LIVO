@@ -45,11 +45,11 @@ Msg fromWorldObservations(double stamp,
                           const Eigen::Isometry3d& T_bc, double fx, double fy,
                           double cx, double cy, double quality,
                           double max_age_s, uint32_t min_observations,
-                          uint64_t sequence) {
+                          uint64_t sequence, const std::string& source) {
   Msg msg;
   msg.schema_version = Msg::SCHEMA_VERSION;
   msg.sequence = sequence;
-  msg.source = "b-world-points";
+  msg.source = source;
   msg.stamp = stamp;
   msg.image_capture_time = stamp;
   msg.factor_create_wall_time = std::chrono::duration<double>(
@@ -71,7 +71,9 @@ Msg fromWorldObservations(double stamp,
   for (const auto& in : observations) {
     fast_livo_split_msgs::msg::VisualObservation out;
     out.point_id = in.id;
-    out.stamp = stamp;
+    // World observations use stamp for the fixed anchor's last support time;
+    // factor-level freshness uses msg.stamp. Zero keeps legacy neutral age.
+    out.stamp = in.anchor_stamp > 0.0 ? in.anchor_stamp : stamp;
     out.host_stamp = in.host_stamp;
     out.point_w.x = in.p_w.x();
     out.point_w.y = in.p_w.y();
@@ -128,7 +130,8 @@ bool fromHostRays(double stamp,
   double earliest_host = std::numeric_limits<double>::infinity();
   for (const auto& in : observations) {
     const bool geometry_ready =
-        in.depth_valid || (allow_vio_depth && in.rho > 1e-6);
+        in.depth_valid || in.metric_rho_valid ||
+        (allow_vio_depth && in.rho > 1e-6);
     if (!in.valid || !geometry_ready || !in.bearing_c.allFinite() ||
         !std::isfinite(in.quality) || !std::isfinite(in.host_stamp)) {
       continue;
@@ -146,7 +149,8 @@ bool fromHostRays(double stamp,
   size_t accepted = 0;
   for (const auto& in : observations) {
     const bool geometry_ready =
-        in.depth_valid || (allow_vio_depth && in.rho > 1e-6);
+        in.depth_valid || in.metric_rho_valid ||
+        (allow_vio_depth && in.rho > 1e-6);
     if (!in.valid || !geometry_ready || !in.bearing_c.allFinite() ||
         !std::isfinite(in.quality)) continue;
     const Eigen::Isometry3d* left = nullptr;
@@ -171,9 +175,12 @@ bool fromHostRays(double stamp,
               T_host * T_bc, in.bearing_c, in.depth, p_w)) {
         continue;
       }
-    } else if (allow_vio_depth) {
-      // Legacy unverified C VIO inverse depth, only for explicit diagnostic mode.
+    } else if (in.metric_rho_valid || allow_vio_depth) {
+      // Metric rho was verified against LIO host geometry; legacy VIO rho is
+      // accepted only through its separate explicit diagnostic switch.
+      if (!(in.rho > 1e-9) || !std::isfinite(in.rho)) continue;
       const Eigen::Vector3d p_c = in.bearing_c.normalized() / in.rho;
+      if (!(p_c.z() > 0.0) || !p_c.allFinite()) continue;
       p_w = T_host * T_bc * p_c;
     } else {
       continue;
@@ -203,7 +210,10 @@ bool fromHostRays(double stamp,
     obs.depth_host_stamp = in.host_stamp;
     obs.depth_source = in.depth_valid
                            ? in.depth_source
-                           : (allow_vio_depth ? "vio_unverified" : "none");
+                           : (in.metric_rho_valid
+                                  ? "metric_stereo"
+                                  : (allow_vio_depth ? "vio_unverified"
+                                                    : "none"));
     obs.ray_camera.x = in.bearing_c.x();
     obs.ray_camera.y = in.bearing_c.y();
     obs.ray_camera.z = in.bearing_c.z();

@@ -130,6 +130,26 @@ class BExporter {
                 scale, calib_.width, calib_.height, calib_.fx, calib_.cx);
     params_ = std::make_unique<RosParams>(*node_, calib_);
     enable_body_color_ = param<bool>(*node_, "split.enable_body_color", false);
+    body_point_pose_mode_ =
+        param<std::string>(*node_, "split.body_point_pose_mode", "raw");
+    if (body_point_pose_mode_ != "raw" &&
+        body_point_pose_mode_ != "super_delta") {
+      throw std::runtime_error(
+          "split.body_point_pose_mode must be raw or super_delta");
+    }
+    const std::string body_pose_trace = param<std::string>(
+        *node_, "split.body_pose_trace_csv", "");
+    if (!body_pose_trace.empty()) {
+      body_pose_trace_.open(body_pose_trace, std::ios::out | std::ios::trunc);
+      if (body_pose_trace_) {
+        body_pose_trace_ << std::setprecision(17)
+                         << "stamp,sequence,mode,has_propagated,dr_rad,dp_m,"
+                            "applied,body_points\n";
+      }
+    }
+    RCLCPP_INFO(node_->get_logger(),
+                "B body-point pose adaptation: %s (B body cloud and color)",
+                body_point_pose_mode_.c_str());
     const std::string pcd_dir = params_->getString("pcd.save_dir", "");
     const int pcd_interval_frames = params_->getInt("pcd.save_interval_frames", 0);
     const int pcd_max_points = params_->getInt("pcd.max_points", 0);
@@ -150,6 +170,8 @@ class BExporter {
       else if (level == superlivo_b::VisualPipeline::LogLevel::kWarn)
         RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
                              "B-pipeline: %s", msg.c_str());
+      else if (msg.rfind("[PROBE-", 0) == 0)
+        RCLCPP_INFO(node_->get_logger(), "B-pipeline: %s", msg.c_str());
       else
         RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
                              "B-pipeline: %s", msg.c_str());
@@ -175,9 +197,14 @@ class BExporter {
     frame_topic_ = param<std::string>(*node_, "split.frame_topic", "/lio/superlio/frame");
     cam_pose_topic_ = param<std::string>(*node_, "split.cam_pose_topic", "");
     cam_pose_is_lidar_ = param<bool>(*node_, "split.cam_pose_is_lidar", false);
+    factor_pose_topic_ = param<std::string>(
+        *node_, "split.b_factor_pose_topic", "");
+    factor_pose_is_lidar_ = param<bool>(
+        *node_, "split.b_factor_pose_is_lidar", false);
     max_age_ = param<double>(*node_, "split.max_factor_age_s", 0.20);
     min_obs_ = static_cast<uint32_t>(param<int>(*node_, "split.min_observations", 8));
     image_offset_ = param<double>(*node_, "super_livo_visual.img_time_offset", 0.1);
+    image_max_lag_ = param<double>(*node_, "split.b_image_max_lag_s", 0.0);
     const std::string trace_path = param<std::string>(
         *node_, "split.export_trace_csv",
         param<std::string>(*node_, "b_split.export_trace_csv", ""));
@@ -186,7 +213,8 @@ class BExporter {
       if (export_trace_) {
         export_trace_ << std::setprecision(17)
                       << "stamp,sequence,result,observations,lio_sequence,"
-                         "host_pose_time,depth_source\n";
+                         "host_pose_time,depth_source,quality_injected,"
+                         "quality_coverage,quality_diagnostic\n";
       }
     }
 
@@ -206,6 +234,17 @@ class BExporter {
       RCLCPP_INFO(node_->get_logger(),
                   "B color-only camera pose source: %s (lidar_pose=%d, map geometry stays LIO)",
                   cam_pose_topic_.c_str(), cam_pose_is_lidar_ ? 1 : 0);
+    }
+    if (!factor_pose_topic_.empty()) {
+      factor_pose_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
+          factor_pose_topic_, rclcpp::QoS(100).best_effort(),
+          [this](nav_msgs::msg::Odometry::ConstSharedPtr m) {
+            onFactorPose(m);
+          });
+      RCLCPP_INFO(node_->get_logger(),
+                  "B factor pose source override: %s (lidar_pose=%d); "
+                  "frame poses are not mixed into factor history",
+                  factor_pose_topic_.c_str(), factor_pose_is_lidar_ ? 1 : 0);
     }
     degen_sub_ = node_->create_subscription<std_msgs::msg::Float64MultiArray>(
         "/lio/degeneracy", rclcpp::QoS(10).best_effort(),
@@ -237,6 +276,17 @@ class BExporter {
 
  private:
   void onImage(const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
+    if (image_max_lag_ > 0.0) {
+      const double header = fast_livo_split::secondsFromStamp(msg->header.stamp);
+      std::lock_guard<std::mutex> lock(frame_history_mutex_);
+      if (!frame_history_.empty()) {
+        const double lag = frame_history_.back().stamp - header;
+        if (lag > image_max_lag_) {
+          ++dropped_late_images_;
+          return;
+        }
+      }
+    }
     try {
       if (msg->encoding == "bgr8") {
         cv::Mat view(static_cast<int>(msg->height), static_cast<int>(msg->width),
@@ -286,6 +336,37 @@ class BExporter {
     ++cam_poses_;
   }
 
+  void onFactorPose(const nav_msgs::msg::Odometry::ConstSharedPtr& msg) {
+    Eigen::Isometry3d T_wl = Eigen::Isometry3d::Identity();
+    const auto& p = msg->pose.pose.position;
+    const auto& q = msg->pose.pose.orientation;
+    T_wl.translation() = Eigen::Vector3d(p.x, p.y, p.z);
+    T_wl.linear() = Eigen::Quaterniond(q.w, q.x, q.y, q.z).toRotationMatrix();
+    if (!T_wl.matrix().allFinite()) {
+      ++factor_pose_failures_;
+      return;
+    }
+    if (!factor_pose_is_lidar_) {
+      std::lock_guard<std::mutex> lock(frame_history_mutex_);
+      if (!has_latest_t_il_) {
+        ++factor_pose_failures_;
+        RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
+                             "factor pose ignored: no valid frame T_il yet");
+        return;
+      }
+      T_wl = T_wl * latest_t_il_;
+    }
+    pipeline_->submitOdom(
+        T_wl.matrix(), fast_livo_split::secondsFromStamp(msg->header.stamp));
+    ++factor_poses_;
+    if (factor_poses_ % 200 == 0) {
+      RCLCPP_INFO(node_->get_logger(),
+                  "[b-factor-pose] received=%lu invalid/no_T_il=%lu",
+                  static_cast<unsigned long>(factor_poses_.load()),
+                  static_cast<unsigned long>(factor_pose_failures_.load()));
+    }
+  }
+
   void onImu(const sensor_msgs::msg::Imu::ConstSharedPtr& msg) {
     pipeline_->submitImu(
         Eigen::Vector3d(msg->linear_acceleration.x, msg->linear_acceleration.y,
@@ -318,15 +399,63 @@ class BExporter {
       ++invalid_frames_;
       return;
     }
-    pipeline_->submitOdom(T_wl.matrix(), stamp);
+    if (factor_pose_topic_.empty()) {
+      pipeline_->submitOdom(T_wl.matrix(), stamp);
+    }
     if (enable_body_color_ && !msg->body_cloud.data.empty()) {
       std::vector<Eigen::Vector3f> body_points;
-      const std::size_t n = visual_factor_adapters::decodeBodyPoints(
+      std::size_t n = visual_factor_adapters::decodeBodyPoints(
           msg->body_cloud, body_points, error);
+      double dr = 0.0;
+      double dp = 0.0;
+      bool has_prop = msg->state.has_propagated_state;
+      bool applied = false;
+      if (n > 0 && body_point_pose_mode_ == "super_delta") {
+        // Super-LIO DenseThread applies dR = R_post^T R_prop and
+        // dp = R_post^T (t_prop - t_post) to the predicted-body cloud before
+        // publishing cloud_body_dense. FL2's feats_undistort is likewise in
+        // the propagated-end LiDAR frame. Match that convention here; only
+        // these color points change, while factors and world points do not.
+        Eigen::Isometry3d T_wl_prop = Eigen::Isometry3d::Identity();
+        const auto& pp = msg->state.propagated_pose;
+        const auto& p = pp.position;
+        const auto& q = pp.orientation;
+        T_wl_prop.translation() = Eigen::Vector3d(p.x, p.y, p.z);
+        T_wl_prop.linear() =
+            Eigen::Quaterniond(q.w, q.x, q.y, q.z).toRotationMatrix();
+        if (has_prop && T_wl_prop.matrix().allFinite()) {
+          const Eigen::Matrix3d dR =
+              T_wl.linear().transpose() * T_wl_prop.linear();
+          const Eigen::Vector3d dp_v = T_wl.linear().transpose() *
+              (T_wl_prop.translation() - T_wl.translation());
+          dr = Eigen::AngleAxisd(dR).angle();
+          dp = dp_v.norm();
+          for (auto& point : body_points) {
+            const Eigen::Vector3d corrected =
+                dR * point.cast<double>() + dp_v;
+            point = corrected.cast<float>();
+          }
+          applied = true;
+        } else {
+          ++body_cloud_failures_;
+          RCLCPP_WARN_THROTTLE(
+              node_->get_logger(), *node_->get_clock(), 5000,
+              "super_delta requested but propagated_pose is invalid; "
+              "keeping raw body cloud seq=%lu",
+              static_cast<unsigned long>(msg->sequence));
+        }
+      }
       if (n > 0) {
         pipeline_->submitBodyCloud(body_points, stamp);
         ++body_clouds_;
         last_body_points_ = n;
+        if (body_pose_trace_) {
+          body_pose_trace_ << stamp << ',' << msg->sequence << ','
+                           << body_point_pose_mode_ << ','
+                           << (has_prop ? 1 : 0) << ',' << dr << ',' << dp
+                           << ',' << (applied ? 1 : 0) << ',' << n << '\n'
+                           << std::flush;
+        }
       } else {
         ++body_cloud_failures_;
       }
@@ -412,7 +541,9 @@ class BExporter {
     if (!export_trace_) return;
     export_trace_ << snapshot.stamp << ',' << snapshot.sequence << ',' << result
                   << ',' << observations << ',' << lio_sequence << ','
-                  << host_pose_time << ',' << depth_source << '\n';
+                  << host_pose_time << ',' << depth_source << ','
+                  << snapshot.quality << ',' << snapshot.quality_coverage << ','
+                  << snapshot.quality_diagnostic << '\n';
     export_trace_.flush();
   }
 
@@ -423,7 +554,8 @@ class BExporter {
                 "body_clouds=%lu body_cloud_fail=%lu last_body=%zu "
                 "color_frames=%lu color_input=%lu color_valid=%lu "
                 "last_color=%zu/%zu cam_poses=%lu cam_pose_fail=%lu "
-                "last_obs=%zu mailbox_pushed=%lu",
+                "factor_poses=%lu factor_pose_fail=%lu "
+                "dropped_late_images=%lu last_obs=%zu mailbox_pushed=%lu",
                 static_cast<unsigned long>(published_),
                 static_cast<unsigned long>(rejected_),
                 static_cast<unsigned long>(frames_),
@@ -440,6 +572,9 @@ class BExporter {
                 last_color_valid_.load(), last_color_input_.load(),
                 static_cast<unsigned long>(cam_poses_),
                 static_cast<unsigned long>(cam_pose_failures_),
+                static_cast<unsigned long>(factor_poses_),
+                static_cast<unsigned long>(factor_pose_failures_),
+                static_cast<unsigned long>(dropped_late_images_),
                 last_observations_.load(),
                 static_cast<unsigned long>(mailbox_->stats().pushed));
   }
@@ -458,23 +593,30 @@ class BExporter {
   std::thread export_thread_;
   std::atomic<bool> running_{true};
   std::ofstream export_trace_;
+  std::ofstream body_pose_trace_;
+  std::string body_point_pose_mode_{"raw"};
   struct HostFrameStamp { double stamp; uint64_t sequence; };
   std::mutex frame_history_mutex_;
   std::deque<HostFrameStamp> frame_history_;
   Eigen::Isometry3d latest_t_il_{Eigen::Isometry3d::Identity()};
   bool has_latest_t_il_{false};
   double image_offset_{0.1};
+  double image_max_lag_{0.0};
   bool enable_body_color_{false};
   double max_age_{0.2};
   uint32_t min_obs_{8};
   std::string image_topic_, imu_topic_, frame_topic_, cam_pose_topic_;
+  std::string factor_pose_topic_;
   bool cam_pose_is_lidar_{false};
+  bool factor_pose_is_lidar_{false};
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr cam_pose_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr factor_pose_sub_;
+  std::atomic<uint64_t> factor_poses_{0}, factor_pose_failures_{0};
   std::atomic<uint64_t> published_{0}, rejected_{0}, frames_{0},
       invalid_frames_{0}, world_clouds_{0}, world_cloud_failures_{0},
       body_clouds_{0}, body_cloud_failures_{0}, color_frames_{0},
       color_input_points_{0}, color_valid_points_{0}, cam_poses_{0},
-      cam_pose_failures_{0};
+      cam_pose_failures_{0}, dropped_late_images_{0};
   std::atomic<size_t> last_observations_{0}, last_world_points_{0},
       last_body_points_{0}, last_color_input_{0}, last_color_valid_{0};
 };

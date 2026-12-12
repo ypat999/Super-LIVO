@@ -31,6 +31,7 @@ struct WorldObservation {
   Eigen::Vector2d uv{Eigen::Vector2d::Zero()};
   double variance{1.0};
   double weight{1.0};
+  double anchor_stamp{0.0};
   bool valid{true};
 };
 
@@ -41,7 +42,7 @@ fast_livo_split_msgs::msg::VisualFactor fromWorldObservations(
     const Eigen::Isometry3d& T_wb, const Eigen::Isometry3d& T_bc,
     double fx, double fy, double cx, double cy, double quality = 1.0,
     double max_age_s = 0.2, uint32_t min_observations = 8,
-    uint64_t sequence = 0);
+    uint64_t sequence = 0, const std::string& source = "b-world-points");
 
 struct HostRayObservation {
   uint64_t id{0};
@@ -54,6 +55,9 @@ struct HostRayObservation {
   // Optional host LIO metric optical-axis depth. When depth_valid=true, rho is
   // deliberately ignored by fromHostRays.
   bool depth_valid{false};
+  // True only when C's rho was initialized and verified in a metric LIO-host
+  // frame. This is distinct from legacy arbitrary-scale VIO inverse depth.
+  bool metric_rho_valid{false};
   double depth{0.0};
   double depth_variance{1.0};
   double depth_stamp{0.0};
@@ -91,6 +95,13 @@ inline std::vector<HostRayObservation> fromC(
     o.host_stamp = in.host_stamp;
     o.bearing_c = in.bearing;
     o.rho = in.rho;
+    o.metric_rho_valid = snapshot.metric_anchored && in.scale_valid &&
+                         in.depth_valid && in.rho > 1e-9 &&
+                         std::isfinite(in.rho);
+    if (o.metric_rho_valid) o.depth_source = "metric_stereo";
+    if (!in.depth_source.empty() && in.depth_source != "lio_or_metric_stereo") {
+      o.depth_source = in.depth_source;
+    }
     o.uv = in.uv;
     o.quality = in.quality;
     // Do not gate host LIO metric depth on C's independent VIO scale or rho
@@ -117,6 +128,9 @@ inline std::vector<WorldObservation> fromB(
     o.p_w = in.p_world;
     o.uv = in.uv_observed;
     o.variance = std::max(0.25, in.variance);
+    // B currently reports anchor_age_s, not an absolute anchor timestamp. The
+    // exporter converts this to an absolute last-observation stamp below.
+    o.anchor_stamp = snapshot.stamp - std::max(0.0, in.anchor_age_s);
     // snapshot.quality is carried by the outer factor. Keep in.weight here
     // so fromWorldObservations does not apply the same quality twice.
     o.weight = snapshot.valid && in.valid ? in.weight : 0.0;
