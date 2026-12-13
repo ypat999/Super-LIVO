@@ -16,6 +16,11 @@
 **硬件**：Livox Avia / Mid-360 + 全局快门相机 + 集成 IMU；实机 RK3588S（A76 大核 4–7）。
 **评测数据**：NTU VIRAL `eee_03`、RTK-SLAM Dataset（全站仪 <1 cm 真值）、HKU Retail_Street、自采 bag。
 
+> **当前状态（2026-12-14）**：暂停方案 C 的新增调参、因子注入和回放实验，保留既有代码、
+> 数据与回归记录，不做回退或删除。Retail_Street 彩色点云排查已完成 C/C-off 同投影公式对照，
+> 但剩余差距尚未完成轨迹、点云覆盖和逐点时间因素的因果拆分。详见
+> [C 暂停与彩色点云阶段结论](#2026-12-14c-暂停与彩色点云阶段结论)。
+
 ## 特性
 
 - **两套视觉方案 + 官方对照，统一单进程部署**：`visual_a_app` / `visual_b_app` 各自一个进程、一个
@@ -134,7 +139,74 @@ bash tools/run_vio_c_retail.sh vio_c_retail
 当前 Retail_Street 上纯 LIO APE≈0.02 m，而独立 C 的 APE≈4.87 m（Sim3），
 因此 C 暂不注入 LIVO；两者是相互独立的运行入口，边界与实测依据见
 [solution_c_high_precision_vio/README.md](solution_c_high_precision_vio/README.md#与-livo-的边界2026-12-04)。
-不加回环。
+不加回环。**2026-12-14 起暂停 C 的新增调参、因子注入和回放实验**；这不是删除或回退 C，
+已有机制、测试和实验记录继续保留。
+
+### 2026-12-14：C 暂停与彩色点云阶段结论
+
+#### 已完成的过程
+
+1. **标定与坐标链核查**：RGB、bag camera pinhole 和 ROS 参数中的 Retail 相机内参/畸变一致；
+   FL2 的 `Rcl/Pcl` 与 RGB 节点一致。早期 exporter 读到的旧 `T_il` 默认值会在首帧被真实
+   FL2 外参纠正，本轮使用 `T_il=(0.04165, 0.02326, -0.0284)`。配置一致不等于物理标定无误差。
+2. **输出语义核查**：确认 2 cm 体素会合并重复观测；当前诊断输出统一 `voxel=0`，不做体素
+   降采样、空间去重或跨帧重复点删除。LIO 定位/配准内部的 feature-surf/voxel-map 滤波不属于
+   PCD 输出后处理，二者单独区分。
+3. **时序与 run 间差异排查**：观察并记录过 IMU loopback、C queue-drop、图像/ dense cloud 迟到
+   和不同 run 的轨迹分叉。可靠图像订阅、队列与时间窗调整只用于诊断；没有放宽视觉匹配、内点、
+   深度质量或 `max_factor_age_s`。
+4. **原生 VIO 染色对照**：外部 RGB 消费端与原生 `publish_frame_world()` 的 VIO 后位姿投影/append
+   保存链路存在明显结果差异。原生 internal 完整 run 输出 18,904,148 点，对官方 v2 的同口径
+   NN p50/p90 为 6.30/21.04 mm、RGB MAE 15.21，优于此前外部链路。
+5. **C 后位姿接入同公式染色**：在独立 RGB 消费端增加 native-world 模式，以图像时刻的 C 后
+   `T_wi` 投影，但保留扫描原有世界 XYZ；dense body 点先用该扫描的 LIO 位姿和 `T_il` 还原。
+   增加图像切帧/host 时间匹配、最多 2 s 位姿等待和实际染色位姿 trace，并用合成测试验证
+   “投影使用新位姿、输出 XYZ 不变”。
+
+#### 最新完整 C/C-off 结果
+
+两组均为完整 bag、0.5× 回放、CPU 0–11、dense body、`voxel=0`、关闭最大深度门限、
+`color_crop_ratio=1.0`、3 px 像素边界和相同相机/外参。对官方 v2（18,893,454 点）统一均匀
+抽取 600,000 点；NN 统计全部查询点，RGB MAE 只统计 NN 距离 `<20 mm` 且双方非黑的近邻。
+
+| 候选 | PCD 点数 | NN p50 | NN p90 | d<10 mm | RGB MAE | >30% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| C 后图像时刻位姿染色 | 17,156,901 | 13.35 mm | 63.72 mm | 43.2% | 19.12 | 17.56% |
+| C-off 同公式染色 | 16,862,737 | 24.05 mm | 103.70 mm | 31.6% | 19.28 | 17.73% |
+| 原生 internal | 18,904,148 | 6.30 mm | 21.04 mm | 71.5% | 15.21 | 12.20% |
+| 外部 `NATIVE_relax100d` | 18,407,921 | 30.17 mm | 55.77 mm | 16.4% | 20.88 | 19.79% |
+
+C 组 exporter 发布 1082 条，host factor trace 为 **applied 819 / stale 14**；applied 单次
+位置修正中位 5.766 mm、p90 11.701 mm、最大 32.113 mm，旋转修正中位 0.0007586 rad。
+实际染色位姿 trace 中 C/C-off 分别为 1224/1233 行，全部匹配 `frameImageCutTime`，最大时间差约
+0.00012 ms，两组均只有末尾一帧 `no_pose=1`。C 的 `image_state` 与 `post_visual` 在 1291 个
+同时间戳帧上全部一致，证明有效染色帧使用的是 **C 更新后的图像时刻状态**。
+
+两份 C/C-off PCD 均通过 payload 长度、xyz 有限性和 RGB 非黑独立校验，且 `saved=projected`。
+两组均在轨迹和 PCD 保存完成后收到 SIGINT，关闭阶段出现一次段错误；这不影响已落盘并校验的
+PCD，但不能记为干净退出。
+
+#### 为什么暂停以及结论边界
+
+- C 组该次 run 的全图 NN 指标好于 C-off，但 RGB MAE 仅从 19.28 到 19.12，且仍明显落后原生
+  internal；不足以支持继续靠调参宣称问题已解决。
+- C-off 与 C 的同时间戳轨迹差中位 **36.0 mm**、p95 81.3 mm、最大 98.7 mm；C 与原生 internal
+  的中位差 **79.7 mm**。这些是不同运行轨迹的**相对差异，不是 ATE**。
+- 各组扫描、有效图像帧、dense/fallback 比例和最终点数不同；对官方 v2 的 NN/颜色指标同时混入
+  轨迹、几何和覆盖差异，不能全部归因于 C 位姿或染色公式。
+- 当前 C 对照的 `vio_update_en=false`，fl2 LIO 不初始化原生 VIO。本轮是**独立 RGB 消费端复刻
+  原生主要投影数学**，不是把 C 直接合并进 `LIVMapper::publish_frame_world()` 的完全体；图像队列、
+  点筛选、逐点时间、颜色更新和保存语义尚未证明逐行等价。
+- Retail_Street 没有可靠真值，官方 v2 也是另一次运行的参考结果。因此不报告绝对精度或精度提升，
+  也不据此给出 C 与原生的精度排名。
+
+暂停期间保留 C 的独立 VIO、米制前端、exporter、测试和既有结论，不删除代码。若后续恢复，
+优先做“**同一批世界点、同一幅图像、同一时间戳，只替换投影位姿**”的离线重投影，并先核查
+`/cloud_registered_body` 的坐标系、逐点去畸变/时间语义和原生 append 条件；在共同帧/共同覆盖
+下分离轨迹差与染色差。
+
+完整自包含交接（含公式、参数、统计口径和待专家判断的问题）见
+[EXPERT_HANDOFF_20261213.md](EXPERT_HANDOFF_20261213.md)。
 
 ## 参数文件规范（ROS 2 params YAML）
 
@@ -295,6 +367,7 @@ Pcl = [0.016642, -0.113077, -0.037398]
 | [docs/HANDOVER_2026-11-08.md](docs/HANDOVER_2026-11-08.md) | 工作主线交接：染色诊断链、官方图像消融、RTK-SLAM 评测、滚动淘汰 |
 | [docs/](docs/) | 专项审计：地图更新机制、OctVox、去畸变管线、点云质量指标、数据清单 |
 | [experiments/README.md](experiments/README.md) | 实验总览：与 FL2 的差异、关键结论、测速方法、待办 |
+| [EXPERT_HANDOFF_20261213.md](EXPERT_HANDOFF_20261213.md) | 彩色点云/C 后位姿染色的自包含专家交接：过程、数据、公式与待判断问题 |
 | [experiments/exp_records.md](experiments/exp_records.md) | 主线实验日志（逐次改动的数据与结论） |
 | [freqcmd.txt](freqcmd.txt) | 编译、A/B 启动、环境部署、bag 回放与清理命令 |
 | [experiments/speed_test.md](experiments/speed_test.md) | RK3588 实机测速原始报告 |
@@ -313,6 +386,9 @@ Pcl = [0.016642, -0.113077, -0.037398]
 
 ## 更新日志
 
+- **2026-12-14**：暂停 C 的新增调参、因子注入和回放实验，保留代码与历史记录；README 汇总
+  Retail 彩色点云排查、原生 internal 对照和 C/C-off 同公式染色结果，明确跨 run 轨迹/覆盖
+  混杂及无真值评价边界，并归档自包含专家交接稿。
 - **2026-11-19**：全仓 params YAML 统一为 `/**` + `ros__parameters` + `super_livo_visual` 分支；
   A/B 完成单体化（S2），`visual_{a,b}_node` 删除，LIO→视觉全部进程内直推；
   B 修复退出落盘（`shutdownAndSave()`）。
