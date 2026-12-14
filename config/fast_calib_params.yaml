@@ -28,12 +28,15 @@
     z_min: 0.2
     z_max: 1.6
 
-    # Board plane prior in LiDAR frame (from offline RANSAC on this bag:
-    # fc_board_verify.py plane3, the surface with the 4 circular holes)
-    board_normal_x: -0.973
-    board_normal_y: -0.004
-    board_normal_z: -0.229
-    board_d: 1.998
+    # holefix 默认关闭：使用 RANSAC 板面分割与圆孔聚类。
+    # 仅在逐 shot 核实板面法向后再显式开启；多视角时不能共用同一组法向。
+    # 法向保持为零也兼容尚未支持 enable_holefix 的旧二进制（旧版仅在法向
+    # 模长 > 0.5 时启用定制路径）。
+    enable_holefix: false
+    board_normal_x: 0.0
+    board_normal_y: 0.0
+    board_normal_z: 0.0
+    board_d: 0.0
 
     lidar_topic: "/livox/lidar"
     bag_path: "/home/ywj/slam_data/livo_bag/all_ros2"
