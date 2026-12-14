@@ -1,0 +1,26 @@
+{
+  "note": "Generated after diagnostic fixes and independent review. r12 runtime ELF remains a4422.../6c79...; test-only and runner classification edits after r12 do not change the estimator runtime used by r12. See diagnostic_run_index.json for exact hashes.",
+  "head": "ea5468f91cbd01489b4bc4232d567b0efd30627f",
+  "r12_runtime": {
+    "fl2_lio_node": "a4422b485b729f4eee9c525cf50950b48179183fe3f36e092b8bf774f2aa7c73",
+    "fl2_vio_node": "6c79746ebf207df8fa00f7f246d9bffc474ef2b13a065bbdd010e7da06092a22"
+  },
+  "python_tests": "25/25 passed",
+  "cpp_tests": [
+    "test_diagnostic_point_recorder",
+    "test_state_stage_recorder",
+    "test_vio_match",
+    "test_split_types"
+  ],
+  "review": {
+    "first_pass": "FAIL: 5 findings fixed",
+    "second_pass": "all five passed; b upper-bound wording fixed afterward",
+    "remaining_limitations": [
+      "r6 5873 s root cause unresolved",
+      "internal IMU propagation/point-plane/map-version chain incomplete",
+      "state-stage enabled SIGABRT/SIGSEGV at exit unresolved",
+      "B-03-B/C blocked",
+      "no GT ATE or same-caliber accuracy ON/OFF claim"
+    ]
+  }
+}

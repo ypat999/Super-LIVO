@@ -62,7 +62,10 @@ class ProxyVioNode {
       initializeNativeParity();
       return;
     }
-    topic_ = node_->declare_parameter<std::string>("split.frame_topic", "");
+    topic_ = node_->declare_parameter<std::string>("split.vio_frame_topic", "");
+    if (topic_.empty()) {
+      topic_ = node_->declare_parameter<std::string>("split.frame_topic", "");
+    }
     if (topic_.empty()) {
       topic_ = node_->declare_parameter<std::string>("split.lio_frame_topic",
                                                      "/lio/fl2/frame");
@@ -77,6 +80,8 @@ class ProxyVioNode {
         node_->declare_parameter<bool>("split.use_fl2_point_covariance", true);
     use_pose_cross_covariance_ =
         node_->declare_parameter<bool>("split.use_pose_cross_covariance", true);
+    preserve_scan_geometry_ = node_->declare_parameter<bool>(
+        "split.vio_preserve_scan_geometry", true);
     enable_plane_map_ =
         node_->declare_parameter<bool>("split.enable_fl2_plane_map", false);
     force_world_pca_ =
@@ -112,7 +117,9 @@ class ProxyVioNode {
         vio_match_trace_ << std::setprecision(17)
                          << "image_stamp,raw_stamp,status,mode,scan_sequence,"
                             "scan_time,pose_time,image_dt,left_gap,right_gap,"
-                            "dp,dr,reason\n";
+                            "dp,dr,reason,T_wi_image_tx,T_wi_image_ty,T_wi_image_tz,"
+                            "T_wi_scan_tx,T_wi_scan_ty,T_wi_scan_tz,geometry_mode,"
+                            "scan_pose_time,scan_has_extrinsic_il\n";
       }
     }
     max_frames_ = static_cast<size_t>(
@@ -189,7 +196,7 @@ class ProxyVioNode {
     }
     if (!rgb_pcd_path_.empty()) {
       fast_livo_split::RgbMapAccumulator::RgbMapOptions opt;
-      opt.voxel_size = node_->declare_parameter<double>("split.rgb_voxel_size", 0.02);
+      opt.voxel_size = node_->declare_parameter<double>("split.rgb_voxel_size", 0.0);
       opt.max_depth_m = node_->declare_parameter<double>("split.rgb_max_depth_m", 80.0);
       opt.average_colors = node_->declare_parameter<bool>("split.rgb_average_colors", true);
       if (!std::isfinite(opt.voxel_size) || opt.voxel_size < 0.0 ||
@@ -204,9 +211,10 @@ class ProxyVioNode {
     }
     report_timer_ = node_->create_wall_timer(std::chrono::seconds(5), [this]() {
       RCLCPP_INFO(node_->get_logger(),
-                  "[proxy-vio-frames] received=%lu invalid=%lu out_of_order=%lu "
-                  "history_cleared=%lu queued=%zu",
+                  "[proxy-vio-frames] received=%lu missing_seq=%lu invalid=%lu "
+                  "out_of_order=%lu history_cleared=%lu queued=%zu",
                   static_cast<unsigned long>(received_frames_),
+                  static_cast<unsigned long>(missing_sequences_),
                   static_cast<unsigned long>(invalid_frames_),
                   static_cast<unsigned long>(out_of_order_),
                   static_cast<unsigned long>(history_cleared_), frames_.size());
@@ -393,6 +401,10 @@ class ProxyVioNode {
     double right_gap{0.0};
     double reuse_dp{0.0};
     double reuse_dr{0.0};
+    Eigen::Vector3d T_wi_image_t{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d T_wi_scan_t{Eigen::Vector3d::Zero()};
+    double scan_pose_time{0.0};
+    bool scan_has_extrinsic_il{false};
     std::string reason;
   };
 
@@ -408,7 +420,14 @@ class ProxyVioNode {
                      << match.pose_time << ',' << match.image_dt << ','
                      << match.left_gap << ',' << match.right_gap << ','
                      << match.reuse_dp << ',' << match.reuse_dr << ','
-                     << match.reason << '\n';
+                     << match.reason << ','
+                     << match.T_wi_image_t.x() << ',' << match.T_wi_image_t.y()
+                     << ',' << match.T_wi_image_t.z() << ','
+                     << match.T_wi_scan_t.x() << ',' << match.T_wi_scan_t.y()
+                     << ',' << match.T_wi_scan_t.z() << ','
+                     << (preserve_scan_geometry_ ? "strict_scan" : "legacy_image")
+                     << ',' << match.scan_pose_time << ','
+                     << (match.scan_has_extrinsic_il ? 1 : 0) << '\n';
     vio_match_trace_.flush();
   }
 
@@ -459,6 +478,13 @@ class ProxyVioNode {
     while (frames_.size() > max_frames_) {
       reused_scan_sequences_.erase(frames_.front().msg.sequence);
       frames_.pop_front();
+    }
+    if (msg->sequence != 0 && last_received_sequence_ != 0 &&
+        msg->sequence > last_received_sequence_ + 1) {
+      missing_sequences_ += msg->sequence - last_received_sequence_ - 1;
+    }
+    if (msg->sequence != 0 && msg->sequence > last_received_sequence_) {
+      last_received_sequence_ = msg->sequence;
     }
     ++received_frames_;
     if (outage_active_) {
@@ -601,16 +627,16 @@ class ProxyVioNode {
   }
 
   std::vector<pointWithVar> makePoints(const Msg& msg,
-                                       const Eigen::Isometry3d& T_wi,
-                                       const Eigen::Isometry3d& T_msg_wl) {
+                                       const Eigen::Isometry3d& T_wi_image,
+                                       const Eigen::Isometry3d& T_msg_wl,
+                                       const Eigen::Isometry3d& T_wi_scan) {
     std::vector<pointWithVar> points;
     points.reserve(msg.points.size());
-    const Eigen::Matrix3d R_wl = T_wi.linear() * T_il_.linear();
-    const Eigen::Vector3d t_wl = T_wi * T_il_.translation();
+    const Eigen::Isometry3d T_wi_geometry = fast_livo_split::vioPointGeometryPose(
+        T_wi_image, T_wi_scan, preserve_scan_geometry_);
+    const Eigen::Matrix3d R_wl = T_wi_geometry.linear() * T_il_.linear();
+    const Eigen::Vector3d t_wl = T_wi_geometry * T_il_.translation();
     const Eigen::Matrix3d R_body_world = R_wl.transpose();
-    // Super normals and covariance belong to the selected message's scan pose.
-    // Interpolation may use a nearby current pose, so rotate them by the
-    // message->current world rotation delta.
     const Eigen::Matrix3d R_normal_delta =
         R_wl * T_msg_wl.linear().transpose();
     const auto& P = mapper_->_state.cov;
@@ -629,20 +655,9 @@ class ProxyVioNode {
         if (!pv.point_w.allFinite()) continue;
         pv.point_b = R_wl.transpose() * (pv.point_w - t_wl);
       }
-      pv.point_w = R_wl * pv.point_b + t_wl;
-      pv.point_i = T_il_ * pv.point_b;
-      pv.point_crossmat << SKEW_SYM_MATRX(pv.point_i);
-      pv.normal = {in.normal.x, in.normal.y, in.normal.z};
-      const bool has_normal = in.has_normal && pv.normal.allFinite() &&
-                              pv.normal.norm() > 1e-9;
-      if (has_normal) {
-        // The bridge sends a world normal at the original scan pose.
-        pv.normal = R_normal_delta * pv.normal;
-        pv.normal.normalize();
-        ++normal_count;
-      } else {
-        pv.normal.setZero();
-      }
+      const Eigen::Vector3d source_normal(in.normal.x, in.normal.y, in.normal.z);
+      const bool has_source_normal = in.has_normal && source_normal.allFinite() &&
+                                     source_normal.norm() > 1e-9;
 
       Eigen::Matrix3d body_var = Eigen::Matrix3d::Identity() * 0.01;
       bool has_body_var = false;
@@ -668,20 +683,27 @@ class ProxyVioNode {
         has_body_var = body_var.allFinite();
       }
       if (!has_body_var) body_var = Eigen::Matrix3d::Identity() * 0.01;
+      const auto geometry = fast_livo_split::vioScanGeometry(
+          pv.point_b, source_normal, has_source_normal, body_var,
+          T_wi_image, T_msg_wl, T_wi_scan, T_il_, preserve_scan_geometry_);
+      pv.point_w = geometry.point_w;
+      pv.point_i = geometry.point_i;
+      pv.point_crossmat = geometry.point_crossmat;
+      pv.normal = geometry.normal_w;
+      if (pv.normal.norm() > 1e-9) ++normal_count;
       // var_nostate is the rotated range/bearing measurement noise. var adds
       // the current IMU pose uncertainty using FL2's point_i Jacobian.
       pv.body_var = body_var;
-      pv.var_nostate = R_wl * body_var * R_wl.transpose();
+      pv.var_nostate = geometry.var_nostate;
       // worldPointCovariance applies the IMU pose Jacobian to point_i, so its
       // measurement covariance must be expressed in the IMU frame first.
-      const Eigen::Matrix3d body_var_i =
-          T_il_.linear() * body_var * T_il_.linear().transpose();
+      const Eigen::Matrix3d& body_var_i = geometry.body_var_i;
       fast_livo_split::PoseCovariance6 pose_cov;
       pose_cov.rotation = P_rot;
       pose_cov.position = P_pos;
       pose_cov.rotation_position = P_rp;
       pv.var = fast_livo_split::worldPointCovariance(
-          pv.point_i, T_wi.linear(), body_var_i, pose_cov,
+          pv.point_i, T_wi_geometry.linear(), body_var_i, pose_cov,
           use_pose_cross_covariance_);
       if (!pv.var.allFinite() || !pv.var_nostate.allFinite()) {
         pv.var_nostate = Eigen::Matrix3d::Identity() * 0.01;
@@ -789,7 +811,7 @@ class ProxyVioNode {
             if (!(l0 >= 0.0) || l1 <= 1e-8 || l0 > 0.25 * l1) continue;
             pointWithVar pv;
             pv.point_w = xyz[i];
-            pv.point_i = T_wi.inverse() * pv.point_w;
+            pv.point_i = T_wi_geometry.inverse() * pv.point_w;
             pv.point_b = T_il_.inverse() * pv.point_i;
             pv.point_crossmat << SKEW_SYM_MATRX(pv.point_i);
             pv.normal = R_normal_delta * es.eigenvectors().col(0).normalized();
@@ -805,7 +827,7 @@ class ProxyVioNode {
                              error.c_str());
       }
     }
-    (void)T_wi;
+    (void)T_wi_image;
     return points;
   }
 
@@ -843,14 +865,18 @@ class ProxyVioNode {
     FrameData left, right;
     Eigen::Isometry3d T_wi;
     auto match = lookup(image_time, left, right, T_wi);
-    if (match.scan_sequence == 0 && match.scan_index < frames_.size()) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (match.scan_index < frames_.size()) {
-        const auto& scan = frames_[match.scan_index].msg;
-        match.scan_sequence = scan.sequence;
-        match.scan_time = fast_livo_split::frameImageCutTime(scan);
-      }
+    if (match.status == fast_livo_split::PoseLookupStatus::kOk &&
+        left.msg.sequence != 0) {
+      const auto& scan = left.msg;
+      // Fill identity from the donor snapshot, not a numeric history index
+      // that could be invalidated by trimming after lookup() returns.
+      match.scan_sequence = scan.sequence;
+      match.scan_time = fast_livo_split::frameImageCutTime(scan);
+      match.scan_pose_time = scan.pose_time;
+      match.scan_has_extrinsic_il = scan.state.has_extrinsic_il;
+      match.T_wi_scan_t = fast_livo_split::frameImuPose(scan).translation();
     }
+    match.T_wi_image_t = T_wi.translation();
     traceMatch(image_time, raw_stamp, match);
     const auto lookup_status = match.status;
     if (lookup_status != fast_livo_split::PoseLookupStatus::kOk) {
@@ -1106,7 +1132,8 @@ class ProxyVioNode {
           fast_livo_split::fromMsg(point_msg->state.odom.pose.pose), T_il_);
     }
     if (!T_msg_wl.matrix().allFinite()) T_msg_wl = T_wi * T_il_;
-    auto points = makePoints(*point_msg, T_wi, T_msg_wl);
+    const Eigen::Isometry3d T_wi_scan = fast_livo_split::frameImuPose(*point_msg);
+    auto points = makePoints(*point_msg, T_wi, T_msg_wl, T_wi_scan);
     if (points.size() <= 10) {
       ++no_points_;
       std::lock_guard<std::mutex> lock(image_mutex_);
@@ -1401,6 +1428,7 @@ class ProxyVioNode {
   bool use_external_covariance_{true};
   bool use_fl2_point_covariance_{true};
   bool use_pose_cross_covariance_{true};
+  bool preserve_scan_geometry_{true};
   bool enable_plane_map_{false};
   bool force_world_pca_{false};
   std::string normal_source_{"super"};
@@ -1424,7 +1452,7 @@ class ProxyVioNode {
   size_t pcd_min_observations_{1};
   std::string rgb_pcd_path_;
   std::string rgb_geometry_pose_{"lio"};
-  double rgb_voxel_size_{0.02};
+  double rgb_voxel_size_{0.0};
   std::unique_ptr<fast_livo_split::RgbMapAccumulator> rgb_map_;
   uint64_t rgb_frames_{0}, rgb_projected_{0}, rgb_scan_miss_{0};
   bool rgb_saved_{false};
@@ -1432,7 +1460,8 @@ class ProxyVioNode {
   std::mutex mutex_, image_mutex_;
   std::deque<FrameData> frames_;
   std::deque<sensor_msgs::msg::Image::ConstSharedPtr> images_;
-  uint64_t received_frames_{0}, invalid_frames_{0}, out_of_order_{0},
+  uint64_t received_frames_{0}, missing_sequences_{0}, last_received_sequence_{0},
+      invalid_frames_{0}, out_of_order_{0},
       out_of_range_{0}, gap_rejected_{0}, no_pose_{0}, no_points_{0},
       bad_images_{0}, processed_images_{0}, images_dropped_{0}, history_cleared_{0};
   bool first_pose_set_{false};

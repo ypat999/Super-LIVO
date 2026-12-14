@@ -1,6 +1,7 @@
 #ifdef FAST_LIVO_SPLIT_HAS_FL2
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <numeric>
@@ -23,9 +24,11 @@
 #include <rclcpp/rclcpp.hpp>
 #include <vikit/camera_loader.h>
 
+#include "fast_livo_split/diagnostic_point_recorder.hpp"
 #include "fast_livo_split/factor_adapter.hpp"
 #include "fast_livo_split/fl2_frame_bridge.hpp"
 #include "fast_livo_split/message_conversion.hpp"
+#include "fast_livo_split/state_stage_recorder.hpp"
 #include "fast_livo_split/vio_parity_codec.hpp"
 #include "fast_livo_split_msgs/msg/lio_frame.hpp"
 #include "fast_livo_split_msgs/msg/visual_factor.hpp"
@@ -94,6 +97,29 @@ int main(int argc, char** argv) {
       "split.publish_lio_frame", true);
   auto pub = node->create_publisher<fast_livo_split_msgs::msg::LioFrame>(
       frame_topic, rclcpp::QoS(5).best_effort());
+  const std::string vio_frame_topic = node->declare_parameter<std::string>(
+      "split.vio_frame_topic", "");
+  const std::string point_record_dir = node->declare_parameter<std::string>(
+      "split.point_record_dir", "");
+  std::unique_ptr<fast_livo_split::DiagnosticPointRecorder> point_recorder;
+  if (!point_record_dir.empty()) {
+    point_recorder = std::make_unique<fast_livo_split::DiagnosticPointRecorder>(
+        fast_livo_split::DiagnosticPointRecorder::Options{
+            point_record_dir,
+            static_cast<int>(node->declare_parameter<int64_t>(
+                "split.point_record_stride", 2)),
+            static_cast<size_t>(std::max<int64_t>(1, node->declare_parameter<int64_t>(
+                "split.point_record_queue", 8)))});
+    RCLCPP_INFO(node->get_logger(),
+                "[split-point-record] C++ async XYZ/body_cloud -> %s stride=%ld",
+                point_record_dir.c_str(),
+                node->get_parameter("split.point_record_stride").as_int());
+  }
+  rclcpp::Publisher<fast_livo_split_msgs::msg::LioFrame>::SharedPtr vio_pub;
+  if (!vio_frame_topic.empty()) {
+    vio_pub = node->create_publisher<fast_livo_split_msgs::msg::LioFrame>(
+        vio_frame_topic, rclcpp::QoS(5).best_effort());
+  }
 
   const bool inject_visual = node->declare_parameter<bool>(
       "split.fl2_b_inject", node->declare_parameter<bool>("split.inject", false));
@@ -186,6 +212,12 @@ int main(int argc, char** argv) {
   // #region debug-point H2-H3: factor information and relinearization evidence
   const std::string factor_debug_path = node->declare_parameter<std::string>(
       "split.factor_debug_csv", "");
+  const auto camera_dimension = [&](const char* name) {
+    if (node->has_parameter(name)) return node->get_parameter(name).as_int();
+    return node->declare_parameter<int>(name, 0);
+  };
+  const int diag_image_width = camera_dimension("cam_width");
+  const int diag_image_height = camera_dimension("cam_height");
   std::ofstream factor_debug;
   if (!factor_debug_path.empty()) {
     factor_debug.open(factor_debug_path, std::ios::out | std::ios::trunc);
@@ -211,10 +243,29 @@ int main(int argc, char** argv) {
            "first_actual_dr,first_actual_dp,"
            "r_same_before_sse_px2,r_same_after_sse_px2,"
            "acc_available,acc_status,recv_wall_ns,huber_source,"
-           "H_host_eig_min,H_host_eig_max,info_cap_hit\n";
+           "H_host_eig_min,H_host_eig_max,info_cap_hit,"
+           "diag_schema,diag_image_width,diag_image_height,"
+           "H6_colmajor,b6,P6_solve_colmajor,H_eig6,P_eig6,ls_dx6,kalman_dx6,"
+           "ls_rank,grid4x4_projected_in_bounds\n";
     }
   }
   // #endregion debug-point H2-H3
+  const int observation_dump_limit = node->declare_parameter<int>(
+      "split.observation_dump_frames", 0);
+  const std::string observation_dump_path = node->declare_parameter<std::string>(
+      "split.observation_dump_csv", "");
+  std::ofstream observation_dump;
+  uint64_t observation_dump_count = 0;
+  if (observation_dump_limit > 0 && !observation_dump_path.empty()) {
+    observation_dump.open(observation_dump_path, std::ios::out | std::ios::trunc);
+    if (observation_dump) {
+      observation_dump << std::setprecision(17)
+        << "host_stamp,factor_stamp,sequence,source,quality,fx,fy,cx,cy,"
+           "T_wi_image_colmajor,T_bc_colmajor,T_image_from_host_colmajor,"
+           "point_id,obs_stamp,u,v,variance,obs_weight,valid,"
+           "point_w_x,point_w_y,point_w_z,depth,depth_valid\n";
+    }
+  }
   const std::string reproj_probe_path = node->declare_parameter<std::string>(
       "split.reproj_probe_csv", "");
   std::ofstream reproj_probe;
@@ -328,6 +379,54 @@ int main(int argc, char** argv) {
   };
 
   std::atomic<uint64_t> sequence{0};
+  const std::string state_stage_path = node->declare_parameter<std::string>(
+      "split.state_stage_csv", "");
+  fast_livo_split::StateStageRecorder state_stages(65536);
+  uint64_t state_version = 0;
+  const auto record_state_stage = [&](const char* stage, double event_time,
+                                       const StatesGroup& state,
+                                       uint64_t scan_sequence,
+                                       const char* scan_mode = "",
+                                       int extra_a = 0, int extra_b = 0,
+                                       double extra = 0.0) {
+    if (state_stage_path.empty()) return;
+    fast_livo_split::StateStageSample s;
+    s.wall_time = std::chrono::duration<double>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    s.event_time = event_time;
+    s.sequence = sequence.load();
+    s.stage = stage;
+    s.scan_mode = scan_mode;
+    const Eigen::Quaterniond q(state.rot_end);
+    const auto copy3 = [](const Eigen::Vector3d& value, auto& dst) {
+      for (int i = 0; i < 3; ++i) dst[i] = value[i];
+    };
+    copy3(state.pos_end, s.p);
+    s.q = {q.x(), q.y(), q.z(), q.w()};
+    copy3(state.vel_end, s.v);
+    copy3(state.bias_g, s.bg);
+    copy3(state.bias_a, s.ba);
+    copy3(state.gravity, s.g);
+    for (int i = 0; i < 6; ++i) s.P_diag[i] = state.cov(i, i);
+    s.scan_sequence = scan_sequence;
+    s.state_version = state_version;
+    s.extra_a = extra_a;
+    s.extra_b = extra_b;
+    s.extra = extra;
+    const bool state_finite = state.pos_end.allFinite() &&
+                              state.rot_end.allFinite() &&
+                              state.vel_end.allFinite() &&
+                              state.bias_g.allFinite() &&
+                              state.bias_a.allFinite() &&
+                              state.gravity.allFinite() &&
+                              state.cov.allFinite();
+    const double q_norm2 = q.squaredNorm();
+    const bool q_normalized = std::isfinite(q_norm2) &&
+                              std::abs(q_norm2 - 1.0) < 1e-6;
+    // bit0: all state/covariance entries finite; bit1: rotation quaternion valid.
+    s.valid = (state_finite ? 1 : 0) | (q_normalized ? 2 : 0);
+    state_stages.record(std::move(s));
+  };
   const bool native_parity =
       node->get_parameter("split.native_parity").as_bool();
   if (!native_parity) mapper.vio_update_en = false;
@@ -362,6 +461,8 @@ int main(int argc, char** argv) {
     T_image.linear() = m._state.rot_end;
     T_image.translation() = m._state.pos_end;
     remember_pose(image_stamp, T_image, false);
+    record_state_stage("image_propagated", image_stamp, m._state,
+                       sequence.load(), "image_cut");
     publish_odom(image_state_pub, m._state, image_stamp);
   };
 #else
@@ -491,6 +592,13 @@ int main(int argc, char** argv) {
     fast_livo_split_msgs::msg::LioFrame raw_frame =
         fast_livo_split::makeFl2LioFrame(m, ++sequence);
     publish_odom(pre_odom_pub, m._state, host_stamp);
+    // lio_update_hook runs after the native LIO update and before any deferred
+    // visual factor. This is therefore the true pre-visual LIO posterior.
+    ++state_version;
+    record_state_stage("lio_posterior", host_stamp, m._state,
+                       raw_frame.sequence, raw_frame.pose_time_source.c_str(),
+                       static_cast<int>(raw_frame.points.size()), 0,
+                       raw_frame.image_cut_time);
 
     if (inject_visual || evaluate_only) {
       fast_livo_split_msgs::msg::VisualFactor factor;
@@ -559,6 +667,10 @@ int main(int argc, char** argv) {
         T_il.translation() = m.extT;
         const bool converted = fast_livo_split::convertFactorBody(factor, "imu", T_il);
         const StatesGroup state_prior = m._state;
+        record_state_stage("visual_enter", host_stamp, state_prior,
+                           raw_frame.sequence, factor.source.c_str(),
+                           static_cast<int>(factor.sequence), 0,
+                           factor.stamp);
         Eigen::Isometry3d T_wi = Eigen::Isometry3d::Identity();
         T_wi.linear() = state_prior.rot_end;
         T_wi.translation() = state_prior.pos_end;
@@ -654,7 +766,24 @@ int main(int argc, char** argv) {
         double first_b_dot_dx = 0.0, first_dx_H_dx = 0.0;
         double first_delta_dr = 0.0, first_delta_dp = 0.0;
         double first_actual_dr = 0.0, first_actual_dp = 0.0;
+        Eigen::Matrix<double, 6, 6> first_H_host =
+            Eigen::Matrix<double, 6, 6>::Zero();
+        Eigen::Matrix<double, 6, 1> first_b_host =
+            Eigen::Matrix<double, 6, 1>::Zero();
+        Eigen::Matrix<double, 6, 6> first_P0_pose =
+            Eigen::Matrix<double, 6, 6>::Zero();
+        Eigen::Matrix<double, 6, 1> first_ls_dx =
+            Eigen::Matrix<double, 6, 1>::Zero();
+        Eigen::Matrix<double, 6, 1> first_kalman_dx =
+            Eigen::Matrix<double, 6, 1>::Zero();
+        Eigen::Matrix<double, 6, 1> first_H_eigenvalues =
+            Eigen::Matrix<double, 6, 1>::Zero();
+        Eigen::Matrix<double, 6, 1> first_P_eigenvalues =
+            Eigen::Matrix<double, 6, 1>::Zero();
         int first_used = 0, first_rejected = 0;
+        int first_ls_rank = -1;
+        bool first_update_diag = false;
+        std::array<int, 16> first_grid_counts{};
         StatesGroup state_linear = state_prior;
         Eigen::Matrix<double, 6, 6> H_host = Eigen::Matrix<double, 6, 6>::Zero();
         Eigen::Matrix<double, 6, 1> b_host = Eigen::Matrix<double, 6, 1>::Zero();
@@ -680,7 +809,33 @@ int main(int argc, char** argv) {
 
           bool observation_ok = false;
           if (factor.kind == factor.KIND_REPROJECTION_M) {
-            if (iteration == 0 && reproj_probe.is_open()) {
+            if (iteration == 0 && factor_debug.is_open()) {
+            for (size_t oi = 0; oi < factor.observations.size(); ++oi) {
+              const auto& obs = factor.observations[oi];
+              if (!obs.valid) continue;
+              const Eigen::Vector3d p_w(obs.point_w.x, obs.point_w.y,
+                                        obs.point_w.z);
+              const auto projected = fast_livo_split::reproject(
+                  p_w, Eigen::Vector2d(obs.u, obs.v),
+                  fast_livo_split::ReprojectionModel{
+                      T_linear, fast_livo_split::fromMsg(factor.pose_bc),
+                      factor.fx, factor.fy, factor.cx, factor.cy});
+              if (!projected.valid) continue;
+              const double u = projected.uv.x();
+              const double v = projected.uv.y();
+              if (diag_image_width <= 0 || diag_image_height <= 0 ||
+                  u < 0.0 || v < 0.0 || u >= diag_image_width ||
+                  v >= diag_image_height) {
+                continue;
+              }
+              const int col = std::min(3, static_cast<int>(
+                  4.0 * u / diag_image_width));
+              const int row = std::min(3, static_cast<int>(
+                  4.0 * v / diag_image_height));
+              ++first_grid_counts[row * 4 + col];
+            }
+          }
+          if (iteration == 0 && reproj_probe.is_open()) {
               // Probe before gating so all-outlier/behind-camera factors are
               // observable too. These are raw first-iteration projections.
               const fast_livo_split::ReprojectionModel probe_model{
@@ -713,6 +868,40 @@ int main(int argc, char** argv) {
             if (acc.valid) T_acc_linear = T_linear;
             observation_ok = acc.valid;
             if (!observation_ok) reject_reason = acc.reason;
+            if (observation_ok && iteration == 0 && observation_dump.is_open() &&
+                observation_dump_count < static_cast<uint64_t>(observation_dump_limit)) {
+              const auto matrix_values = [](const Eigen::Matrix4d& T) {
+                std::ostringstream out;
+                for (int c = 0; c < 4; ++c)
+                  for (int r = 0; r < 4; ++r) {
+                    if (r || c) out << ';';
+                    out << T(r, c);
+                  }
+                return out.str();
+              };
+              const Eigen::Matrix4d T_image_matrix = T_image_initial.matrix();
+              const Eigen::Matrix4d T_bc_matrix =
+                  fast_livo_split::fromMsg(factor.pose_bc).matrix();
+              const Eigen::Matrix4d T_rel_matrix = T_image_from_host.matrix();
+              const std::string Ti = matrix_values(T_image_matrix);
+              const std::string Tbc = matrix_values(T_bc_matrix);
+              const std::string Trel = matrix_values(T_rel_matrix);
+              for (const auto& obs : factor.observations) {
+                observation_dump << host_stamp << ',' << factor.stamp << ','
+                                 << factor.sequence << ",\"" << factor.source << "\","
+                                 << factor.quality << ',' << factor.fx << ',' << factor.fy
+                                 << ',' << factor.cx << ',' << factor.cy << ",\""
+                                 << Ti << "\",\"" << Tbc << "\",\"" << Trel << "\","
+                                 << obs.point_id << ',' << obs.stamp << ',' << obs.u
+                                 << ',' << obs.v << ',' << obs.variance << ','
+                                 << obs.weight << ',' << (obs.valid ? 1 : 0) << ','
+                                 << obs.point_w.x << ',' << obs.point_w.y << ','
+                                 << obs.point_w.z << ',' << obs.depth << ','
+                                 << (obs.depth_valid ? 1 : 0) << '\n';
+              }
+              observation_dump.flush();
+              ++observation_dump_count;
+            }
             if (observation_ok) {
               rows = static_cast<int>(acc.J_rows.size());
               if (iteration == 0) {
@@ -789,6 +978,23 @@ int main(int argc, char** argv) {
           if (b_prior_inflation > 1.0) {
             cov_for_solve.template topLeftCorner<6, 6>() *= b_prior_inflation;
           }
+          if (iteration == 0 && factor_debug.is_open()) {
+            first_H_host = H_host;
+            first_b_host = b_host;
+            first_P0_pose = cov_for_solve.template topLeftCorner<6, 6>();
+            Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> h_eig(
+                first_H_host);
+            Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> p_eig(
+                first_P0_pose);
+            if (h_eig.info() == Eigen::Success)
+              first_H_eigenvalues = h_eig.eigenvalues();
+            if (p_eig.info() == Eigen::Success)
+              first_P_eigenvalues = p_eig.eigenvalues();
+            Eigen::CompleteOrthogonalDecomposition<
+                Eigen::Matrix<double, 6, 6>> cod(first_H_host);
+            first_ls_dx = cod.solve(first_b_host);
+            first_ls_rank = static_cast<int>(cod.rank());
+          }
           if (!fast_livo_split::poseInformationUpdate<DIM_STATE>(
                   cov_for_solve, H_host, b_host, delta, covariance_next,
                   &prior_error)) {
@@ -827,12 +1033,17 @@ int main(int argc, char** argv) {
             }
           }
           dx = state_linear - state_prior;
+          record_state_stage("visual_iteration", host_stamp, state_linear,
+                             raw_frame.sequence, factor.source.c_str(),
+                             iteration, first_used, dx.head<3>().norm());
           if (iteration == 0 && factor_debug.is_open()) {
             // Written into the existing diagnostic row below via locals.
             first_b_dot_dx = b_host.head<6>().dot(delta.head<6>());
             first_dx_H_dx = delta.head<6>().dot(H_host * delta.head<6>());
             first_delta_dr = delta.head<3>().norm();
             first_delta_dp = delta.segment<3>(3).norm();
+            first_kalman_dx = delta.head<6>();
+            first_update_diag = true;
             const Eigen::Matrix3d R_host_after = state_linear.rot_end;
             first_actual_dr = Eigen::AngleAxisd(
                 T_wi.linear().transpose() * R_host_after).angle();
@@ -1073,7 +1284,64 @@ int main(int argc, char** argv) {
             factor_debug << ",";
           }
           factor_debug << ',' << (limit_triggered ? 1 : 0);
-          factor_debug << '\n' << std::flush;
+          static const auto write_array = [](std::ofstream& out,
+                                             const double* data, int size) {
+            out << '"';
+            for (int i = 0; i < size; ++i) {
+              if (i) out << ';';
+              out << data[i];
+            }
+            out << '"';
+          };
+          factor_debug << ",1," << diag_image_width << ',' << diag_image_height
+                       << ',';
+          if (first_ls_rank >= 0) {
+            write_array(factor_debug, first_H_host.data(), 36);
+          } else {
+            factor_debug << "\"\"";
+          }
+          factor_debug << ',';
+          if (first_ls_rank >= 0) {
+            write_array(factor_debug, first_b_host.data(), 6);
+          } else {
+            factor_debug << "\"\"";
+          }
+          factor_debug << ',';
+          if (first_ls_rank >= 0) {
+            write_array(factor_debug, first_P0_pose.data(), 36);
+          } else {
+            factor_debug << "\"\"";
+          }
+          factor_debug << ',';
+          if (first_ls_rank >= 0) {
+            write_array(factor_debug, first_H_eigenvalues.data(), 6);
+          } else {
+            factor_debug << "\"\"";
+          }
+          factor_debug << ',';
+          if (first_ls_rank >= 0) {
+            write_array(factor_debug, first_P_eigenvalues.data(), 6);
+          } else {
+            factor_debug << "\"\"";
+          }
+          factor_debug << ',';
+          if (first_ls_rank >= 0 && first_ls_dx.allFinite()) {
+            write_array(factor_debug, first_ls_dx.data(), 6);
+          } else {
+            factor_debug << "\"\"";
+          }
+          factor_debug << ',';
+          if (first_update_diag) {
+            write_array(factor_debug, first_kalman_dx.data(), 6);
+          } else {
+            factor_debug << "\"\"";
+          }
+          factor_debug << ',' << first_ls_rank << ",\"";
+          for (size_t i = 0; i < first_grid_counts.size(); ++i) {
+            if (i) factor_debug << ';';
+            factor_debug << first_grid_counts[i];
+          }
+          factor_debug << "\"\n" << std::flush;
         }
       }
     }
@@ -1082,6 +1350,34 @@ int main(int argc, char** argv) {
     // per-point covariances were produced by the LIO update. Post-correction
     // coloring is supplied separately through split.cam_pose_topic.
     if (publish_lio_frame) pub->publish(raw_frame);
+    record_state_stage("host_post_visual", raw_frame.pose_time, m._state,
+                       raw_frame.sequence, raw_frame.pose_time_source.c_str(),
+                       static_cast<int>(raw_frame.points.size()),
+                       static_cast<int>(factors_applied),
+                       raw_frame.image_cut_time);
+    if (point_recorder) point_recorder->onFrame(raw_frame);
+    if (vio_pub && vio_pub->get_subscription_count() > 0) {
+      // The VIO photometric path consumes state and points only. Keep the
+      // full frame (including body/world clouds) on the B color channel.
+      fast_livo_split_msgs::msg::LioFrame vio_frame;
+      vio_frame.header = raw_frame.header;
+      vio_frame.schema_version = raw_frame.schema_version;
+      vio_frame.sequence = raw_frame.sequence;
+      vio_frame.source = raw_frame.source;
+      vio_frame.pose_time = raw_frame.pose_time;
+      vio_frame.image_cut_time = raw_frame.image_cut_time;
+      vio_frame.pose_time_source = raw_frame.pose_time_source;
+      vio_frame.wall_pub_time = raw_frame.wall_pub_time;
+      vio_frame.scan_beg_time = raw_frame.scan_beg_time;
+      vio_frame.scan_end_time = raw_frame.scan_end_time;
+      vio_frame.image_time = raw_frame.image_time;
+      vio_frame.img_time_offset = raw_frame.img_time_offset;
+      vio_frame.lidar_time_offset = raw_frame.lidar_time_offset;
+      vio_frame.state = raw_frame.state;
+      vio_frame.points = raw_frame.points;
+      vio_frame.map_mode = raw_frame.map_mode;
+      vio_pub->publish(vio_frame);
+    }
     publish_odom(post_odom_pub, m._state, host_stamp);
     publish_odom(b_odom_pub, m._state, host_stamp);
     RCLCPP_INFO_THROTTLE(node->get_logger(), *node->get_clock(), 5000,
@@ -1123,6 +1419,20 @@ int main(int argc, char** argv) {
   }
   mapper.run(aux);
   if (aux_spin.joinable()) aux_spin.join();
+  if (point_recorder) point_recorder->close();
+  if (!state_stage_path.empty()) {
+    std::string stage_error;
+    if (!state_stages.flushCsv(state_stage_path, &stage_error)) {
+      RCLCPP_ERROR(node->get_logger(), "[state-stage] flush failed: %s",
+                   stage_error.c_str());
+    } else {
+      RCLCPP_INFO(node->get_logger(),
+                  "[state-stage] wrote %zu samples, dropped=%lu -> %s",
+                  state_stages.size(),
+                  static_cast<unsigned long>(state_stages.dropped()),
+                  state_stage_path.c_str());
+    }
+  }
   rclcpp::shutdown();
   return 0;
 }

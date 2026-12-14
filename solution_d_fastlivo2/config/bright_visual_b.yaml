@@ -176,6 +176,15 @@
         color.bilinear: true
         color.keep_best_quality: true
         color.min_quality: 0.2
+        # 因果在线 KNN：新扫描点除当前图外，可复用已到达的历史视角。
+        # 每 0.5 s 最多选一个视角，总视角数<=3；至少 2 个有效颜色才做
+        # 中位数/两视角均值，否则保留当前帧颜色。只处理本帧新点，不用未来
+        # 视角回填旧地图，也不做全段 multiview/rank。默认关闭，待完整回放验证。
+        color.online_knn_enable: false
+        color.online_knn_max_views: 3
+        color.online_knn_min_views: 2
+        color.online_knn_history_window_s: 2.0
+        color.online_knn_view_interval_s: 0.5
         # 仅用当前帧 2D-3D 锚点优化取色旋转，不改轨迹/地图几何。
         # Bright 对照中该修正会在失配老锚点上达到 0.2-0.7°，20 s PCD 无
         # 稳定收益；关闭后取色严格使用宿主同刻位姿。失败时同样回退 LIO。

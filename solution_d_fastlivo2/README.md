@@ -109,8 +109,13 @@ imu/lidar 间等价转换。无法转换或外参无效时拒绝注入，不会�
 影响。dense 云只做输入距离/强度过滤，因此后者只作为 dense 未匹配时的回退。
 dense 云按 `NavState.timestamp` 在 20 ms 内匹配；独立 RGB 节点会短暂
 等待晚到的 dense 云，超时后回退，VIO 节点不阻塞视觉位姿更新。
-`rgb_dense_cloud_topic:=` 可关闭 dense 订阅。`split.rgb_voxel_size>0` 时按
-世界体素合并；设为 `0` 会保留每次成功投影（包括跨帧重复观测），不再去重。
+`rgb_dense_cloud_topic:=` 可关闭 dense 订阅。FL2 的全量去畸变 body 云话题为
+`/cloud_registered_body`；需要未降采样的彩色输出时应显式使用它，未匹配时仍会
+回退到较稀疏的 `LioFrame.points`，日志以 `dense_used/dense_fallback` 区分。
+`split.rgb_voxel_size` **默认和交付配置均为 `0`**：保留每次成功投影（包括跨帧
+重复观测），不做世界体素合并或去重；仅当显式设为 `>0` 时才按体素合并。
+这并不关闭 LIO 定位/配准内部的 `filter_size_surf`、voxel map 或输入抽样，
+那些不是彩色 PCD 保存前的输出体素化。
 `split.rgb_max_depth_m<=0` 取消远距离上限，但仍要求相机坐标 `z>0` 且像素
 在图像内。Super 输入的 `lio.sensor.blind/maxrange/intensity_filter_en`
 决定 `pc_full` 本身，若要连近距离/超远/低反射率点也保留，必须在回放参数中

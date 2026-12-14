@@ -23,7 +23,8 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
     const std::vector<TimedImage>& images,
     const std::vector<PoseSample>& poses,
     Stats* stats,
-    const std::vector<double>* raw_distortion) const {
+    const std::vector<double>* raw_distortion,
+    bool use_provided_image_only) const {
   Stats local_stats;
   if (stats == nullptr) stats = &local_stats;
   *stats = Stats{};
@@ -37,7 +38,15 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
   // 用点时间戳的范围作为扫描窗口。
   const auto [min_it, max_it] = std::minmax_element(point_stamps.begin(), point_stamps.end());
   const ImageSync sync(options_.sync);
-  const TimedImage image = sync.match(images, *min_it, *max_it);
+  TimedImage image;
+  if (use_provided_image_only) {
+    if (images.size() != 1) {
+      return output;
+    }
+    image = images.front();
+  } else {
+    image = sync.match(images, *min_it, *max_it);
+  }
   if (!image.valid || image.image.empty()) {
     return output;  // 没有可用图像，整帧跳过
   }

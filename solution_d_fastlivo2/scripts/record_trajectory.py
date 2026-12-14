@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
@@ -84,14 +85,21 @@ class TumRecorder(Node):
             f"heartbeat count={self.count} last_stamp={self.last_stamp} "
             f"last_row_wall_age={row_age if row_age is not None else 'none'}")
 
-    def close(self):
+    def close(self, exit_kind='normal'):
         if self.closed:
             return
         self.closed = True
+        complete = False
+        error = None
         try:
             self.file_handle.flush()
             self.file_handle.close()
+            complete = True
+        except Exception as exc:
+            error = f'{type(exc).__name__}: {exc}'
+            complete = False
         finally:
+            size = self.output.stat().st_size if self.output.is_file() else None
             metadata = {
                 'topic': self.topic,
                 'type': 'nav_msgs/msg/Odometry',
@@ -101,6 +109,10 @@ class TumRecorder(Node):
                 'rows': self.count,
                 'last_stamp': self.last_stamp,
                 'output': str(self.output),
+                'bytes': size,
+                'complete': complete,
+                'close_error': error,
+                'exit_kind': exit_kind,
             }
             self.output.with_suffix('.metadata.json').write_text(
                 json.dumps(metadata, indent=2))
@@ -119,16 +131,24 @@ def main():
     rclpy.init(args=ros_args)
     node = TumRecorder(args.topic, args.output)
     exit_code = 0
+    exit_kind = 'normal'
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+    except (KeyboardInterrupt, ExternalShutdownException):
+        # The runner sends SIGINT to the whole process group. rclpy may already
+        # have shut the context down before Python handles KeyboardInterrupt;
+        # that is expected termination, not a recording conversion failure.
+        exit_kind = 'signal_or_external_shutdown'
     except Exception as exc:
-        node.get_logger().error(f"recorder failed: {exc}")
+        exit_kind = 'callback_or_runtime_error'
+        node.get_logger().error(f"recorder failed: {type(exc).__name__}: {exc}")
         exit_code = 1
     finally:
-        node.close()
-        node.get_logger().info(f"wrote {node.count} poses")
+        node.close(exit_kind)
+        try:
+            node.get_logger().info(f"wrote {node.count} poses")
+        except Exception:
+            pass
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

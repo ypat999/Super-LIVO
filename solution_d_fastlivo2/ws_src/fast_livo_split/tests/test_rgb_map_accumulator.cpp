@@ -161,10 +161,13 @@ int main() {
     return 11;
   }
 
-  // voxel_size=0 preserves repeated observations; max_depth_m=0 disables only
-  // the far-depth gate, not the positive-camera-z check.
+  // The default voxel_size=0 preserves repeated observations; max_depth_m=0
+  // disables only the far-depth gate, not the positive-camera-z check.
   fast_livo_split::RgbMapAccumulator::RgbMapOptions raw_opt;
-  raw_opt.voxel_size = 0.0;
+  if (raw_opt.voxel_size != 0.0) {
+    std::cerr << "RGB delivery default must not voxelize output\n";
+    return 15;
+  }
   raw_opt.max_depth_m = 0.0;
   fast_livo_split::RgbMapAccumulator raw_map(raw_opt);
   raw_map.setCamera(500.0, 500.0, 320.0, 256.0,
@@ -191,6 +194,41 @@ int main() {
       raw_map.size() != 4) {
     std::cerr << "positive camera-z remains required in raw mode\n";
     return 14;
+  }
+
+  // native_world: preserve original world XYZ, but project using the later
+  // image-time T_wi. With the camera shifted +0.2 m in x, a world point at
+  // (0,0,5) projects at u=300 instead of u=320 and must remain at x=0.
+  fast_livo_split::RgbMapAccumulator::RgbMapOptions native_opt;
+  native_opt.native_world = true;
+  native_opt.max_depth_m = 0.0;
+  native_opt.min_pixel_margin = 3;
+  fast_livo_split::RgbMapAccumulator native(native_opt);
+  native.setCamera(500.0, 500.0, 320.0, 256.0,
+                   Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero(),
+                   640, 512);
+  cv::Mat native_image(512, 640, CV_8UC3, cv::Scalar(10, 20, 200));
+  for (int y = 250; y <= 262; ++y)
+    for (int x = 294; x <= 306; ++x)
+      native_image.at<cv::Vec3b>(y, x) = cv::Vec3b(1, 2, 3);
+  Eigen::Isometry3d T_wi_image = Eigen::Isometry3d::Identity();
+  T_wi_image.translation().x() = 0.2;
+  std::vector<Eigen::Vector3d> native_world_p(1, Eigen::Vector3d(0, 0, 5));
+  std::vector<Eigen::Vector3d> native_lidar_p(1, Eigen::Vector3d(0, 0, 5));
+  if (native.addFrame(native_world_p, native_lidar_p, has_b, T_wi,
+                      T_wi_image, Eigen::Isometry3d::Identity(),
+                      native_image) != 1) {
+    std::cerr << "native-world point should remain in front of image camera\n";
+    return 16;
+  }
+  const auto native_cloud = native.cloud();
+  const auto& np = native_cloud->points[0];
+  if (std::abs(np.x) > 1e-5 || std::abs(np.z - 5.0f) > 1e-5 ||
+      np.r != 3 || np.g != 2 || np.b != 1) {
+    std::cerr << "native-world contract failed x=" << np.x << " z=" << np.z
+              << " rgb=" << int(np.r) << "," << int(np.g) << "," << int(np.b)
+              << " (expected unchanged XYZ and green patch at u=300)\n";
+    return 17;
   }
 
   std::cout << "rgb map accumulator checks passed\n";

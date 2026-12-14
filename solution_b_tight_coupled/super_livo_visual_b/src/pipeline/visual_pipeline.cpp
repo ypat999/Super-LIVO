@@ -1,3 +1,4 @@
+#include "super_livo_visual_b/pipeline/online_view_fusion.hpp"
 #include "super_livo_visual_b/pipeline/visual_pipeline.hpp"
 
 #include <cstdarg>
@@ -421,14 +422,17 @@ void VisualPipeline::flush() {
 }
 
 std::string VisualPipeline::statsString() const {
-  char buf[512];
+  char buf[768];
   std::snprintf(
       buf, sizeof(buf),
       "彩色帧=%zu 丢(无图)=%zu 丢(无位姿)=%zu 延后=%zu 输入丢弃=%zu "
+      "在线KNN历史视角=%zu 融合点=%zu 积压跳过=%zu "
       "地图点=%zu 姿态帧=%zu 可用=%zu",
       stat_colored_frames_, stat_drop_no_image_, stat_drop_pose_,
       stat_deferred_, stat_input_dropped_.load(std::memory_order_relaxed),
-      map_points_.size(), stat_rot_frames_, stat_rot_usable_);
+      stat_online_knn_views_, stat_online_knn_fused_points_,
+      stat_online_knn_skipped_, map_points_.size(), stat_rot_frames_,
+      stat_rot_usable_);
   return std::string(buf);
 }
 
@@ -995,6 +999,13 @@ void VisualPipeline::loadParameters() {
   colorizer_options_.rgb.min_quality = params_.getFloat("color.min_quality", 0.2F);
   // 高光并入：过曝像素保留原色直接进主点云（默认开）；false = quality=0 丢弃。
   colorizer_options_.rgb.highlight_merge = params_.getBool("color.highlight_merge", true);
+  online_knn_enable_ = params_.getBool("color.online_knn_enable", false);
+  online_knn_max_views_ = params_.getInt("color.online_knn_max_views", 3);
+  online_knn_min_views_ = params_.getInt("color.online_knn_min_views", 2);
+  online_knn_history_window_s_ =
+      params_.getDouble("color.online_knn_history_window_s", 2.0);
+  online_knn_view_interval_s_ =
+      params_.getDouble("color.online_knn_view_interval_s", 0.5);
 
   // ---- 地图锚定（移植自 A 臂 color.photo_map_anchor）----
   // 自建模式：map_gray_ 在 accumulateColoredMap 里随彩色地图累积（3 cm 体素 EMA）；
@@ -2275,7 +2286,8 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
   std::vector<colorizer::PoseSample> local_reference_poses;
   if (!color_reference_poses_.empty()) {
     // ColorizerPipeline 内部只保留最近 200 个样本；完整 TUM 必须按帧截取窗口。
-    const double t_begin = t_cloud - 1.0;
+    const double t_begin =
+        t_cloud - std::max(1.0, online_knn_history_window_s_ + 1.0);
     const double t_end = t_cloud + 1.0;
     auto it = std::lower_bound(
         color_reference_poses_.begin(), color_reference_poses_.end(), t_begin,
@@ -2287,9 +2299,74 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
   const auto& color_poses = !local_reference_poses.empty()
                                 ? local_reference_poses
                                 : (color_map_uses_cam_pose_ ? cam_pose_cache_ : pose_cache_);
-  const std::vector<colorizer::ColoredPoint> colored =
+  std::vector<colorizer::ColoredPoint> colored =
       pipeline.process(frame.points_lidar, point_stamps, images_for_frame,
                        pose_refined ? anchor_poses : color_poses, nullptr, nullptr);
+
+  int online_knn_views_used = 1;
+  std::size_t online_knn_fused = 0;
+  const bool backlog = pending_color_.size() > 1 || !pending_clouds_.empty();
+  if (online_knn_enable_ && colored.size() == frame.points_lidar.size() && backlog) {
+    ++stat_online_knn_skipped_;
+  }
+  if (online_knn_enable_ && colored.size() == frame.points_lidar.size() && !backlog) {
+    const Eigen::Vector3d t_lc = T_lc_.block<3, 1>(0, 3);
+    super_livo_visual_b::OnlineViewFusion fusion(
+        colored.size(), online_knn_max_views_, online_knn_min_views_);
+    for (std::size_t i = 0; i < colored.size(); ++i) {
+      if (colored[i].quality > 0.0F) {
+        const Eigen::Vector3f d = frame.points_lidar[i] - t_lc.cast<float>();
+        fusion.add(i, colored[i].rgb, d.squaredNorm(), colored[i].quality);
+      }
+    }
+
+    const double min_separation = std::max(0.05, online_knn_view_interval_s_);
+    const double t_oldest = t_img - std::max(0.0, online_knn_history_window_s_);
+    double newest_selected = t_img;
+    for (auto it = image_cache_.rbegin();
+         it != image_cache_.rend() && online_knn_views_used < fusion.maxViews(); ++it) {
+      if (!it->valid || it->image.empty()) continue;
+      const double candidate_t_img = it->arrival_stamp + img_time_offset_;
+      if (candidate_t_img >= t_img - 0.05 || candidate_t_img < t_oldest) continue;
+      if (newest_selected - candidate_t_img < min_separation) continue;
+
+      Eigen::Matrix4d T_wl_history = Eigen::Matrix4d::Identity();
+      if (!camPoseAtStamp(candidate_t_img, T_wl_history)) continue;
+      const Eigen::Matrix4d T_wc_history = T_wl_history * T_lc_;
+      colorizer::ColorizerPipeline::Options history_options = options;
+      history_options.T_cl = T_wc_history.inverse();
+      const colorizer::ColorizerPipeline history_pipeline(history_options);
+      colorizer::TimedImage history_image = *it;
+      history_image.exposure_mid_stamp = candidate_t_img;
+      history_image.arrival_stamp = candidate_t_img;
+      const std::vector<colorizer::TimedImage> history_images{history_image};
+      // Pose interpolation still belongs to the scanned points at t_cloud.
+      // Only T_cl above changes to the historical camera pose for sampling.
+      std::vector<colorizer::ColoredPoint> history_colored = history_pipeline.process(
+          frame.points_lidar, point_stamps, history_images, color_poses,
+          nullptr, nullptr, true);
+      if (history_colored.size() != colored.size()) continue;
+      for (std::size_t i = 0; i < colored.size(); ++i) {
+        if (history_colored[i].quality <= 0.0F) continue;
+        const Eigen::Vector3f d = frame.points_lidar[i] - t_lc.cast<float>();
+        fusion.add(i, history_colored[i].rgb, d.squaredNorm(),
+                   history_colored[i].quality);
+      }
+      newest_selected = candidate_t_img;
+      ++online_knn_views_used;
+      ++stat_online_knn_views_;
+    }
+    for (std::size_t i = 0; i < colored.size(); ++i) {
+      Eigen::Vector3f rgb = colored[i].rgb;
+      float quality = colored[i].quality;
+      if (fusion.fusedColor(i, rgb, quality)) {
+        colored[i].rgb = rgb;
+        colored[i].quality = quality;
+        ++online_knn_fused;
+      }
+    }
+    stat_online_knn_fused_points_ += online_knn_fused;
+  }
   g_probe.ms_colorize.add(probeMs(t_pipe0));
   if (colored.empty()) {
     logfThrottled(LogLevel::kWarn, 5000,

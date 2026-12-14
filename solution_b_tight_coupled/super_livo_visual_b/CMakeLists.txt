@@ -97,6 +97,13 @@ if(BUILD_TESTING)
   )
   target_link_libraries(test_anchor_mismatch PRIVATE Eigen3::Eigen)
   add_test(NAME anchor_mismatch COMMAND test_anchor_mismatch)
+
+  add_executable(test_online_view_fusion tests/test_online_view_fusion.cpp)
+  target_include_directories(test_online_view_fusion PRIVATE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
+  target_link_libraries(test_online_view_fusion PRIVATE Eigen3::Eigen)
+  add_test(NAME online_view_fusion COMMAND test_online_view_fusion)
 endif()
 
 install(DIRECTORY include/ DESTINATION include)

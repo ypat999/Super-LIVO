@@ -229,6 +229,7 @@
   - 基于上述分流新增**默认关闭**的 `reproj.refine_map_anchors` 候选：只允许 creation_source=2/3 的持久锚点、至少 12 px 当前偏差、严格 prior 历史拟合 + 当前 holdout、全保留历史门限，成功一次后 `map_refined` 禁止再次替换，source=6；不重置锚点建立时间。合成 `test_anchor_mismatch` 已覆盖错误初始深度精化、仅一次、默认不变、坏留出和早期不一致拒绝。独立 `anchor_refine_ws` 构建 exporter，不覆盖基线 adapter；是否进入真实 ON/全段由 evaluate-only 的 source=6 数量、SSE/dx 与后续轨迹证据决定。
   - **source=6 evaluate-only（不提交状态）**：35 s Bright 成功 25 ID，首次精化前后配对误差中位 7.17→2.04 px、同 run XYZ 位移中位 0.056 m；但整段 SSE 降幅 0.60%→0.42%，覆盖不同，不能据此判收益。全段 Bright `bright_d_eval_anchor6_{base,refine}_r1`：574→617 因子、23,024→25,881 首次观测，source=6 77 ID，dx_pos max 0.281 mm；同 factor_stamp 550 对的 SSE 降幅 0.434%→0.504%，仅弱改善。全段 Retail `retail_d_eval_anchor6_{base,refine}_r1`：575→1213 因子、59,401→123,940 首次观测，source=6 306 ID，dx_pos max 0.414 mm；总体 SSE 降幅 0.02970%→0.02942%，同 factor_stamp 524 对 0.0304%→0.0379%，方向不一致且参与集合变化大。结论：局部几何精化有效，但总体残差/覆盖收益未证实；跨 run feature_id 可能重编号，禁止用跨 run 同 ID XYZ 差作为锚点位移。只读审查未发现当前帧泄漏、迭代器或默认路径问题。仅批准一轮 Retail 真实 ON go/no-go，默认仍关闭。
   - **Retail anchor6 真实 ON r1（完整 135 s，1.0×，CPUS 2-13）**：`retail_d_on_anchor6_r1` VALID、覆盖 pass，1253 accepted、1349 TUM、max gap 0.20 s，dx_pos P50/P90/max=0.048/0.145/0.377 mm，无 limited；source=6 共 292 条观测。完整彩色 PCD 17,917,308 点、286.7 MB，全量读取 XYZ 有限、非黑 RGB 100%，`pcd_views` 已生成。官方 FL2 相对参考（非真值、仅平移 SE3）RMSE=37.21 mm，未优于 current ON r1/r2 的 32.97/36.45 mm，也未明显优于旧 OFF r3 约 37.04 mm；anchor6−OFF r1/r2 的 SE3 形状差 mean=8.39/13.73 mm，与 OFF repeat 10.52 mm 同量级。**Go/no-go 未通过：不做第二次 ON、不设默认。** 三个 B 测试 `anchor_mismatch/feature_geometry/visual_factor` 全部通过，Jacobian 最大误差约 8.9e-8。
+  - **2026-12-13 实时因果 KNN 第一版**：新增默认关闭的 `color.online_knn_enable`，对当前新扫描点复用最近历史视角，Top-3 距离选择、RGB 中位数/两视角均值，少于 2 视角回退当前色；不回填旧地图、不包含全段 multiview/rank。B 4/4 测试、runner 9/9 配置测试通过。完整 Bright 同二进制、**均为 B 注入 ON、仅 KNN OFF/ON**，两轮 VALID 且 PCD 完整：KNN OFF 644 accepted/657 TUM/max gap 0.101 s/9,030,648 点；KNN ON 606/659/0.200 s/9,182,343 点，753 历史视角、5,219,124 点次融合、268 积压跳过。固定机位未见稳定文字改善且覆盖/时序有代价，因此**保持默认关闭，不宣称等价复刻离线 a70 或精度提升**。详见 `debug-bright-pcd-drift.md` 同日章节和 `/home/ywj/slam_data/output/b_online_knn_20261213/`。
   - **2026-12-13 Bright 模糊回退专项**：针对用户反馈旧 gfix r1/r2 明显更清晰，完成 8 个完整 Bright 回放及同固定机位 PCD 对比。排除 Huber 单因：double/δ3 与 δ1 均未恢复；只开旋转精修、只放宽硬门限至 60 px、或在 8 px 下只把 streak 改为 2 均不足。`60 px + streak2 + 旋转开` 两轮文字接近旧基线，`60 px + streak2 + 旋转关` 两轮中等改善；但组合 r2 有 0.50 s gap/513 accepted，且参数与轨迹分支/回放时序有交互，不能宣称唯一根因或 ATE 改善。当前 8 px/streak1 默认未改，旧组合仅保留为 Bright 展示候选。8 份新 PCD 全量读取通过（有限 XYZ、100% 非黑 RGB、长度一致），完整记录见 `debug-bright-pcd-drift.md` 文末和 `bright_blur_investigation_20261212/`。
 
 - **Acceptance Criteria Addressed**: AC-1, AC-2, AC-3, AC-7, AC-8
@@ -256,3 +257,63 @@
   - **Bright：证据不足，不能宣称提升。** 无外部参考。r1 ON−OFF 对齐形状差 mean 11.40 mm；两次 ON 对齐重复差 mean 46.95 mm，重复散布大于 ON−OFF 差。起终点距离：OFF 8.65 mm、ON r1 14.32 mm、r2 19.92 mm；这些只是起终点邻近指标，不是闭环误差或精度排名。
   - **PCD/几何：两轮均完整可判读。** Retail 街道、店铺文字和起终点可辨认；Bright 屏幕、文字和地面可辨认。Bright 固定选区单平面代理的中央 90% 残差宽度：r1 68.15 mm、r2 71.76 mm，std 112.03/112.72 mm；包含真实场景深度，不是标定板厚度或精度真值。没有证据表明视觉带来几何改善。
   - 详细 JSON：`retail_on_off_r4_r3.json`、`retail_aligned_on_off.json`、`retail_on_repeat_aligned.json`、`bright_on_off_r1_aligned.json`、`bright_on_repeat_r1_r2.json`、各 run `post_vs_official.json` 与 `pcd_views/views.json`，均位于 `/home/ywj/slam_data/output/b_accuracy_focus_20261211/`。
+
+## Task 13: 原生 FL2 与 B 的同机位差距归因（仅分析）
+- **Status**: `completed_with_limitations`
+- **Priority**: high
+- **Description**: 按用户“先对比分析差在哪里”的要求，补齐原生 FL2 完整轨迹/raw 彩色 PCD，与当前 B 全段结果统一话题原点和固定虚拟相机；区分几何、取色、前端模型、图像预处理、输出口径和回放时序。本轮未改 B/FL2 算法或参数默认值。
+- **Completion Evidence（2026-12-13）**:
+  - 原生 r2 完整回放 660 LIO/659 VIO、覆盖约 99%，raw PCD `native_vio_bright_r2/all_raw_points.pcd` 9,210,630 点，XYZ 有限、非黑 RGB 100%；与 B 的 9,030,648 点在同一固定机位比较。原生 0.15 m 保存降采样版仅 12,711 点，未用于锐度比较。
+  - 固定机位确认 native 文字/线条明显更集中；橙色选区法向 std 10.48 mm vs B 10.17 mm，不支持“墙面增厚/点数不足是主因”。
+  - 共同时间原始位姿差（非 ATE）：native r2 VIO vs B post mean/p50/p90 平移 39.3/36.0/80.4 mm、旋转 0.393/0.387/0.586°；native 自身 r1/r2 差异约 15 mm、0.16–0.22°，跨 run 噪声必须保留。
+  - 原生每帧约 216 个视觉地图点、8×8 光度块/四层直接更新；B 平均约 44 个 used 2D–3D 约束，pre→post 直接修正均值 0.061 mm/0.00052°，原生 post→vio 约 7.2–7.4 mm/0.17–0.19°。视觉模型、观测密度和取色位姿是首要差异。
+  - B 恒 rectify、`image_undistort_enable` 未被读取，native Bright 用 raw+针孔；K/D 投影差全幅 P50/P90/max 3.43/7.36/10.22 px，是明确但次要的输入口径差。
+  - 旧 VIO 仅取色全段只有 470 TUM、1.20 s gap、54 次 proxy-VIO update，不能作为该路线已被充分证伪的证据；需要同轨迹/同点云离线重染色或同条件完整在线对照。
+  - 原生实际 ELF 来自 `guard_diag/ws`，不是 `--native-fl2-prefix` 主仓库独立二进制；VIO/IMU 源文本与主仓库一致，LIVMapper 仅诊断差异，不能称为未修改官方 release。
+- **Next Gate**: 先做固定点云/轨迹的离线多源相机位姿重投影，再决定是否进行当前二进制、同覆盖的完整 VIO 仅取色；图像 raw/rectified 单变量随后。任何精度结论仍需同次完整 PCD、重复回放和无真值时的非 ATE 表述。详细证据见 `debug-bright-pcd-drift.md` 2026-12-13 原生对比节及 `/home/ywj/slam_data/output/b_fl2_native_compare_20261213/analysis_20261213/`。
+
+## Task 14: 同 XYZ 多源相机位姿重染色与在线可接入性验证
+- **Status**: `completed_with_negative_online_result`
+- **Priority**: high
+- **Completion Evidence（2026-12-13 下午）**:
+  - `capture66_dvio_r1` 为 VALID，保存 446 帧完整 body_cloud、1024 万点；D LIO/VIO 642/615 TUM。新增受管录制开关和配对染色脚本，配置测试 10/10。
+  - 三方共同 XYZ 6,221,028 点：D LIO、D 代理 VIO、native r2 VIO 仅替换图像位姿。D VIO 减轻文字重影，native VIO 更集中；RGB 与预览、UV 指标均已保存。raw/rectified 差异小；native LIO-only 未显示优势；带 VIO 反馈的 native LIO 不能当纯 LIO。
+  - pose6 回灌轮 INCOMPLETE，accepted 因子实际修正仅约 3e-6 rad/13 µm 均值，且 VIO gap 3.6 s。plane-map ON 短窗确认生效但 VIO 180→131、max gap 0.8 s，跨 run UV 比较不能作为收益证据。
+  - 当前二进制在线 B+代理 VIO 仅取色全段发生米级发散：669.49 m 路径、8.554 m 最大单步、终点 `[251.86,-599.48,-75.24]`；PCD 568 万点结构有效但已标 `INVALID_FOR_ACCURACY.txt`，不得用于对比或精度结论。
+- **Next Gate**: 在线接入前先隔离 VIO/B 图像处理与帧消费时序，并为 runner 增加路径长度、最大单步/终点异常的分叉门；plane-map 需同轨迹或同次状态证据，不能用跨 run UV 差替代。保留离线共同观测 PCD 作为诊断，不称完整地图或 ATE。
+
+## Task 15: 输出清理、运动门、DDS 容量与 r5 同次 VIO 取色核验
+- **Status**: `completed_with_negative_color_result`
+- **Priority**: high
+- **Completion Evidence（2026-12-13 晚）**:
+  - 清理 2026-12-12 前可再生成大产物 **697 文件 / 83.47 GiB**，失败 0；保留清单、TUM/CSV/JSON/预览与近期结果。runner 新增单步、20 s 窗口平均路径速度、可选路径/终点距离运动门；异常历史失败轮已回填 `INCOMPLETE`，配置测试随后增至 17/17。
+  - r3/r4 因 CycloneDDS participant-index 初始化失败，0 帧/0 TUM/0 PCD，已标 INVALID。新增显式 `--cyclonedds-max-auto-participants`（默认 0 不变，10–120 可选）及 3 项测试；r5 使用 64 后正常，未改 SLAM 参数。另增 VIO 自动补录策略测试，最终配置测试 **19/19** 通过。
+  - r5 `online/bright_b_vio_color_full_r5_diag` 为完整 VALID 轮：pre/post/VIO 658/658/636 行，max gap 0.20/0.20/0.40 s，path 22.342/22.343/22.718 m，运动门 pass；412 accepted。完整在线彩色 PCD **8,602,838 点**，XYZ 有限、非黑 RGB 100%，无体素降采样/空间去重。
+  - 同次 250 个隔帧 body 扫描与 pre/VIO TUM 完成固定 XYZ 配对：**3,435,163 共同点**，UV 差 P50/P90=2.10/5.70 px，RGB MAE=3.68；固定视角梯度 mean/P90 从 LIO 39.94/71.72 小幅变为 VIO 38.96/68.62。VIO−pre 平均 8.40 mm/0.141°，确认位姿更新和取色链路生效，但文字重影未解决。
+  - 跨 run native r2 轨迹在约 27 s 后与 r5 相差约 1.5 m，直接替换产生数百像素 UV 差；该三方 PCD 不用于 native 画质/精度排名。失败 r1 的 VIO 供给日志为 380 processed/74 no_pose/71 gap，r2 564/26/22，r5 600/14/10；相关性不是根因证明。
+- **Next Gate**: 若继续排查失败 r1，应记录逐帧图像匹配状态、实际相机位姿样本/时间和处理耗时，定位 `gap/no_pose` 放大机制。当前不得宣称 VIO 取色改善、超过 native、ATE 提升或失败分叉已修复；任何精度结论仍需同次完整序列、重复回放和真值/同口径参考。详细数据与边界见 `debug-bright-pcd-drift.md` 2026-12-13 晚章节。
+
+
+## Task 16: 轻量 VIO 输入、扫描几何与视觉回灌增益诊断
+- **Status**: `in_progress`
+- **Priority**: high
+- **Completion Evidence（2026-12-14）**:
+  - 定位并修复轻量 topic 两层接线问题：LIO 显式参数表遗漏 `vio_frame_topic`；Humble 多参数文件合并时 `extra_overrides` 的原始 frame topic 覆盖动态 launch 值。VIO 现在优先读取独立 `vio_frame_topic`，原始大帧继续供 B。
+  - 40 s 有效轻量轮 r3：received/missing=368/5，exact=356、reused=0、VIO TUM 356、B accepted 167；对照 r1/r2 实际仍订阅大帧，分别为 332/32、238/53。均为短窗，不作精度结论。`queued` 已核实是位姿历史长度而非待处理图像队列。
+  - 严格扫描几何和 `vio_preserve_scan_geometry` 开关已编译，`test_vio_match` 与 `test_split_types` 通过；r3 未发生复用，故在线几何效果仍未验证。
+  - r4 导出完整 H/b/P、LS/Kalman 步长和图像网格。115 帧全部满秩；无先验 LS P50=0.00599 rad/2.90 cm，Kalman P50=7.62 µrad/0.0443 mm，理论解与实际提交一致，cap/limit 未触发。
+  - 修正离线脚本的 P 平方根错误后，`P^(1/2)HP^(1/2)` 最小/中位/最大方向特征值 P50=1.26e-5/9.45e-4/0.0334，支持先验主导且各向异性明显。大 LS 位移主要在弱位置方向，不应直接视为可实现的恢复量。
+- **Next Gate**: 不直接放大 P/H。先做固定图像/地图/初始位姿的非线性扰动恢复与协方差一致性核验；在无其他重负载任务时完成完整序列和全量彩色 PCD，再决定是否调整观测模型、历史状态或延迟更新。详细证据与限制见 `debug-bright-pcd-drift.md` 2026-12-14 节。
+
+
+### Task 16 追加：r6 完整输出与延迟更新证据（2026-12-14）
+
+- r6 `bright_b_vio_color_full_r6_light_strict` 为完整 VALID 回放，输出并全量核验 **7,500,154** 点无降采样彩色 PCD；pre/post/VIO 614/614/561，accepted 187，严格几何在 3 次复用中实际执行，但无逐图 trace/旧行为 A/B。
+- 延迟统计：r6/r5 host−factor 中位约 **100 ms**、P90 约 **200/101 ms**；图像与 host 位姿间隔 r6 最大 **27.7 cm/4.64°**、r5 最大 **14.8 cm/3.65°**。当前是 `T_image_from_host` 映射到当前 host，不是历史状态更新后重传播。
+- r6 与 r5 轨迹/覆盖差异大，禁止直接做收益归因或精度排名。下一轮优先 IMU 传播分段记录、非线性扰动恢复和延迟状态语义；不要继续搜索 Huber/颜色参数。
+
+### Task 16 追加：方案 B 进入功能冻结（2026-12-14）
+
+- 后续收尾按已批准规格 `.trae/specs/b-freeze-20261214/spec.md` 执行，最终报告为同目录 `freeze_technical_report.md`。B 不再扩展为高精度建模主线，不新增直接光度 BA、全局优化、纹理融合或历史状态重写。
+- r12 完整 Bright 回放为 `VALID/CLEAN_EXIT`，全量彩色 PCD **8,680,630 点**，SHA-256 `49de025815a3678c21a08e6f72b594b8374a03037f4a240fa3386b8120fa734e`；这是完整性/覆盖证据，不是 ATE 或精度提升证据。
+- B-04 非线性扰动、B-05 固定观测几何 A/B 与自然复用 trace 已完成；B-03-B/C blocked；r6 5873 s 根因、内部 IMU/点面/地图版本链及 state-stage 开启时退出 SIGABRT/SIGSEGV 仍未解决。后续只允许复现缺陷修复、构建维护、独立模块提取和对照实验。

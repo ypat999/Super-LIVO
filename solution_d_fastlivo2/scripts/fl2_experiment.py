@@ -148,7 +148,29 @@ def explicit_overlay_env(d_workspace, msg_workspace, adapter_workspace):
     }
 
 
-def ros_env(domain, d_workspace, msg_workspace, adapter_workspace):
+def cyclonedds_participant_uri(max_auto_participants):
+    """Return an explicit local discovery cap, or empty for runner default.
+
+    CycloneDDS's default MaxAutoParticipantIndex is 9 on this machine. Extra
+    managed TUM/point recorders plus ros2 CLI queries can exhaust that even on
+    an otherwise unused domain. This changes only participant-index/discovery
+    capacity, not SLAM parameters.
+    """
+    if max_auto_participants in (None, 0):
+        return ''
+    if not isinstance(max_auto_participants, int) or not 10 <= max_auto_participants <= 120:
+        raise ValueError('CycloneDDS max auto participants must be 0 or in [10, 120]')
+    return (
+        '<CycloneDDS xmlns="https://cdds.io/config" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+        '<Domain><Discovery><ParticipantIndex>auto</ParticipantIndex>'
+        f'<MaxAutoParticipantIndex>{max_auto_participants}</MaxAutoParticipantIndex>'
+        '</Discovery></Domain></CycloneDDS>'
+    )
+
+
+def ros_env(domain, d_workspace, msg_workspace, adapter_workspace,
+            extra_library_paths=(), cyclonedds_max_auto_participants=0):
     # Source in underlay-to-overlay order. Each explicit workspace must exist;
     # silently dropping a requested overlay would run a different binary.
     overlays = []
@@ -160,7 +182,14 @@ def ros_env(domain, d_workspace, msg_workspace, adapter_workspace):
     explicit = explicit_overlay_env(d_workspace, msg_workspace, adapter_workspace)
     prefix_path = ':'.join(explicit['ament_prefix_path'])
     executable_path = ':'.join(explicit['path'])
-    library_path = ':'.join(explicit['ld_library_path'])
+    colorizer_lib = Path(adapter_workspace) / 'install/pointcloud_colorizer/lib'
+    if colorizer_lib.is_dir():
+        extra_library_paths = (*extra_library_paths, str(colorizer_lib))
+    library_path = ':'.join([*explicit['ld_library_path'], *extra_library_paths])
+    cyclonedds_uri = cyclonedds_participant_uri(cyclonedds_max_auto_participants)
+    cyclonedds_export = (
+        f'export CYCLONEDDS_URI={shlex.quote(cyclonedds_uri)}'
+        if cyclonedds_uri else 'unset CYCLONEDDS_URI')
     script = f'''
 set +u
 source /opt/ros/humble/setup.bash
@@ -179,7 +208,7 @@ export LD_LIBRARY_PATH={library_path}:${{LD_LIBRARY_PATH:-}}
 export ROS_DOMAIN_ID={domain}
 export ROS_LOCALHOST_ONLY=1
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-unset CYCLONEDDS_URI
+{cyclonedds_export}
 export LD_LIBRARY_PATH={ROOT}/third_party/Super-LIO/install/super_lio/lib:{ROOT}/third_party/FAST-LIVO2-ROS2/.deps/vikit/lib:${{LD_LIBRARY_PATH:-}}
 export LD_LIBRARY_PATH={':'.join(str(Path(ws) / 'install' / name / 'lib') for ws in dict.fromkeys([d_workspace, msg_workspace, adapter_workspace]) for name in ('visual_factor_adapters', 'fast_livo_split', 'fast_livo_split_msgs'))}:${{LD_LIBRARY_PATH:-}}
 /usr/bin/env -0
@@ -225,7 +254,8 @@ def bag_topic_message_count(bag, topic):
         return None
 
 
-def trajectory_coverage_audit(health, input_lidar_frames, min_ratio):
+def trajectory_coverage_audit(health, input_lidar_frames, min_ratio,
+                              required_streams=None):
     """Detect severe missing trajectory streams, not algorithm accuracy.
 
     FL2 normally emits one odom row per processed LiDAR frame. A ratio below
@@ -246,13 +276,19 @@ def trajectory_coverage_audit(health, input_lidar_frames, min_ratio):
         audit['status'] = 'unavailable'
         return audit
     threshold = input_lidar_frames * min_ratio
+    required = set(required_streams) if required_streams is not None else set(health)
+    audit['required_streams'] = sorted(required)
+    audit['optional_streams'] = sorted(set(health) - required)
     for name, h in health.items():
         rows = int(h.get('rows') or 0)
         ratio = rows / input_lidar_frames
-        failed = rows < threshold
+        is_required = name in required
+        failed = is_required and rows < threshold
         audit['streams'][name] = {
-            'rows': rows, 'ratio': ratio, 'required_rows': math.ceil(threshold),
+            'rows': rows, 'ratio': ratio, 'required': is_required,
+            'required_rows': math.ceil(threshold) if is_required else None,
             'max_gap_s': h.get('max_gap_s'), 'failed': failed,
+            'available': rows > 0,
         }
         if failed:
             audit['failed_streams'].append(name)
@@ -732,6 +768,38 @@ def read_csv_rows(path):
         return list(reader), reader.fieldnames or []
 
 
+def native_abnormal_exit_pids(nodes_text):
+    """Return post-stop native crash pids; launch-reported -2 is normal SIGINT."""
+    segv = re.findall(
+        r'process has died \[pid (\d+), exit code -11[^\]]*\]', nodes_text)
+    abort = re.findall(
+        r'process has died \[pid (\d+), exit code -6[^\]]*\]', nodes_text)
+    return segv, abort
+
+
+def audit_point_recording(capture):
+    """Validate the in-process C++ point recorder and its closed artifacts."""
+    capture = Path(capture)
+    result = {'directory': str(capture), 'required': True}
+    try:
+        completion = json.loads((capture / 'recording_complete.json').read_text())
+        result.update(completion)
+        npz_count = len(list((capture / 'points').glob('*.npz')))
+        index_rows = count_rows(capture / 'frames.jsonl')
+        result.update({'npz_count': npz_count, 'index_rows': index_rows})
+        if (completion.get('complete') is not True or
+                completion.get('write_errors', 0) != 0 or
+                completion.get('dropped_queue_frames', 0) != 0 or
+                completion.get('accepted_frames') != npz_count or
+                index_rows != npz_count):
+            raise ValueError('incomplete or inconsistent C++ point recording')
+        result['ok'] = True
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        result['ok'] = False
+        result['error'] = f'{type(exc).__name__}: {exc}'
+    return result
+
+
 def finite_float(value):
     if value is None or value == '':
         return None
@@ -772,6 +840,25 @@ def launch_bool(value, default=False):
     if text in ('0', 'false', 'no', 'off'):
         return False
     raise ValueError(f'invalid launch boolean {value!r}')
+
+
+def vio_record_requested(mode, launch_overrides):
+    """Whether this composition publishes the split VIO odom worth recording.
+
+    The dedicated VIO modes already record it by default. B requires both the
+    VIO consumer and the explicit ``allow_b_vio`` opt-in. This is recording
+    policy only; it never enables VIO by itself.
+    """
+    if mode in ('d_fl2_vio', 'd_fl2_vio_pose6', 'd_proxy_vio'):
+        return True
+    if mode not in MODES or MODES[mode].get('native'):
+        return False
+    if not launch_bool(launch_overrides.get('enable_fl2_vio'), False):
+        return False
+    if mode == 'd_b' and not launch_bool(
+            launch_overrides.get('allow_b_vio'), False):
+        return False
+    return True
 
 
 def resolve_huber_settings(mode, reuse, recompute, delta_px, launch_overrides):
@@ -1194,17 +1281,95 @@ def trajectory_health(path):
     by_stamp = {float(row[0]): row for row in rows}
     a = np.asarray([by_stamp[t] for t in sorted(by_stamp)])
     dt = np.diff(a[:, 0])
-    dp = np.linalg.norm(np.diff(a[:, 1:4], axis=0), axis=1)
+    steps = np.linalg.norm(np.diff(a[:, 1:4], axis=0), axis=1)
+    max_step_index = int(np.argmax(steps)) if len(steps) else None
     return {
         'rows': len(a), 'raw_rows': len(rows),
         'duplicate_or_reversed_dt': int(len(rows) - len(a)),
         'first_s': float(a[0, 0]), 'last_s': float(a[-1, 0]),
         'duration_s': float(a[-1, 0] - a[0, 0]),
         'max_gap_s': float(dt.max()) if len(dt) else 0.0,
-        'path_m': float(dp.sum()), 'max_step_m': float(dp.max()),
+        'path_m': float(steps.sum()), 'max_step_m': float(steps.max()),
+        'max_step_dt_s': (float(dt[max_step_index])
+                          if max_step_index is not None else None),
+        'max_step_from_s': (float(a[max_step_index, 0])
+                            if max_step_index is not None else None),
+        'max_step_to_s': (float(a[max_step_index + 1, 0])
+                          if max_step_index is not None else None),
         'end_xyz': a[-1, 1:4].tolist(),
+        'end_distance_from_start_m': float(np.linalg.norm(a[-1, 1:4] - a[0, 1:4])),
         'duplicate_or_reversed_dt': 0,
     }
+
+
+def trajectory_motion_audit(health, max_step_m=2.0, max_speed_mps=10.0,
+                            min_speed_duration_s=20.0,
+                            max_step_gap_s=0.5, max_path_m=0.0,
+                            max_end_distance_m=0.0):
+    """Flag physically implausible/diverged trajectories, not ATE error.
+
+    A large displacement across a long recording gap is left to the coverage
+    gate instead of being called a jump. Average path speed is gated only for
+    sufficiently long streams so short windows are not dominated by startup
+    transients. Absolute path/end-distance limits are opt-in because legal
+    sequence scales vary widely. Zero disables the corresponding limit.
+    """
+    result = {
+        'status': 'pass',
+        'semantics': 'Motion-plausibility/divergence guard only; not ATE, '
+                     'accuracy ranking or a ground-truth endpoint test.',
+        'thresholds': {
+            'max_step_m': float(max_step_m),
+            'max_speed_mps': float(max_speed_mps),
+            'min_speed_duration_s': float(min_speed_duration_s),
+            'max_step_gap_s': float(max_step_gap_s),
+            'max_path_m': float(max_path_m),
+            'max_end_distance_m': float(max_end_distance_m),
+        },
+        'failed_streams': [],
+        'skipped_large_steps_over_gap_s': float(max_step_gap_s),
+        'streams': {},
+    }
+    for name, h in health.items():
+        reasons = []
+        duration = float(h.get('duration_s', 0.0) or 0.0)
+        path = h.get('path_m')
+        speed = (float(path) / duration
+                 if path is not None and duration > 0 else None)
+        step_dt = h.get('max_step_dt_s')
+        step = h.get('max_step_m')
+        step_gap_exempt = False
+        if (max_step_m > 0 and step is not None and
+                float(step) > max_step_m):
+            if step_dt is not None and float(step_dt) > max_step_gap_s:
+                step_gap_exempt = True
+            else:
+                reasons.append('MAX_STEP')
+        if (max_speed_mps > 0 and speed is not None and
+                duration >= min_speed_duration_s and speed > max_speed_mps):
+            reasons.append('PATH_SPEED')
+        if max_path_m > 0 and path is not None and float(path) > max_path_m:
+            reasons.append('MAX_PATH')
+        end_distance = h.get('end_distance_from_start_m')
+        if (max_end_distance_m > 0 and end_distance is not None and
+                float(end_distance) > max_end_distance_m):
+            reasons.append('MAX_END_DISTANCE')
+        failed = bool(reasons)
+        if failed:
+            result['failed_streams'].append(name)
+        result['streams'][name] = {
+            'path_m': path, 'duration_s': duration,
+            'average_path_speed_mps': speed,
+            'max_step_m': step, 'max_step_dt_s': step_dt,
+            'max_step_gap_exempt': step_gap_exempt,
+            'end_distance_from_start_m': end_distance,
+            'reasons': reasons, 'failed': failed,
+        }
+    if result['failed_streams']:
+        result['status'] = 'fail'
+    elif not result['streams']:
+        result['status'] = 'unavailable'
+    return result
 
 
 def latest_stamp(path):
@@ -1360,6 +1525,10 @@ def main():
     ap.add_argument('--direct-preload-all', action='store_true')
     ap.add_argument('--cpus', default='4-7')
     ap.add_argument('--domain', default='auto')
+    ap.add_argument('--cyclonedds-max-auto-participants', type=int, default=0,
+                    help='0 keeps unset CYCLONEDDS_URI; 10-120 sets an explicit '
+                         'CycloneDDS discovery participant-index cap for runs '
+                         'with extra managed recorders/CLI clients')
     ap.add_argument('--out', required=True)
     ap.add_argument('--d-workspace', default=DEFAULT_WS)
     ap.add_argument('--msg-workspace', default=DEFAULT_WS)
@@ -1368,6 +1537,11 @@ def main():
                     default='/home/ywj/slam_data/output/d_unified_abc_20261208/native_ws')
     ap.add_argument('--record-topic', action='append', default=[],
                     help='topic:filename.tum; defaults depend on mode')
+    ap.add_argument('--record-lio-points', action='store_true',
+                    help='record compact frame map points as a managed child; '
+                         'includes full body_cloud XYZ for offline recoloring')
+    ap.add_argument('--lio-points-stride', type=int, default=1,
+                    help='save every Nth frame when --record-lio-points is set')
     ap.add_argument('--expected-node-sha256', action='append', default=[])
     ap.add_argument('--timeout', type=float, default=1800,
                     help='maximum total playback wall seconds')
@@ -1413,6 +1587,14 @@ def main():
     ap.add_argument('--min-traj-coverage-ratio', type=float, default=0.5,
                     help='INCOMPLETE when a recorded trajectory has fewer rows '
                          'than this fraction of input LiDAR frames; 0 disables')
+    ap.add_argument('--max-traj-step-m', type=float, default=2.0,
+                    help='divergence guard for one adjacent TUM step; 0 disables')
+    ap.add_argument('--max-traj-speed-mps', type=float, default=10.0,
+                    help='average path-speed guard for windows >=20 s; 0 disables')
+    ap.add_argument('--max-traj-path-m', type=float, default=0.0,
+                    help='optional absolute path-length divergence limit; 0 disables')
+    ap.add_argument('--max-traj-end-distance-m', type=float, default=0.0,
+                    help='optional start/end distance limit, not loop closure ATE; 0 disables')
     ap.add_argument('--residual-csv', default='',
                     help='optional B per-observation residual CSV; otherwise auto-discover')
     ap.add_argument('--launch-arg', action='append', default=[], metavar='KEY=VALUE',
@@ -1493,6 +1675,7 @@ def main():
     image_time = f'/lio/du_{tag}/image_time'
     factor = f'/lio/du_{tag}/visual_factor'
     super_prefix = f'/lio/du_{tag}'
+    launch_overrides = parse_launch_assignments(args.launch_arg)
     vio_topic = (f'{super_prefix}/vio_odom' if MODES[args.mode]['source'] == 'superlio'
                  else '/lio/fl2/visual_post_odom')
     if native_mode:
@@ -1511,7 +1694,8 @@ def main():
             # Native post.tum is the LiDAR-frame pose T_wl=T_wi*T_il, not the
             # split's legacy IMU-frame post_visual_odom stream.
             records[1] = '/aft_mapped_lidar_to_init:post.tum'
-    if args.mode in ('d_fl2_vio', 'd_fl2_vio_pose6', 'd_proxy_vio'):
+    if (vio_record_requested(args.mode, launch_overrides) and
+            not any(spec.endswith(':vio.tum') for spec in records)):
         records.append(f'{vio_topic}:vio.tum')
     if args.mode == 'd_native_parity' and not args.record_topic:
         # Task 2's parity node republishes the native post-VIO LiDAR-origin
@@ -1597,6 +1781,7 @@ def main():
         'b_map_outlier_min_excess_px', 'factor_queue_depth', 'b_info_ratio',
         'b_prior_cov_inflation', 'subscribe_imu_propagate',
         'full_state_cross_coupling', 'factor_trace_csv',
+        'point_record_dir', 'point_record_stride', 'state_stage_csv',
     }
     extra_data, extra_hash = load_extra_overrides(
         args.extra_params_file, params)
@@ -1737,7 +1922,7 @@ def main():
                          if args.mode in ('d_lio_only', 'd_fl2_vio') else
                          'D post-external-factor-update IMU-origin LIO state'),
             **({'vio.tum': 'D fl2_vio_node IMU-origin visual state on visual image-time stamp'}
-               if args.mode in ('d_fl2_vio', 'd_fl2_vio_pose6', 'd_proxy_vio') else {}),
+               if vio_record_requested(args.mode, launch_overrides) else {}),
             **({'vio.tum': '/vio/odom_lidar: native post-VIO LiDAR-origin state republished by parity output'}
                if args.mode == 'd_native_parity' else {}),
         }),
@@ -1812,7 +1997,8 @@ def main():
         manifest['qos_profile'] = str(QOS)
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2))
     env = ros_env(domain, args.d_workspace, args.msg_workspace,
-                  args.adapter_workspace)
+                  args.adapter_workspace,
+                  cyclonedds_max_auto_participants=args.cyclonedds_max_auto_participants)
     if native_mode:
         native_setup = Path(args.native_fl2_prefix) / 'install/setup.bash'
         if not native_setup.is_file():
@@ -1831,14 +2017,22 @@ def main():
     parity_relay_condition = 'false' if parity_native_image else 'true'
     if native_mode:
         native_camera = out / 'native_camera.yaml'
-        native_camera.write_text(Path(args.bag, 'camera_pinhole.yaml').read_text())
+        camera_source = (Path(args.fl2_camera_params_file)
+                         if args.fl2_camera_params_file
+                         else Path(args.bag, 'camera_pinhole.yaml'))
+        native_camera.write_text(camera_source.read_text())
+        native_pcd_enabled = launch_bool(
+            launch_overrides.get('pcd_save.pcd_save_en', False))
+        native_pcd_filter = float(
+            launch_overrides.get('pcd_save.filter_size_pcd', 0.15))
         native_params = deep_merge(extra_data or {}, {
-            '/**': {'ros__parameters': {
+            'laserMapping': {'ros__parameters': {
                 'split': {'vio_update_en': MODES[args.mode]['vio'] == 'true',
                           'image_time_topic': image_time},
                 'parity': {'native_image_input': parity_native_image},
                 'time_offset': {'img_time_offset': 0.1},
-                'pcd_save': {'pcd_save_en': False},
+                'pcd_save': {'pcd_save_en': native_pcd_enabled,
+                             'filter_size_pcd': native_pcd_filter},
                 'image_save': {'img_save_en': False},
                 'evo': {'pose_output_en': False},
             }}})
@@ -1864,7 +2058,7 @@ def generate_launch_description():
              output="screen"),
         TimerAction(period={0.0 if args.input_mode == 'direct' else 2.0!r}, actions=[Node(
             package="fast_livo", executable="fastlivo_mapping",
-            parameters=[{str(ROOT / 'config/retail_fl2.yaml')!r},
+            parameters=[{str(Path(args.fl2_params_file or ROOT / 'config/retail_fl2.yaml'))!r},
                         {str(native_camera)!r},
                         {str(native_params_path)!r},
                         {{"time_offset": {{"img_time_offset": 0.1}}}}],
@@ -1873,9 +2067,9 @@ def generate_launch_description():
 ''')
         launch_args = ['ros2', 'launch', str(native_launch)]
         manifest['native_params_note'] = (
-            'Generated native wrapper loads retail_fl2.yaml, '
-            'native_overrides.yaml and camera blackboard. Only the shared '
-            'image-time relay is D; fastlivo_mapping is native.')
+            'Generated native wrapper loads --fl2-params-file (default '
+            'retail_fl2.yaml), native_overrides.yaml and the selected camera '
+            'file. Only the shared image-time relay is D; fastlivo_mapping is native.')
     else:
         fl2_params = args.fl2_params_file or str(ROOT / 'config/retail_fl2.yaml')
         bag_camera = Path(args.bag) / 'camera_pinhole.yaml'
@@ -1925,6 +2119,19 @@ def generate_launch_description():
         launch_args.append('parity_native_image_input:=true')
     if factor_debug_enabled:
         launch_args.append('factor_debug_csv:=' + str(out / 'factor_information_debug.csv'))
+    if args.record_lio_points and not native_mode:
+        if args.lio_points_stride < 1:
+            raise ValueError('--lio-points-stride must be >= 1')
+        # C++ records inside fl2_lio_node, avoiding Python conversion of the
+        # full LioFrame and a second best-effort subscription.
+        launch_args.extend([
+            'point_record_dir:=' + str(out / 'lio_points'),
+            'lio_points_stride:=' + str(args.lio_points_stride)])
+        manifest['lio_points_recording'] = {
+            'topic': frame, 'directory': str(out / 'lio_points'),
+            'stride': args.lio_points_stride, 'include_body_cloud': True,
+            'backend': 'in_process_cpp_async_npz',
+            'managed_child': False}
     if only_source:
         # ros2 launch rejects a literal empty assignment (`key:=`).
         launch_args.append(f'only_source:={only_source}')
@@ -2261,15 +2468,26 @@ def generate_launch_description():
     # -11/-6 and other abnormal exits remain distinguishable.
     nodes_text = (out / 'nodes.log').read_text(errors='replace') \
         if (out / 'nodes.log').is_file() else ''
-    segv_events = re.findall(
-        r'process has died \[pid (\d+), exit code -11[^\]]*\]', nodes_text)
-    if segv_events:
-        validity['segv_pids'] = segv_events
+    segv_events, abort_events = native_abnormal_exit_pids(nodes_text)
+    if segv_events or abort_events:
+        validity['abnormal_native_exit'] = True
+        if segv_events:
+            validity['segv_pids'] = segv_events
+        if abort_events:
+            validity['abort_pids'] = abort_events
         if validity.get('early_crash') or validity['status'] == 'EARLY_CRASH':
-            validity['reasons'].append('EARLY_SEGV_SEE_LOG')
+            validity['reasons'].append('EARLY_NATIVE_ABNORMAL_EXIT_SEE_LOG')
         else:
-            validity['post_sigint_segv'] = True
-            validity['reasons'].append('POST_SIGINT_SEGV_SEE_LOG')
+            validity['post_sigint_native_abnormal_exit'] = True
+            if segv_events:
+                validity['post_sigint_segv'] = True
+                validity['reasons'].append('POST_SIGINT_SEGV_SEE_LOG')
+            if abort_events:
+                validity['post_sigint_abort'] = True
+                validity['reasons'].append('POST_SIGINT_ABORT_SEE_LOG')
+            # A flushed diagnostic file does not make an abnormal node exit a
+            # valid experiment. Keep coverage details, but force non-VALID.
+            validity['status'] = 'INVALID_EXIT'
     health = {}
     for target in record_targets:
         path = Path(target['path'])
@@ -2367,12 +2585,31 @@ def generate_launch_description():
     if args.input_mode == 'rosbag':
         input_lidar_frames = bag_topic_message_count(
             bag_playback['playback_bag'], '/livox/lidar')
+    required_traj_streams = {'pre.tum', 'post.tum'}
+    if any(t['filename'] == 'vio.tum' for t in record_targets):
+        required_traj_streams.add('vio.tum')
     traj_coverage = trajectory_coverage_audit(
-        health, input_lidar_frames, args.min_traj_coverage_ratio)
+        health, input_lidar_frames, args.min_traj_coverage_ratio,
+        required_streams=required_traj_streams)
     validity['trajectory_coverage'] = traj_coverage
+    motion_audit = trajectory_motion_audit(
+        health, max_step_m=args.max_traj_step_m,
+        max_speed_mps=args.max_traj_speed_mps,
+        max_path_m=args.max_traj_path_m,
+        max_end_distance_m=args.max_traj_end_distance_m)
+    validity['trajectory_motion'] = motion_audit
     max_gap = max((h.get('max_gap_s', 0) for h in health.values()), default=0)
     validity['max_odom_gap_s'] = max_gap
     missing_end_streams, gap_streams, late_streams = [], [], []
+    if args.record_lio_points and not native_mode:
+        point_audit = audit_point_recording(out / 'lio_points')
+        if not point_audit['ok']:
+            validity['recording_failed'] = True
+            validity['reasons'].append('LIO_POINT_RECORDING_INCOMPLETE')
+            if validity['status'] in ('RUNNING', 'VALID'):
+                validity['status'] = 'RECORDING_FAILED'
+        validity['lio_points_recording'] = point_audit
+        manifest['lio_points_recording_audit'] = point_audit
     for name, h in health.items():
         metadata_path = Path(h['path']).with_suffix('.metadata.json')
         h['metadata_path'] = str(metadata_path)
@@ -2381,8 +2618,27 @@ def generate_launch_description():
             validity['reasons'].append(f'{name}_METADATA_MISSING')
             if validity['status'] == 'RUNNING':
                 validity['status'] = 'RECORDING_FAILED'
+        else:
+            try:
+                metadata = json.loads(metadata_path.read_text())
+                if (metadata.get('complete') is not True or
+                        metadata.get('rows') != h.get('rows') or
+                        metadata.get('bytes') != Path(h['path']).stat().st_size):
+                    raise ValueError('TUM metadata does not match closed output')
+            except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+                validity['recording_failed'] = True
+                validity['reasons'].append(f'{name}_METADATA_INCOMPLETE')
+                h['metadata_error'] = f'{type(exc).__name__}: {exc}'
+                if validity['status'] == 'RUNNING':
+                    validity['status'] = 'RECORDING_FAILED'
         if h.get('rows', 0) == 0:
+            h['coverage_role'] = ('required' if name in required_traj_streams
+                                  else 'optional_diagnostic_unavailable')
             continue
+        if name not in required_traj_streams:
+            h['coverage_role'] = 'optional_diagnostic'
+            continue
+        h['coverage_role'] = 'required_trajectory'
         if (h.get('late_start_s') or 0.0) > 2.0:
             late_streams.append(name)
         if h.get('end_missing_s') is None or h['end_missing_s'] > 2.0:
@@ -2432,7 +2688,8 @@ def generate_launch_description():
         if not health or all(h.get('rows', 0) == 0 for h in health.values()):
             validity['status'] = 'INCOMPLETE'
             validity['reasons'].append('NO_TRAJECTORY')
-        elif any(h.get('rows', 0) == 0 for h in health.values()):
+        elif any(health.get(name, {}).get('rows', 0) == 0
+                 for name in required_traj_streams):
             validity['status'] = 'INCOMPLETE'
             validity['reasons'].append('MISSING_REQUIRED_STREAM')
         elif missing_end_streams:
@@ -2455,12 +2712,21 @@ def generate_launch_description():
     # Apply artifact gates only after trajectory/direct classification so a
     # missing PCD cannot hide a more fundamental NO_TRAJECTORY diagnosis.
     traj_coverage_failed = bool(traj_coverage['failed_streams'])
+    motion_failed = bool(motion_audit['failed_streams'])
     if traj_coverage_failed:
         validity['reasons'].append(
             'TRAJECTORY_COVERAGE_BELOW_'
             f'{args.min_traj_coverage_ratio:.2f}:' +
             ','.join(traj_coverage['failed_streams']))
-    if ((pcd_gate_failed or coverage_gate_failed or traj_coverage_failed) and
+    if motion_failed:
+        motion_reasons = sorted({reason
+                                 for stream in motion_audit['streams'].values()
+                                 for reason in stream['reasons']})
+        validity['reasons'].append(
+            'TRAJECTORY_MOTION_IMPLAUSIBLE:' + ','.join(motion_reasons) +
+            ':' + ','.join(motion_audit['failed_streams']))
+    if ((pcd_gate_failed or coverage_gate_failed or traj_coverage_failed or
+         motion_failed) and
             validity['status'] in ('RUNNING', 'VALID', 'DEGRADED')):
         validity['status'] = 'INCOMPLETE'
     # Compare expected install paths with the actual /proc/<pid>/exe samples.
@@ -2517,7 +2783,9 @@ def generate_launch_description():
         validity['exit_class'] = 'WATCHDOG_ABORT'
     elif validity.get('early_crash') or validity['status'] == 'EARLY_CRASH':
         validity['exit_class'] = 'EARLY_CRASH'
-    elif validity.get('post_sigint_segv'):
+    elif validity.get('post_sigint_abort'):
+        validity['exit_class'] = 'POST_SIGINT_ABORT'
+    elif validity.get('post_sigint_segv') or validity['status'] == 'INVALID_EXIT':
         validity['exit_class'] = 'POST_SIGINT_SEGV'
     elif validity['status'] == 'RECORDING_FAILED':
         validity['exit_class'] = 'RECORDING_FAILED'

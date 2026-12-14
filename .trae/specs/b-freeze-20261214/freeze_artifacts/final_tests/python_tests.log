@@ -1,0 +1,14 @@
+..not found: "/home/ywj/git/Super-LIVO/solution_c_high_precision_vio/install/local_setup.bash"
+bash: line 6: /home/ywj/git/Super-LIVO/solution_c_high_precision_vio/install/setup.bash: No such file or directory
+not found: "/home/ywj/git/Super-LIVO/solution_c_high_precision_vio/install/local_setup.bash"
+not found: "/home/ywj/git/Super-LIVO/solution_c_high_precision_vio/install/local_setup.bash"
+bash: line 6: /home/ywj/git/Super-LIVO/solution_c_high_precision_vio/install/setup.bash: No such file or directory
+not found: "/home/ywj/git/Super-LIVO/solution_c_high_precision_vio/install/local_setup.bash"
+........not found: "/home/ywj/git/Super-LIVO/solution_c_high_precision_vio/install/local_setup.bash"
+bash: line 6: /home/ywj/git/Super-LIVO/solution_c_high_precision_vio/install/setup.bash: No such file or directory
+not found: "/home/ywj/git/Super-LIVO/solution_c_high_precision_vio/install/local_setup.bash"
+...............
+----------------------------------------------------------------------
+Ran 25 tests in 6.214s
+
+OK
