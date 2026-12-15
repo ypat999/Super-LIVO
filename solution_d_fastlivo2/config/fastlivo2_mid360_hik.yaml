@@ -17,11 +17,11 @@
                     0., 1., 0.,
                     0., 0., 1.]
       # LiDAR -> Camera（p_cam = Rcl * P_lidar + Pcl）
-      # 2026-12-02 FAST-Calib（bag all_ros2 + img_0120，RMSE 7.9 mm）
-      Rcl: [-0.012272, -0.999870, -0.010512,
-             0.480654,  0.003320, -0.876904,
-             0.876825, -0.015814,  0.480550]
-      Pcl: [0.018498, -0.150825, -0.040557]
+      # 2026-12-15 三视角标定（02+03 联合 ML，板面几何约束 + 重投影），俯仰微调 +0.25°
+      Rcl: [-0.013742, -0.999894,  0.004880,
+             0.449115, -0.010533, -0.893412,
+             0.893368, -0.010086,  0.449212]
+      Pcl: [-0.001403, -0.091819, -0.034896]
 
     time_offset:
       imu_time_offset: 0.0
@@ -54,15 +54,18 @@
 
     preprocess:
       point_filter_num: 1
-      filter_size_surf: 0.1
+      filter_size_surf: 0.0
       lidar_type: 8 # 8 : Livox Mid-360 LiDAR
       scan_line: 4
-      blind: 0.1
+      blind: 0.0
 
     vio:
       max_iterations: 5
       outlier_threshold: 1000
       img_point_cov: 100
+      # 相邻接受 VIO 图像的最大间隔（秒）。超过时只丢弃该视觉帧并重新武装，
+      # LIO 仍按雷达扫描逐帧执行；<=0 关闭间隔限制。
+      max_frame_gap: 0.2
       patch_size: 8
       patch_pyrimid_level: 4
       normal_en: true
@@ -104,6 +107,13 @@
       pub_plane_en: false
       pub_scan_num: 1
       blind_rgb_points: 0.0
+      color_crop_ratio: 1.0
+      # 只保存成功取到 RGB 的点，不混入未染色的黑色几何。
+      keep_uncolored_points: false
+      min_color_intensity: 0.0
+      max_color_intensity: 0.0
+      occlusion_color_test: false
+      depth_history_window: 0.0
 
     evo:
       seq_name: "scene_d"
@@ -116,7 +126,7 @@
       pcd_save_en: true
       type: 0
       colmap_output_en: false
-      filter_size_pcd: 0.02
+      filter_size_pcd: 0.0
       interval: -1
 
     image_save:

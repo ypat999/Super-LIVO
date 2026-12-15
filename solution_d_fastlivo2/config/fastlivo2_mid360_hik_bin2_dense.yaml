@@ -15,11 +15,11 @@
       extrinsic_R: [1., 0., 0.,
                     0., 1., 0.,
                     0., 0., 1.]
-      # LiDAR -> Camera（与 solution_d 同一套 12-02 FAST-Calib，RMSE 7.9 mm）
-      Rcl: [-0.012272, -0.999870, -0.010512,
-             0.480654,  0.003320, -0.876904,
-             0.876825, -0.015814,  0.480550]
-      Pcl: [0.018498, -0.150825, -0.040557]
+      # LiDAR -> Camera：2026-12-15 三视角标定（02+03 联合 ML），俯仰微调 +0.25°
+      Rcl: [-0.013742, -0.999894,  0.004880,
+             0.449115, -0.010533, -0.893412,
+             0.893368, -0.010086,  0.449212]
+      Pcl: [-0.001403, -0.091819, -0.034896]
 
     time_offset:
       imu_time_offset: 0.0
@@ -49,7 +49,7 @@
       filter_size_surf: 0.0
       lidar_type: 8
       scan_line: 4
-      blind: 0.1
+      blind: 0.0
 
     vio:
       max_iterations: 5
@@ -97,6 +97,19 @@
       pub_plane_en: false
       pub_scan_num: 1
       blind_rgb_points: 0.0
+      color_crop_ratio: 1.0
+      # 只保存成功取到 RGB 的点；不按强度/亮度/遮挡过滤。
+      keep_uncolored_points: false
+      min_color_intensity: 0.0
+      max_color_intensity: 0.0
+      occlusion_color_test: false
+      depth_history_window: 0.0
+      # 取色图像相对原匹配帧的序号：0=当前帧，-1=前一张相机图，+1=后一张。
+      # k=-1 已由分段投影对照确认；只替换 RGB 来源，不移动图像时间戳，
+      # 不改变 VIO 跟踪、LIO 轨迹、点云坐标或投影位姿。
+      color_image_frame_offset: -1
+      color_image_history_size: 64
+      color_pose_at_image_time: false
 
     evo:
       seq_name: "livo_121920"
@@ -106,7 +119,7 @@
       pcd_save_en: true
       type: 0
       colmap_output_en: false
-      filter_size_pcd: 0.02
+      filter_size_pcd: 0.0
       interval: -1
 
     image_save:

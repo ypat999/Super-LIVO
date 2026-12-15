@@ -15,12 +15,13 @@
       extrinsic_R: [1., 0., 0.,
                     0., 1., 0.,
                     0., 0., 1.]
-      # LiDAR -> Camera：全量平移修正 (+0.048,-0.128,+0.080) 在轮拱处过冲，
-      # 这里保留 30%（静帧分区域边缘度量：车身不再恶化，整体仍改善）。
-      Rcl: [-0.012272, -0.999870, -0.010512,
-             0.480654,  0.003320, -0.876904,
-             0.876825, -0.015814,  0.480550]
-      Pcl: [0.032898, -0.189225, -0.016557]
+      # LiDAR -> Camera：2026-12-15 三视角标定（02+03 联合 ML，板面几何约束
+      # + 圆孔中心/ArUco 重投影）基础上，俯仰绕相机 x 轴正向微调 +0.25°
+      # （图像整体下移约 3.1 px）。
+      Rcl: [-0.013742, -0.999894,  0.004880,
+             0.449115, -0.010533, -0.893412,
+             0.893368, -0.010086,  0.449212]
+      Pcl: [-0.001403, -0.091819, -0.034896]
 
     time_offset:
       imu_time_offset: 0.0
@@ -50,7 +51,7 @@
       filter_size_surf: 0.0
       lidar_type: 8
       scan_line: 4
-      blind: 0.1
+      blind: 0.0
 
     vio:
       max_iterations: 5
@@ -97,18 +98,20 @@
       pub_effect_point_en: false
       pub_plane_en: false
       pub_scan_num: 1
-      blind_rgb_points: 0.0
-      keep_uncolored_points: true
-      # 只允许 1 <= I < 120 取色；强度门槛只改变颜色，不删除几何。
-      # 下限 1 保留低反射轮胎；上限 120 抑制车底/裙部的强反射杂波。
-      min_color_intensity: 1.0
-      max_color_intensity: 120.0
+      # 近距阈值：投影距离 <= 0.5 m 的雷达点不取色（0 表示关闭）。
+      blind_rgb_points: 0.5
+      color_crop_ratio: 1.0
+      # PCD/ROS 只保留成功投影并取到 RGB 的点，不补黑色未染色几何。
+      keep_uncolored_points: false
+      # 不按反射强度/亮度拒色；0 表示关闭上下限。
+      min_color_intensity: 0.0
+      max_color_intensity: 0.0
       # rgb / depth / intensity。depth: 近蓝紫、远红，范围 1~12 m。
       color_mode: "rgb"
       depth_color_min: 1.0
       depth_color_max: 12.0
       intensity_color_max: 80.0
-      # 当前段图像的 z-buffer：被更近表面挡住的点不取前景色，几何保留。
+      # 开启遮挡测试：同一像素内比深度，明显在后方（被遮挡）的点不取色。
       occlusion_color_test: true
       occlusion_depth_bias: 0.12
       occlusion_rel_depth_bias: 0.02
@@ -120,7 +123,7 @@
       color_pose_interp_max_gap: 0.25
       color_reject_future_image: false
       color_debug_log: false
-      # 仅用于遮挡深度补全的最近几何窗口；不参与其他帧取色。
+      # 深度历史窗口 0.30 s：用最近一小段世界几何补全遮挡深度。
       depth_history_window: 0.30
 
     evo:
