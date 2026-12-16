@@ -35,6 +35,7 @@ struct ReprojectionBuildStats {
   int pixel_outliers_local_map{0};
   int pixel_outliers_sweep{0};
   int pixel_outliers_recent_anchor{0};
+  int age_rejected{0};
   int blocks_before_min_constraints{0};
   int returned_blocks{0};
   int returned_blocks_local_map{0};
@@ -62,6 +63,10 @@ class ReprojectionConstraint {
     double huber_delta{1.0};      ///< Huber 核阈值（像素）
     int min_constraints{8};       ///< 最小有效约束数
     double max_pixel_error{8.0};  ///< 外点阈值（像素）
+    /// Minimum consecutive track age for navigation constraints. 0 disables
+    /// the gate. External/diagnostic observations with age 0 are exempt only
+    /// when this gate is disabled.
+    int min_track_age{0};
     // ---- 测量噪声模型（此前缺失，等价于 σ=1 px 且深度关联完全准确）------
     double sigma_pix{1.5};        ///< 特征跟踪/亚像素拟合噪声（px）
     double sigma_anchor{0.05};    ///< 三维锚点横向不确定度（m），折算成 f·σ/z 像素

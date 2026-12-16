@@ -6,10 +6,17 @@ if(NOT CMAKE_CXX_STANDARD)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 
+# Direct build-tree test executables must load this tree's libraries even when
+# a previous workspace install contains another libsuper_livo_visual_a.so.
+set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
+list(APPEND CMAKE_BUILD_RPATH "$ORIGIN")
+
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(OpenCV REQUIRED)
+list(APPEND CMAKE_PREFIX_PATH /usr)
+find_package(Ceres REQUIRED)
 # 可选 SURF 实验：不要求主 OpenCV 安装包含 xfeatures2d；可通过
 # -DSURF_OPENCV_ROOT=<nonfree OpenCV 安装前缀> 单独指定。
 set(SURF_OPENCV_ROOT "" CACHE PATH "非 free OpenCV 安装前缀（含 xfeatures2d）")
@@ -44,10 +51,12 @@ find_package(OpenMP REQUIRED)
 # ---- 方案 A 算法库 ---------------------------------------------------------
 add_library(${PROJECT_NAME} SHARED
   src/frontend/klt_frontend.cpp
+  src/frontend/window_multiview_tracker.cpp
   src/constraint/depth_association.cpp
   src/constraint/reprojection_constraint.cpp
   src/constraint/degeneracy_gate.cpp
   src/update/visual_update.cpp
+  src/navigation/visual_navigation_safety.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PUBLIC
@@ -61,6 +70,8 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
   ${OpenCV_LIBS}
   OpenMP::OpenMP_CXX
 )
+target_link_libraries(${PROJECT_NAME} PRIVATE Ceres::ceres)
+message(STATUS "Window multiview BA: Ceres enabled")
 
 # ---- 方案 A 单体流水线（ROS 无关） ----------------------------------------
 # 处理逻辑全部在这个不依赖 rclcpp 的类里：输入是普通类型，输出走 std::function
@@ -132,6 +143,11 @@ if(BUILD_TESTING)
   target_include_directories(test_color_pose_lookup PRIVATE include)
   target_link_libraries(test_color_pose_lookup Eigen3::Eigen)
   add_test(NAME test_color_pose_lookup COMMAND test_color_pose_lookup)
+  add_executable(test_pose_correction_history test/test_pose_correction_history.cpp)
+  target_include_directories(test_pose_correction_history PRIVATE include ${PCL_INCLUDE_DIRS})
+  target_link_libraries(test_pose_correction_history Eigen3::Eigen ${PCL_LIBRARIES})
+  ament_target_dependencies(test_pose_correction_history pointcloud_colorizer)
+  add_test(NAME test_pose_correction_history COMMAND test_pose_correction_history)
   add_executable(test_future_pose_buffer test/test_future_pose_buffer.cpp)
   target_include_directories(test_future_pose_buffer PRIVATE include)
   target_link_libraries(test_future_pose_buffer Eigen3::Eigen)
@@ -140,6 +156,31 @@ if(BUILD_TESTING)
   target_include_directories(test_visual_update PRIVATE include ${super_livo_common_INCLUDE_DIRS})
   target_link_libraries(test_visual_update Eigen3::Eigen)
   add_test(NAME test_visual_update COMMAND test_visual_update)
+  add_executable(test_eskf_pose_observation test/test_eskf_pose_observation.cpp)
+  target_include_directories(test_eskf_pose_observation PRIVATE include)
+  target_link_libraries(test_eskf_pose_observation super_lio::lio)
+  add_test(NAME test_eskf_pose_observation COMMAND test_eskf_pose_observation)
+  add_executable(test_eskf_injection_policy test/test_eskf_injection_policy.cpp)
+  target_include_directories(test_eskf_injection_policy PRIVATE include)
+  target_link_libraries(test_eskf_injection_policy Eigen3::Eigen)
+  add_test(NAME test_eskf_injection_policy COMMAND test_eskf_injection_policy)
+  add_executable(test_persistent_visual_anchor test/test_persistent_visual_anchor.cpp)
+  target_include_directories(test_persistent_visual_anchor PRIVATE include)
+  target_link_libraries(test_persistent_visual_anchor Eigen3::Eigen)
+  add_test(NAME test_persistent_visual_anchor COMMAND test_persistent_visual_anchor)
+  add_executable(test_visual_navigation_safety test/test_visual_navigation_safety.cpp)
+  target_link_libraries(test_visual_navigation_safety ${PROJECT_NAME})
+  add_test(NAME test_visual_navigation_safety COMMAND test_visual_navigation_safety)
+  add_executable(test_window_multiview test/test_window_multiview.cpp)
+  target_link_libraries(test_window_multiview ${PROJECT_NAME})
+  add_test(NAME test_window_multiview COMMAND test_window_multiview)
+
+  # DT_RUNPATH is searched after LD_LIBRARY_PATH. ROS setup can therefore put
+  # an older installed A library first unless the build directory is prepended
+  # explicitly for ctest.
+  get_property(a_all_tests DIRECTORY PROPERTY TESTS)
+  set_tests_properties(${a_all_tests} PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_CURRENT_BINARY_DIR}:$ENV{LD_LIBRARY_PATH}")
 endif()
 
 # 可选 LioFrame/VisualFactor 宿主与 FL2 修正帧桥。普通 A 构建默认 OFF，

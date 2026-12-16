@@ -65,6 +65,18 @@ class ColorizerPipeline {
   /// @param point_stamps 与 points_lidar 一一对应的每点采集时间戳
   /// @param images       候选图像缓存（含曝光中点时间戳）
   /// @param poses        LiDAR 位姿采样缓存（用于运动补偿插值）
+  /// @param use_provided_image_only 为 true 时 images 必须恰好包含一张有效图，
+  ///        跳过图像-扫描时间匹配，用于在线多视角历史图像。点云时间戳仍用于
+  ///        位姿插值和运动补偿，不能传入历史图像时刻代替。
+  std::vector<ColoredPoint> process(const std::vector<Eigen::Vector3f>& points_lidar,
+                                    const std::vector<double>& point_stamps,
+                                    const std::vector<TimedImage>& images,
+                                    const std::vector<PoseSample>& poses,
+                                    Stats* stats,
+                                    const std::vector<double>* raw_distortion,
+                                    bool use_provided_image_only) const;
+
+  // 六参数兼容符号：默认实参不会生成独立函数，显式声明/定义供旧调用方链接。
   std::vector<ColoredPoint> process(const std::vector<Eigen::Vector3f>& points_lidar,
                                     const std::vector<double>& point_stamps,
                                     const std::vector<TimedImage>& images,

@@ -30,7 +30,9 @@ struct FactorDiagnostics {
   double pose_newest{std::numeric_limits<double>::quiet_NaN()};
   double pose_history_gap_limit{std::numeric_limits<double>::quiet_NaN()};
   int tracked{-1};
+  int constraint_count{-1};
   int detected{-1};
+  int klt_rejected_fb{-1};
   int depth_valid{-1};
   int depth_local_map{-1};
   int depth_sweep{-1};
@@ -46,9 +48,28 @@ struct FactorDiagnostics {
   double bias_px{std::numeric_limits<double>::quiet_NaN()};
   double condition{std::numeric_limits<double>::quiet_NaN()};
   double degeneracy{std::numeric_limits<double>::quiet_NaN()};
+  int degeneracy_valid{-1};
   int update_accepted{-1};
   double update_dx_rot{std::numeric_limits<double>::quiet_NaN()};
   double update_dx_pos{std::numeric_limits<double>::quiet_NaN()};
+  // Optional ESKF-injection candidate evidence. NaN/-1 means not measured.
+  double pose_stamp{std::numeric_limits<double>::quiet_NaN()};
+  double image_exposure_stamp{std::numeric_limits<double>::quiet_NaN()};
+  double dx_rot_rad{std::numeric_limits<double>::quiet_NaN()};
+  double dx_pos_m{std::numeric_limits<double>::quiet_NaN()};
+  double solved_dx_norm{std::numeric_limits<double>::quiet_NaN()};
+  std::string update_rejection_reason;
+  int navigation_apply_allowed{-1};
+  int holdout_count{-1};
+  double holdout_before_rmse{std::numeric_limits<double>::quiet_NaN()};
+  double holdout_after_rmse{std::numeric_limits<double>::quiet_NaN()};
+  int holdout_passed{-1};
+  std::string holdout_reason;
+  int geometric_holdout_count{-1};
+  double geometric_holdout_before_rmse_px{std::numeric_limits<double>::quiet_NaN()};
+  double geometric_holdout_after_rmse_px{std::numeric_limits<double>::quiet_NaN()};
+  double geometric_holdout_improved_frac{std::numeric_limits<double>::quiet_NaN()};
+  double geometric_holdout_median_gain_px{std::numeric_limits<double>::quiet_NaN()};
   // Stage 3 append-only diagnostics. NaN / -1 means not measured, never zero.
   int pose_source{-1};  // 0=posterior history, 1=IMU future interpolation
   int imu_lookup{-1};   // FuturePoseBuffer::Lookup when queried; -1=not queried
@@ -63,6 +84,10 @@ struct FactorDiagnostics {
   double H_norm{std::numeric_limits<double>::quiet_NaN()};
   double H_eig_min{std::numeric_limits<double>::quiet_NaN()};
   double H_eig_max{std::numeric_limits<double>::quiet_NaN()};
+  int holdout_grid_cells{-1};
+  int solve_grid_cells{-1};
+  double holdout_grid_max_frac{std::numeric_limits<double>::quiet_NaN()};
+  double holdout_grid_entropy{std::numeric_limits<double>::quiet_NaN()};
   double b_norm{std::numeric_limits<double>::quiet_NaN()};
   double predicted_dx_rot{std::numeric_limits<double>::quiet_NaN()};
   double predicted_dx_pos{std::numeric_limits<double>::quiet_NaN()};
@@ -107,6 +132,9 @@ struct FactorSnapshot {
   /// Raw exposure-time LIO interpolation and the reprojection solve baseline.
   Eigen::Matrix4d T_wl_raw{Eigen::Matrix4d::Identity()};
   Eigen::Matrix4d T_wl{Eigen::Matrix4d::Identity()};
+  /// Final limited visual target; equals T_wl when the update is rejected.
+  /// This is candidate evidence and does not imply ESKF state was changed.
+  Eigen::Matrix4d T_wl_corrected{Eigen::Matrix4d::Identity()};
   Eigen::Matrix4d T_lc{Eigen::Matrix4d::Identity()};
   double fx{0.0}, fy{0.0}, cx{0.0}, cy{0.0};
   FactorDiagnostics diagnostics;

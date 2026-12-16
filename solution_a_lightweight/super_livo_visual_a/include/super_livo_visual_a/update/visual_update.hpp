@@ -1,5 +1,8 @@
 #pragma once
 
+#include <limits>
+#include <string>
+
 #include <Eigen/Core>
 
 #include "super_livo_visual_a/constraint/degeneracy_gate.hpp"
@@ -38,6 +41,8 @@ struct VisualUpdateOutput {
   bool accepted{false};     ///< 是否接受本次视觉更新
   Eigen::VectorXd dx;       ///< 状态增量（SE3 左扰动等）
   double cost{0.0};         ///< 本次更新的代价（回显自输入，诊断用）
+  std::string rejection_reason;  ///< 未接受的直接原因（诊断，不改变控制）
+  double solved_dx_norm{std::numeric_limits<double>::quiet_NaN()};
 };
 
 /// Super-LIO ESIKF 的视觉更新适配层。

@@ -57,6 +57,10 @@ std::vector<VisualResidualBlock> ReprojectionConstraint::build(
 
   blocks.reserve(features.size());
   for (const auto& feature : features) {
+    if (feature.track_age < options_.min_track_age) {
+      if (stats) ++stats->age_rejected;
+      continue;
+    }
     const FeatureDepth* depth = findDepth(feature.id);
     if (depth == nullptr) {
       if (stats) ++stats->depth_missing;

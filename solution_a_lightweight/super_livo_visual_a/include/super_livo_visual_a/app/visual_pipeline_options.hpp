@@ -54,6 +54,11 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
     throw std::invalid_argument("invalid runtime.mode");
   }
   opt.color_output_enabled = getOrDeclare<bool>(node, visualParam("color.enable_output"), true);
+  opt.color_fault_mode = getOrDeclare<int>(node, visualParam("color.fault_mode"), 0);
+  opt.color_fault_save_block_sec =
+      getOrDeclare<double>(node, visualParam("color.fault_save_block_sec"), 2.0);
+  opt.color_fault_color_block_sec =
+      getOrDeclare<double>(node, visualParam("color.fault_color_block_sec"), 0.20);
   opt.color_undistort_enabled =
       getOrDeclare<bool>(node, visualParam("color.undistort"), true);
   opt.color_raw_distorted_sampling =
@@ -61,11 +66,56 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.debug_enable = getOrDeclare<bool>(node, visualParam("debug.enable"), false);
   opt.debug_visual = opt.debug_enable && getOrDeclare<bool>(node, visualParam("debug.visual"), false);
   opt.debug_pose = opt.debug_enable && getOrDeclare<bool>(node, visualParam("debug.pose"), false);
+  opt.debug_pose_trace_csv =
+      getOrDeclare<std::string>(node, visualParam("debug.pose_trace_csv"), "");
+  opt.persistent_anchor_enabled =
+      getOrDeclare<bool>(node, visualParam("anchor.enable"), false);
+  auto& ao = opt.anchor;
+  ao.keep_sec = getOrDeclare<double>(node, visualParam("anchor.keep_sec"), ao.keep_sec);
+  ao.max_anchors = getOrDeclare<int>(node, visualParam("anchor.max_anchors"), ao.max_anchors);
+  ao.mismatch_streak = getOrDeclare<int>(node, visualParam("anchor.mismatch_streak"), ao.mismatch_streak);
+  ao.recovery_success_frames = getOrDeclare<int>(node, visualParam("anchor.recovery_success_frames"), ao.recovery_success_frames);
+  ao.verification_frames = getOrDeclare<int>(node, visualParam("anchor.verification_frames"), ao.verification_frames);
+  ao.warn_pixel_error = getOrDeclare<double>(node, visualParam("anchor.warn_pixel_error"), ao.warn_pixel_error);
+  ao.recovery_pixel_error = getOrDeclare<double>(node, visualParam("anchor.recovery_pixel_error"), ao.recovery_pixel_error);
+  ao.sigma_anchor_m = getOrDeclare<double>(node, visualParam("anchor.sigma_anchor_m"), ao.sigma_anchor_m);
+  ao.age_sigma_rate = getOrDeclare<double>(node, visualParam("anchor.age_sigma_rate"), ao.age_sigma_rate);
+  ao.degraded_variance_scale = getOrDeclare<double>(node, visualParam("anchor.degraded_variance_scale"), ao.degraded_variance_scale);
+  ao.pending_variance_scale = getOrDeclare<double>(node, visualParam("anchor.pending_variance_scale"), ao.pending_variance_scale);
+  ao.allow_candidate_constraints = getOrDeclare<bool>(node, visualParam("anchor.allow_candidate_constraints"), ao.allow_candidate_constraints);
+  opt.anchor_trace_csv = getOrDeclare<std::string>(node, visualParam("anchor.trace_csv"), "");
+
+  // ---- 导航降级 / 恢复 / 跳变防护（实验层，默认完全旁路） ----
+  auto& ns = opt.navigation_safety;
+  ns.enable = getOrDeclare<bool>(node, visualParam("navigation.enable"), false);
+  ns.failure_frames = getOrDeclare<int>(node, visualParam("navigation.failure_frames"), ns.failure_frames);
+  ns.visual_timeout_sec = getOrDeclare<double>(node, visualParam("navigation.visual_timeout_sec"), ns.visual_timeout_sec);
+  ns.recovery_cooldown_sec = getOrDeclare<double>(node, visualParam("navigation.recovery_cooldown_sec"), ns.recovery_cooldown_sec);
+  ns.recovery_frames = getOrDeclare<int>(node, visualParam("navigation.recovery_frames"), ns.recovery_frames);
+  ns.recovery_ramp_frames = getOrDeclare<int>(node, visualParam("navigation.recovery_ramp_frames"), ns.recovery_ramp_frames);
+  ns.holdout_min_blocks = getOrDeclare<int>(node, visualParam("navigation.holdout_min_blocks"), ns.holdout_min_blocks);
+  ns.holdout_stride = getOrDeclare<int>(node, visualParam("navigation.holdout_stride"), ns.holdout_stride);
+  ns.max_holdout_rmse_px = getOrDeclare<double>(node, visualParam("navigation.max_holdout_rmse_px"), ns.max_holdout_rmse_px);
+  ns.holdout_max_worsen_ratio = getOrDeclare<double>(node, visualParam("navigation.holdout_max_worsen_ratio"), ns.holdout_max_worsen_ratio);
+  ns.recovery_initial_scale = getOrDeclare<double>(node, visualParam("navigation.recovery_initial_scale"), ns.recovery_initial_scale);
+  ns.max_rot_step_rad = getOrDeclare<double>(node, visualParam("navigation.max_rot_step_rad"), ns.max_rot_step_rad);
+  ns.max_pos_step_m = getOrDeclare<double>(node, visualParam("navigation.max_pos_step_m"), ns.max_pos_step_m);
+  ns.reject_rot_step_rad = getOrDeclare<double>(node, visualParam("navigation.reject_rot_step_rad"), ns.reject_rot_step_rad);
+  ns.reject_pos_step_m = getOrDeclare<double>(node, visualParam("navigation.reject_pos_step_m"), ns.reject_pos_step_m);
+  ns.max_rot_rate_rad_s = getOrDeclare<double>(node, visualParam("navigation.max_rot_rate_rad_s"), ns.max_rot_rate_rad_s);
+  ns.max_pos_rate_m_s = getOrDeclare<double>(node, visualParam("navigation.max_pos_rate_m_s"), ns.max_pos_rate_m_s);
+  ns.max_cum_rot_rad = getOrDeclare<double>(node, visualParam("navigation.max_cum_rot_rad"), ns.max_cum_rot_rad);
+  ns.max_cum_pos_m = getOrDeclare<double>(node, visualParam("navigation.max_cum_pos_m"), ns.max_cum_pos_m);
+  opt.navigation_trace_csv = getOrDeclare<std::string>(node, visualParam("navigation.trace_csv"), "");
+  opt.host_timing_csv = getOrDeclare<std::string>(node, visualParam("debug.host_timing_csv"), "");
+  opt.visual_timing_csv = getOrDeclare<std::string>(node, visualParam("debug.visual_timing_csv"), "");
+  opt.color_submit_timing_csv = getOrDeclare<std::string>(node, visualParam("debug.color_submit_timing_csv"), "");
+
   opt.debug_texture_dump =
       opt.debug_enable && getOrDeclare<bool>(node, visualParam("debug.texture_dump"), false);
   opt.debug_timing = opt.debug_enable && getOrDeclare<bool>(node, visualParam("debug.timing"), false);
   opt.cpu_set = getOrDeclare<std::string>(node, visualParam("runtime.cpu_set"), "");
-  const bool inject = getOrDeclare<bool>(node, visualParam("inject"), false);
+  const bool inject = getOrDeclare<bool>(node, visualParam("inject"), true);
   const bool reinject = getOrDeclare<bool>(node, visualParam("update.reinject"), false);
   RCLCPP_INFO(node.get_logger(), "[LoadOptions] inject=%d reinject=%d", inject ? 1 : 0,
               reinject ? 1 : 0);
@@ -76,7 +126,25 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   }
 
   // ---- 前端 ----
+  opt.klt.backend = getOrDeclare<std::string>(node, visualParam("klt.backend"), "klt");
+  opt.klt.dis_preset = getOrDeclare<std::string>(node, visualParam("klt.dis_preset"), "medium");
+  opt.klt.patch_mode = getOrDeclare<std::string>(node, visualParam("klt.patch_mode"), "off");
+  opt.klt.patch_half_size = getOrDeclare<int>(node, visualParam("klt.patch_half_size"), 5);
+  opt.klt.patch_ncc_threshold = getOrDeclare<double>(node, visualParam("klt.patch_ncc_threshold"), 0.80);
+  opt.klt.patch_search_radius = getOrDeclare<int>(node, visualParam("klt.patch_search_radius"), 12);
+  opt.klt.patch_max_gap_frames = getOrDeclare<int>(node, visualParam("klt.patch_max_gap_frames"), 3);
+  opt.klt.patch_peak_margin = getOrDeclare<double>(node, visualParam("klt.patch_peak_margin"), 0.03);
+  opt.klt.long_term_fusion = getOrDeclare<bool>(node, visualParam("klt.long_term_fusion"), false);
+  opt.klt.long_term_window = getOrDeclare<int>(node, visualParam("klt.long_term_window"), 10);
+  opt.klt.long_term_fb_threshold = getOrDeclare<double>(node, visualParam("klt.long_term_fb_threshold"), 1.0);
+  opt.klt.long_term_agreement_px = getOrDeclare<double>(node, visualParam("klt.long_term_agreement_px"), 2.0);
+  opt.klt.long_term_weight = getOrDeclare<double>(node, visualParam("klt.long_term_weight"), 0.5);
   opt.klt.max_features = getOrDeclare<int>(node, visualParam("klt.max_features"), 150);
+  opt.window_ba.enabled = getOrDeclare<bool>(node, visualParam("window_ba.enabled"), false);
+  opt.window_ba.history_frames = getOrDeclare<int>(node, visualParam("window_ba.history_frames"), 10);
+  opt.window_ba.current_prior_sigma_trans_m = getOrDeclare<double>(node, visualParam("window_ba.current_sigma_trans_m"), 0.20);
+  opt.window_ba.current_prior_sigma_rot_deg = getOrDeclare<double>(node, visualParam("window_ba.current_sigma_rot_deg"), 2.0);
+  opt.window_ba.max_iterations = getOrDeclare<int>(node, visualParam("window_ba.max_iterations"), 20);
   opt.klt.pyramid_levels = getOrDeclare<int>(node, visualParam("klt.pyramid_levels"), 3);
   opt.klt.min_distance = getOrDeclare<double>(node, visualParam("klt.min_distance"), 10.0);
   opt.klt.fb_error_threshold = getOrDeclare<double>(node, visualParam("klt.fb_error_threshold"), 1.0);
@@ -107,6 +175,7 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.reproj.huber_delta = getOrDeclare<double>(node, visualParam("reproj.huber_delta"), 1.0);
   opt.reproj.min_constraints = getOrDeclare<int>(node, visualParam("reproj.min_constraints"), 8);
   opt.reproj.max_pixel_error = getOrDeclare<double>(node, visualParam("reproj.max_pixel_error"), 8.0);
+  opt.reproj.min_track_age = getOrDeclare<int>(node, visualParam("reproj.min_track_age"), 0);
   opt.reproj.sigma_pix = getOrDeclare<double>(node, visualParam("reproj.sigma_pix"), 1.5);
   opt.reproj.sigma_anchor = getOrDeclare<double>(node, visualParam("reproj.sigma_anchor"), 0.05);
   opt.reproj.use_lidar_covariance =
@@ -153,6 +222,8 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
 
   // ---- 彩色点云 ----
   opt.color_use_own_odom = getOrDeclare<bool>(node, visualParam("color.use_own_odom"), false);
+  opt.color_geometry_use_own_odom = getOrDeclare<bool>(
+      node, visualParam("color.geometry_use_own_odom"), false);
   opt.color_use_factor_pose =
       getOrDeclare<bool>(node, visualParam("color.use_factor_pose"), false);
   opt.color_tum_pose_source =
@@ -167,6 +238,8 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.photo_max_iter = getOrDeclare<int>(node, visualParam("color.photo_max_iter"), 6);
   opt.photo_ema_tau = getOrDeclare<double>(node, visualParam("color.photo_ema_tau"), 1.0);
   opt.photo_map_anchor = getOrDeclare<bool>(node, visualParam("color.photo_map_anchor"), false);
+  opt.photo_map_geometry =
+      getOrDeclare<bool>(node, visualParam("color.photo_map_geometry"), true);
   opt.photo_anchor_pcd = getOrDeclare<std::string>(node, visualParam("color.photo_anchor_pcd"), "");
   opt.texture_dump_dir = getOrDeclare<std::string>(node, visualParam("texture_dump.dir"), "");
   opt.texture_dump_stride = getOrDeclare<int>(node, visualParam("texture_dump.stride"), 0);
@@ -224,6 +297,10 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.color_pose_min_holdout_gain_px =
       getOrDeclare<double>(node, visualParam("color.feature_min_holdout_gain_px"), 0.25);
   opt.use_exposure_pose = getOrDeclare<bool>(node, visualParam("visual.use_exposure_pose"), true);
+  opt.require_exact_exposure_pose = getOrDeclare<bool>(
+      node, visualParam("visual.require_exact_exposure_pose"), true);
+  opt.wait_future_pose_s = getOrDeclare<double>(
+      node, visualParam("visual.wait_future_pose_s"), 0.25);
   opt.colorizer.sync.max_offset = getOrDeclare<double>(node, visualParam("color.sync_max_offset"), 0.02);
   opt.colorizer.sync.use_exposure_mid =
       getOrDeclare<bool>(node, visualParam("color.use_exposure_mid"), true);
@@ -312,6 +389,8 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
       getOrDeclare<bool>(node, visualParam("pcd.merge_highlight_into_colored"), false);
   // 每个彩色分片附带同编号的去畸变相机帧 frame_%05zu.jpg，默认开。
   opt.save_frame_jpg = getOrDeclare<bool>(node, visualParam("pcd.save_frame"), false);
+  opt.save_source_sweep_index =
+      getOrDeclare<bool>(node, visualParam("pcd.save_source_sweep_index"), true);
   // 未染色点云最近邻染色：退出时每个未染色点在彩色地图中找最近彩色点，
   // 半径内借其色、超界保留灰色，另存 super_livo_visual_a_nn_colored.pcd。
   opt.nn_color_transfer = getOrDeclare<bool>(node, visualParam("pcd.nn_color_transfer"), false);

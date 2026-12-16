@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -39,6 +40,8 @@
 #include <unistd.h>
 
 #include <cstring>
+#include <fstream>
+#include <iomanip>
 #include <string>
 
 #ifndef SUPER_LIVO_SURF_EXPERIMENT
@@ -62,6 +65,8 @@
 #include "super_livo_common/calibration_source.hpp"
 #include "super_livo_visual_a/image/hik_shm_image.hpp"
 #include "super_livo_visual_a/pipeline/visual_pipeline.hpp"
+#include "super_livo_visual_a/update/eskf_pose_observation.hpp"
+#include "super_livo_visual_a/update/eskf_injection_policy.hpp"
 #include "super_livo_visual_a/app/visual_pipeline_options.hpp"
 #include "super_livo_visual_a/utils/thread_tuning.hpp"
 
@@ -313,72 +318,582 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
     inject_sigma_pos_ = sigma_pos;
   }
 
+  void setInjectionPolicy(const superlivo_a::EskfInjectionPolicyOptions& options,
+                          const std::string& trace_csv,
+                          double sync_timeout_ms = 40.0) {
+    injection_policy_ = options;
+    injection_trace_path_ = trace_csv;
+    sync_timeout_ms_ = sync_timeout_ms;
+    inject_enable_ = options.mode != "off";
+    inject_max_dt_ = options.max_dt_sec;
+    if (!trace_csv.empty()) {
+      injection_trace_.open(trace_csv, std::ios::out | std::ios::trunc);
+      if (injection_trace_) {
+        injection_trace_ << std::setprecision(17)
+            << "host_stamp,candidate_stamp,frame,callback_index,trust_after,"
+               "trust_ok,need_converge,pose_ok,accepted,tracked,constraints,"
+               "rmse_px,condition,degeneracy,degen_valid,nav_apply,holdout_n,"
+               "holdout_before,holdout_after,holdout_pass,rot_step,pos_step,"
+               "cov_rot_max,cov_pos_max,age,interval,info_ratio,sigma_rot,"
+               "sigma_pos,allowed,applied,reason,holdout_detail,update_detail,"
+               "solved_dx_norm,obs_iters,res0_rot,res0_pos,res1_rot,res1_pos,"
+               "p_before_x,p_before_y,p_before_z,p_after_x,p_after_y,p_after_z,"
+               "p_target_x,p_target_y,p_target_z,v_before,v_after,"
+               "bg_before,bg_after,ba_before,ba_after,geometric_holdout_n,"
+               "geometric_holdout_before,geometric_holdout_after,"
+               "geometric_holdout_improved_frac,geometric_holdout_median_gain,"
+               "klt_rejected_fb,depth_valid,reproj_candidates,reproj_pixel_rejected,"
+               "spread,bias_px,H_eig_min,H_eig_max,holdout_grid_cells,"
+               "solve_grid_cells,holdout_grid_max_frac,holdout_grid_entropy,"
+               "pixel_outlier_ratio\n";
+      }
+    }
+    if (options.mode == "staged" && !trace_csv.empty()) {
+      const std::string sync_path = trace_csv + ".sync.csv";
+      sync_trace_.open(sync_path, std::ios::out | std::ios::trunc);
+      if (sync_trace_) {
+        sync_trace_ << std::setprecision(17)
+            << "frame,scan_stamp,image_stamp,wait_ms,reason,completed,"
+               "candidate_ready,update_accepted,policy_allowed,applied,"
+               "first_odom,second_odom,offset_ns,trust_after,trust_ok,"
+               "map_pause,lost,rot_step,pos_step\n";
+      }
+    }
+  }
+
+  /// Called by VisualPipeline's worker after final correction limiting.
+  void onInjectionCandidate(const superlivo_a::FactorSnapshot& snapshot) {
+    if (injection_policy_.mode == "off") return;
+    std::lock_guard<std::mutex> lk(candidate_mutex_);
+    latest_candidate_ = snapshot;
+    have_candidate_ = true;
+  }
+
+ public:
+  /// Called by the app timer around process(); diagnostics only.
+  void recordProcessFrameTiming(double total_ms) { recordProcessFrame(total_ms); }
+
  protected:
   /// 每帧雷达观测之后调用：若有未被消费的视觉修正且时间差在窗口内，
   /// 以绝对扰动观测的形式写回 ESKF。
   void ExternalObserve() override {
-    if (!inject_enable_) {
+    if (!inject_enable_) return;
+    if (injection_policy_.mode == "staged") {
+      externalObserveStaged();
       return;
     }
-    static std::atomic<std::uint64_t> n_call{0}, n_empty{0}, n_stale{0}, n_apply{0};
-    const auto call = n_call.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (injection_policy_.mode != "legacy") {
+      externalObservePolicy();
+      return;
+    }
+    externalObserveLegacy();
+  }
+
+  void externalObserveLegacy() {
+    const auto external_start = std::chrono::steady_clock::now();
+    // SuperLIO currently calls this hook both after Observe() and after the
+    // trust/map-write decision. A consumes at most once per process frame.
+    const std::uint64_t frame = static_cast<std::uint64_t>(std::max(0, frame_num_));
+    if (frame == last_inject_frame_) return;
+    last_inject_frame_ = frame;
     auto* pipeline = pipeline_.load();
-    if (pipeline == nullptr) {
-      return;
-    }
+    if (pipeline == nullptr) return;
     double stamp = 0.0;
     Eigen::Matrix4d T_delta = Eigen::Matrix4d::Identity();
-    if (!pipeline->takeCorrection(stamp, T_delta)) {
-      n_empty.fetch_add(1, std::memory_order_relaxed);
+    if (!pipeline->takeCorrection(stamp, T_delta)) return;
+    if (!superlivo_a::EskfPoseObservation::timeAllowed(
+            stamp, eskf()->GetTime(), inject_max_dt_)) {
       return;
     }
-    const double age = eskf()->GetTime() - stamp;
-    if (std::abs(age) > inject_max_dt_) {
-      n_stale.fetch_add(1, std::memory_order_relaxed);
+    last_injected_frame_ = frame;
+    applyPoseDelta(T_delta, inject_sigma_rot_, inject_sigma_pos_);
+    last_external_ms_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - external_start).count();
+  }
+
+  void externalObserveStaged() {
+    const auto external_start = std::chrono::steady_clock::now();
+    const std::uint64_t frame = static_cast<std::uint64_t>(std::max(0, frame_num_));
+    if (frame != policy_frame_) {
+      policy_frame_ = frame;
+      policy_frame_calls_ = 0;
+      staged_trace_ = StagedCommitTrace{};
+      staged_trace_.frame = frame;
+    }
+    ++policy_frame_calls_;
+    const bool trust_after = policy_frame_calls_ >= 2;
+    if (trust_after) {
+      staged_trace_.trust_after = true;
+      staged_trace_.trust_ok = !lost_ && !map_pause_frame_;
+      staged_trace_.map_pause = map_pause_frame_;
+      staged_trace_.lost = lost_;
+      writeSyncTrace();
+      last_external_ms_ = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - external_start).count();
       return;
     }
-    n_apply.fetch_add(1, std::memory_order_relaxed);
-    if (call % 50 == 0) {
-      RCLCPP_INFO(rclcpp::get_logger("inject"),
-                  "[Inject] 雷达帧=%lu 注入=%lu 无修正=%lu 超时窗=%lu (dt=%.3f)",
-                  static_cast<unsigned long>(call),
-                  static_cast<unsigned long>(n_apply.load()),
-                  static_cast<unsigned long>(n_empty.load()),
-                  static_cast<unsigned long>(n_stale.load()), age);
+
+    staged_trace_.scan_stamp = eskf() ? eskf()->GetTime() : 0.0;
+    auto* pipeline = pipeline_.load();
+    if (pipeline == nullptr || !eskf()) {
+      // No early revision was published: let Output() emit the normal one.
+      output_publish_odom_ = true;
+      output_odom_offset_ns_ = 0;
+      staged_trace_.reason = "pipeline-unavailable";
+      staged_trace_.first_odom = false;
+      last_external_ms_ = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - external_start).count();
+      return;
     }
+
+    // Publish the immediate LIO revision before bounded visual waiting. The
+    // queued Output() revision is suppressed unless a visual update is applied.
+    data_wrapper_->pub_odom(eskf()->GetNavState(), eskf()->GetDynamicState().w, 0);
+    staged_trace_.first_odom = true;
+    output_publish_odom_ = false;
+    output_odom_offset_ns_ = 0;
+
+    if (lost_ || map_pause_frame_) {
+      staged_trace_.reason = "pretrust-lost-or-paused";
+      last_external_ms_ = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - external_start).count();
+      return;
+    }
+
+    Eigen::Matrix4d T_lio = Eigen::Matrix4d::Identity();
+    const auto state = eskf()->GetSysState();
+    T_lio.block<3, 3>(0, 0) = state.R.R_.cast<double>();
+    T_lio.block<3, 1>(0, 3) = state.p.cast<double>();
+    superlivo_a::VisualPipeline::SyncCommitRequest request;
+    request.frame = frame;
+    request.scan_stamp = staged_trace_.scan_stamp;
+    request.T_wl_lio = T_lio;
+    const auto wait_start = std::chrono::steady_clock::now();
+    auto result = pipeline->requestSyncVisualCommit(request, sync_timeout_ms_);
+    staged_trace_.wait_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - wait_start).count();
+    staged_trace_.reason = result.reason;
+    staged_trace_.completed = result.completed;
+    staged_trace_.candidate_ready = result.candidate;
+    staged_trace_.image_stamp = result.image_stamp;
+
+    if (!result.completed || !result.candidate) {
+      last_external_ms_ = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - external_start).count();
+      return;
+    }
+    const auto& candidate_snapshot = result.snapshot;
+    staged_trace_.update_accepted =
+        candidate_snapshot.diagnostics.update_accepted == 1;
+
+    superlivo_a::EskfInjectionCandidate input;
+    input.stamp = candidate_snapshot.diagnostics.pose_stamp;
+    if (!std::isfinite(input.stamp))
+      input.stamp = candidate_snapshot.diagnostics.image_exposure_stamp;
+    if (!std::isfinite(input.stamp)) input.stamp = candidate_snapshot.exposure_stamp;
+    input.host_stamp = staged_trace_.scan_stamp;
+    input.last_inject_stamp = last_injected_stamp_;
+    input.frame = frame;
+    input.last_inject_frame = last_injected_frame_;
+    input.trust_after = false;
+    input.trust_ok = true;  // pre-Trust state was checked above
+    input.need_converge = eskf()->NeedConverge();
+    input.esKF_ready = true;
+    input.pose_ok = candidate_snapshot.diagnostics.pose_ok == 1;
+    input.update_accepted = staged_trace_.update_accepted;
+    input.finite_dx = candidate_snapshot.diagnostics.dx_rot_rad >= 0.0 &&
+                      candidate_snapshot.diagnostics.dx_pos_m >= 0.0 &&
+                      std::isfinite(candidate_snapshot.diagnostics.dx_rot_rad) &&
+                      std::isfinite(candidate_snapshot.diagnostics.dx_pos_m);
+    input.finite_pose_target = candidate_snapshot.T_wl.allFinite() &&
+                               candidate_snapshot.T_wl_corrected.allFinite();
+    input.tracked = candidate_snapshot.diagnostics.tracked;
+    input.constraints = candidate_snapshot.diagnostics.constraint_count;
+    input.klt_rejected_fb = candidate_snapshot.diagnostics.klt_rejected_fb;
+    input.depth_valid = candidate_snapshot.diagnostics.depth_valid;
+    input.reprojection_candidates = candidate_snapshot.diagnostics.reprojection_candidates;
+    input.reprojection_rejected_pixel = candidate_snapshot.diagnostics.reprojection_rejected_pixel;
+    input.pixel_outlier_ratio = superlivo_a::reprojectionPixelOutlierRatio(
+        input.reprojection_candidates, input.reprojection_rejected_pixel);
+    input.spread = candidate_snapshot.diagnostics.spread;
+    input.bias_px = candidate_snapshot.diagnostics.bias_px;
+    input.H_eig_min = candidate_snapshot.diagnostics.H_eig_min;
+    input.H_eig_max = candidate_snapshot.diagnostics.H_eig_max;
+    input.holdout_grid_cells = candidate_snapshot.diagnostics.holdout_grid_cells;
+    input.solve_grid_cells = candidate_snapshot.diagnostics.solve_grid_cells;
+    input.holdout_grid_max_frac = candidate_snapshot.diagnostics.holdout_grid_max_frac;
+    input.holdout_grid_entropy = candidate_snapshot.diagnostics.holdout_grid_entropy;
+    input.rmse_px = candidate_snapshot.diagnostics.rmse;
+    input.condition = candidate_snapshot.diagnostics.condition;
+    input.degeneracy = candidate_snapshot.diagnostics.degeneracy;
+    input.degeneracy_valid = candidate_snapshot.diagnostics.degeneracy_valid == 1;
+    input.navigation_apply_allowed =
+        candidate_snapshot.diagnostics.navigation_apply_allowed;
+    input.holdout_count = std::max(0, candidate_snapshot.diagnostics.holdout_count);
+    input.holdout_before_rmse = candidate_snapshot.diagnostics.holdout_before_rmse;
+    input.holdout_after_rmse = candidate_snapshot.diagnostics.holdout_after_rmse;
+    input.holdout_passed = candidate_snapshot.diagnostics.holdout_passed == 1;
+    input.geometric_holdout_count =
+        std::max(0, candidate_snapshot.diagnostics.geometric_holdout_count);
+    input.geometric_holdout_before_rmse =
+        candidate_snapshot.diagnostics.geometric_holdout_before_rmse_px;
+    input.geometric_holdout_after_rmse =
+        candidate_snapshot.diagnostics.geometric_holdout_after_rmse_px;
+    input.geometric_holdout_improved_frac =
+        candidate_snapshot.diagnostics.geometric_holdout_improved_frac;
+    input.geometric_holdout_median_gain_px =
+        candidate_snapshot.diagnostics.geometric_holdout_median_gain_px;
+    input.rot_step_rad = std::max(0.0, candidate_snapshot.diagnostics.dx_rot_rad);
+    input.pos_step_m = std::max(0.0, candidate_snapshot.diagnostics.dx_pos_m);
+    const auto p_rot = eskf()->GetCovDiagRot();
+    const auto p_pos = eskf()->GetCovDiagPV();
+    input.covariance_rot = p_rot.cast<double>();
+    input.covariance_pos = p_pos.head<3>().cast<double>();
+
+    auto policy = injection_policy_;
+    // Staged commits necessarily precede checkPoseTrust. All other admission
+    // conditions remain exactly as configured; final Trust is traced separately.
+    policy.mode = "gated";
+    policy.require_trust_after = false;
+    policy.require_trust_ok = false;
+    const auto decision = evaluateEskfInjectionPolicy(policy, input);
+    staged_trace_.policy_allowed = decision.allowed;
+    staged_trace_.rot_step = input.rot_step_rad;
+    staged_trace_.pos_step = input.pos_step_m;
+
+    bool applied = false;
+    if (decision.allowed && !injection_policy_.diagnostic_only) {
+      const Eigen::Matrix4d T_delta =
+          candidate_snapshot.T_wl_corrected * candidate_snapshot.T_wl.inverse();
+      if (T_delta.allFinite()) {
+        PoseUpdateDebug update_debug;
+        applyPoseDelta(T_delta, decision.rot_sigma_rad, decision.pos_sigma_m,
+                       &update_debug);
+        last_pose_debug_ = update_debug;
+        last_injected_frame_ = frame;
+        last_injected_stamp_ = staged_trace_.scan_stamp;
+        applied = true;
+        // Publish both revisions synchronously from the same process thread.
+        // Leaving the second one to OutputThread can reorder DDS arrivals and
+        // adds avoidable queue delay before downstream navigation sees it.
+        data_wrapper_->pub_odom(eskf()->GetNavState(),
+                                eskf()->GetDynamicState().w, 1);
+        output_publish_odom_ = false;
+        output_odom_offset_ns_ = 0;
+        staged_trace_.second_odom = true;
+        staged_trace_.offset_ns = 1;
+      }
+    }
+    staged_trace_.applied = applied;
+    writeInjectionTrace(candidate_snapshot, input, decision, false, applied,
+                        applied ? &last_pose_debug_ : nullptr);
+    last_external_ms_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - external_start).count();
+  }
+
+  void externalObservePolicy() {
+    const auto external_start = std::chrono::steady_clock::now();
+    const std::uint64_t frame = static_cast<std::uint64_t>(std::max(0, frame_num_));
+    const double host_stamp = eskf() ? eskf()->GetTime() : 0.0;
+    bool trust_after = false;
+    if (frame != policy_frame_) {
+      policy_frame_ = frame;
+      policy_frame_calls_ = 0;
+    }
+    ++policy_frame_calls_;
+    // Super-LIO calls ExternalObserve twice around checkPoseTrust.  The first
+    // call is before Trust; the second is after its map-freeze decision.  If
+    // a future core revision changes that sequence, traces will expose a
+    // missing post-Trust callback instead of silently changing phase.
+    trust_after = policy_frame_calls_ >= 2;
+
+    superlivo_a::FactorSnapshot candidate;
+    bool have = false;
+    {
+      std::lock_guard<std::mutex> lk(candidate_mutex_);
+      if (have_candidate_) {
+        candidate = latest_candidate_;
+        have = true;
+        // Keep every policy candidate through the pre-Trust callback so the
+        // second (post-Trust) call can evaluate and consume it.  Legacy does
+        // not use this queue.  A missing second call leaves evidence in the
+        // pre-Trust trace and eventually rejects the aging candidate.
+        if (trust_after) have_candidate_ = false;
+      }
+    }
+    if (!have) return;
+    if (candidate.sequence == policy_evaluated_sequence_ && trust_after) return;
+    if (trust_after) policy_evaluated_sequence_ = candidate.sequence;
+
+    superlivo_a::EskfInjectionCandidate input;
+    input.stamp = candidate.diagnostics.pose_stamp;
+    if (!std::isfinite(input.stamp))
+      input.stamp = candidate.diagnostics.image_exposure_stamp;
+    if (!std::isfinite(input.stamp)) input.stamp = candidate.exposure_stamp;
+    input.host_stamp = host_stamp;
+    input.last_inject_stamp = last_injected_stamp_;
+    input.frame = frame;
+    input.last_inject_frame = last_injected_frame_;
+    input.trust_after = trust_after;
+    input.trust_ok = !lost_ && !map_pause_frame_;
+    input.need_converge = eskf()->NeedConverge();
+    input.esKF_ready = eskf() != nullptr;
+    input.pose_ok = candidate.diagnostics.pose_ok == 1;
+    input.update_accepted = candidate.diagnostics.update_accepted == 1;
+    input.finite_dx = candidate.diagnostics.dx_rot_rad >= 0.0 &&
+                      candidate.diagnostics.dx_pos_m >= 0.0 &&
+                      std::isfinite(candidate.diagnostics.dx_rot_rad) &&
+                      std::isfinite(candidate.diagnostics.dx_pos_m);
+    input.finite_pose_target = candidate.T_wl.allFinite() &&
+                               candidate.T_wl_corrected.allFinite();
+    input.tracked = candidate.diagnostics.tracked;
+    input.constraints = candidate.diagnostics.constraint_count;
+    input.klt_rejected_fb = candidate.diagnostics.klt_rejected_fb;
+    input.depth_valid = candidate.diagnostics.depth_valid;
+    input.reprojection_candidates = candidate.diagnostics.reprojection_candidates;
+    input.reprojection_rejected_pixel = candidate.diagnostics.reprojection_rejected_pixel;
+    input.pixel_outlier_ratio = superlivo_a::reprojectionPixelOutlierRatio(
+        input.reprojection_candidates, input.reprojection_rejected_pixel);
+    input.spread = candidate.diagnostics.spread;
+    input.bias_px = candidate.diagnostics.bias_px;
+    input.H_eig_min = candidate.diagnostics.H_eig_min;
+    input.H_eig_max = candidate.diagnostics.H_eig_max;
+    input.holdout_grid_cells = candidate.diagnostics.holdout_grid_cells;
+    input.solve_grid_cells = candidate.diagnostics.solve_grid_cells;
+    input.holdout_grid_max_frac = candidate.diagnostics.holdout_grid_max_frac;
+    input.holdout_grid_entropy = candidate.diagnostics.holdout_grid_entropy;
+    input.rmse_px = candidate.diagnostics.rmse;
+    input.condition = candidate.diagnostics.condition;
+    input.degeneracy = candidate.diagnostics.degeneracy;
+    input.degeneracy_valid = candidate.diagnostics.degeneracy_valid == 1;
+    input.navigation_apply_allowed =
+        candidate.diagnostics.navigation_apply_allowed;
+    input.holdout_count = std::max(0, candidate.diagnostics.holdout_count);
+    input.holdout_before_rmse = candidate.diagnostics.holdout_before_rmse;
+    input.holdout_after_rmse = candidate.diagnostics.holdout_after_rmse;
+    input.holdout_passed = candidate.diagnostics.holdout_passed == 1;
+    input.geometric_holdout_count =
+        std::max(0, candidate.diagnostics.geometric_holdout_count);
+    input.geometric_holdout_before_rmse =
+        candidate.diagnostics.geometric_holdout_before_rmse_px;
+    input.geometric_holdout_after_rmse =
+        candidate.diagnostics.geometric_holdout_after_rmse_px;
+    input.geometric_holdout_improved_frac =
+        candidate.diagnostics.geometric_holdout_improved_frac;
+    input.geometric_holdout_median_gain_px =
+        candidate.diagnostics.geometric_holdout_median_gain_px;
+    input.rot_step_rad = std::max(0.0, candidate.diagnostics.dx_rot_rad);
+    input.pos_step_m = std::max(0.0, candidate.diagnostics.dx_pos_m);
+    const auto p_rot = eskf()->GetCovDiagRot();
+    const auto p_pos = eskf()->GetCovDiagPV();
+    input.covariance_rot = p_rot.cast<double>();
+    input.covariance_pos = p_pos.head<3>().cast<double>();
+
+    const auto decision = evaluateEskfInjectionPolicy(injection_policy_, input);
+    bool applied = false;
+    if (decision.allowed && injection_policy_.mode == "gated" &&
+        !injection_policy_.diagnostic_only) {
+      const Eigen::Matrix4d& T_solve = candidate.T_wl;
+      const Eigen::Matrix4d& T_target = candidate.T_wl_corrected;
+      const Eigen::Matrix4d T_delta = T_target * T_solve.inverse();
+      if (T_delta.allFinite()) {
+        PoseUpdateDebug update_debug;
+        applyPoseDelta(T_delta, decision.rot_sigma_rad, decision.pos_sigma_m,
+                       &update_debug);
+        last_pose_debug_ = update_debug;
+        last_injected_frame_ = frame;
+        last_injected_stamp_ = host_stamp;
+        applied = true;
+      }
+    }
+    writeInjectionTrace(candidate, input, decision, trust_after, applied,
+                        applied ? &last_pose_debug_ : nullptr);
+    last_external_ms_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - external_start).count();
+  }
+
+  struct StagedCommitTrace {
+    std::uint64_t frame{0};
+    double scan_stamp{0.0};
+    double image_stamp{0.0};
+    double wait_ms{0.0};
+    std::string reason{"not-requested"};
+    bool completed{false};
+    bool candidate_ready{false};
+    bool update_accepted{false};
+    bool policy_allowed{false};
+    bool applied{false};
+    bool first_odom{false};
+    bool second_odom{false};
+    std::int64_t offset_ns{0};
+    bool trust_after{false};
+    bool trust_ok{false};
+    bool map_pause{false};
+    bool lost{false};
+    double rot_step{0.0};
+    double pos_step{0.0};
+  };
+
+  void writeSyncTrace() {
+    if (!sync_trace_) return;
+    const auto& t = staged_trace_;
+    sync_trace_ << std::setprecision(17)
+        << t.frame << ',' << t.scan_stamp << ',' << t.image_stamp << ','
+        << t.wait_ms << ",\"" << t.reason << "\"," << t.completed << ','
+        << t.candidate_ready << ',' << t.update_accepted << ','
+        << t.policy_allowed << ',' << t.applied << ',' << t.first_odom << ','
+        << t.second_odom << ',' << t.offset_ns << ',' << t.trust_after << ','
+        << t.trust_ok << ',' << t.map_pause << ',' << t.lost << ','
+        << t.rot_step << ',' << t.pos_step << '\n';
+    sync_trace_.flush();
+  }
+
+  struct PoseUpdateDebug {
+    double initial_rot_norm{0.0};
+    double initial_pos_norm{0.0};
+    double final_rot_norm{0.0};
+    double final_pos_norm{0.0};
+    int iterations{0};
+    Eigen::Vector3d p_before{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d p_after{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d v_before{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d v_after{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d bg_before{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d bg_after{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d ba_before{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d ba_after{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d p_target{Eigen::Vector3d::Zero()};
+  };
+
+  void applyPoseDelta(const Eigen::Matrix4d& T_delta, double srot, double spos,
+                      PoseUpdateDebug* debug = nullptr) {
     const Eigen::Matrix3d Rd = T_delta.block<3, 3>(0, 0);
     const Eigen::Vector3d td = T_delta.block<3, 1>(0, 3);
-    const double srot = inject_sigma_rot_;
-    const double spos = inject_sigma_pos_;
-    // ESKF 的误差状态约定：R ← R·Exp(δθ)、p ← p + δp（右扰动 + 世界系平移）。
-    // 首轮状态为 T_ref，固定目标为 T_target = T_delta·T_ref。每次迭代必须
-    // 重新计算当前状态到该固定目标的剩余误差；若复用首轮 r，迭代器会把同一
-    // 个 Rd/td 反复施加到新状态（真实 ESKF 4/8 次迭代测试已复现该发散）。
     const float sr2 = static_cast<float>(srot * srot);
     const float sp2 = static_cast<float>(spos * spos);
     BASIC::M6 V = BASIC::M6::Zero();
     V.block<3, 3>(0, 0) = Eigen::Matrix3f::Identity() * sr2;
     V.block<3, 3>(3, 3) = Eigen::Matrix3f::Identity() * sp2;
     const BASIC::M6 Vinv = V.inverse();
-    bool target_ready = false;
-    Eigen::Matrix3d R_target = Eigen::Matrix3d::Identity();
-    Eigen::Vector3d p_target = Eigen::Vector3d::Zero();
+    // Fix the observation target across ESKF iterations. Recomputing it from
+    // the evolving state repeatedly applied the same correction and diverged.
+    superlivo_a::EskfPoseObservation observation;
+    observation.reset(Rd, td);
+    if (debug) {
+      const auto s = eskf()->GetSysState();
+      debug->p_before = s.p.cast<double>();
+      debug->v_before = s.v.cast<double>();
+      debug->bg_before = s.bg.cast<double>();
+      debug->ba_before = s.ba.cast<double>();
+    }
     eskf()->UpdateObserve([&](const LI2Sup::ESKF::KFState& kf_state,
                               BASIC::M6& HTVH, BASIC::V6& HTVr) {
-      const Eigen::Matrix3d R = kf_state.pose.R().cast<double>();
-      const Eigen::Vector3d p = kf_state.pose.t().cast<double>();
-      if (!target_ready) {
-        R_target = Rd * R;
-        p_target = Rd * p + td;
-        target_ready = true;
+      Eigen::Matrix<double, 6, 1> residual;
+      Eigen::Matrix<double, 6, 6> A;
+      observation.observe(kf_state.pose.R().cast<double>(),
+                          kf_state.pose.t().cast<double>(), residual, A);
+      if (debug) {
+        if (debug->iterations == 0) {
+          debug->initial_rot_norm = residual.head<3>().norm();
+          debug->initial_pos_norm = residual.tail<3>().norm();
+        }
+        debug->final_rot_norm = residual.head<3>().norm();
+        debug->final_pos_norm = residual.tail<3>().norm();
+        ++debug->iterations;
+        debug->p_target = observation.p_target();
       }
-      Eigen::AngleAxisd aa(R.transpose() * R_target);
-      Eigen::Matrix<double, 6, 1> residual = Eigen::Matrix<double, 6, 1>::Zero();
-      residual.head<3>() = aa.angle() * aa.axis();
-      residual.tail<3>() = p_target - p;
-      HTVH = Vinv;
-      HTVr = Vinv * residual.cast<float>();
+      const Eigen::Matrix<double, 6, 6> Vinv_d = Vinv.cast<double>();
+      HTVH = (A.transpose() * Vinv_d * A).cast<float>();
+      HTVr = (A.transpose() * Vinv_d * residual).cast<float>();
     });
+    if (debug) {
+      const auto s = eskf()->GetSysState();
+      debug->p_after = s.p.cast<double>();
+      debug->v_after = s.v.cast<double>();
+      debug->bg_after = s.bg.cast<double>();
+      debug->ba_after = s.ba.cast<double>();
+    }
+  }
+
+  void writeInjectionTrace(
+      const superlivo_a::FactorSnapshot& snapshot,
+      const superlivo_a::EskfInjectionCandidate& c,
+      const superlivo_a::EskfInjectionDecision& d,
+      bool trust_after, bool applied, const PoseUpdateDebug* debug = nullptr) {
+    if (!injection_trace_) return;
+    const auto nan = [](double v) {
+      return std::isfinite(v) ? v : std::numeric_limits<double>::quiet_NaN();
+    };
+    injection_trace_ << std::setprecision(17)
+        << c.host_stamp << ',' << c.stamp << ',' << c.frame << ','
+        << policy_frame_calls_ << ',' << trust_after << ',' << c.trust_ok << ','
+        << c.need_converge << ',' << c.pose_ok << ',' << c.update_accepted << ','
+        << c.tracked << ',' << c.constraints << ',' << nan(c.rmse_px) << ','
+        << nan(c.condition) << ',' << nan(c.degeneracy) << ','
+        << c.degeneracy_valid << ',' << c.navigation_apply_allowed << ','
+        << c.holdout_count << ','
+        << nan(c.holdout_before_rmse) << ',' << nan(c.holdout_after_rmse) << ','
+        << c.holdout_passed << ',' << c.rot_step_rad << ',' << c.pos_step_m << ','
+        << c.covariance_rot.maxCoeff() << ',' << c.covariance_pos.maxCoeff() << ','
+        << d.age_sec << ',' << d.interval_sec << ',' << d.info_ratio_effective << ','
+        << d.rot_sigma_rad << ',' << d.pos_sigma_m << ',' << d.allowed << ','
+        << applied << ",\"" << d.reason << "\",\""
+        << snapshot.diagnostics.holdout_reason << "\",\""
+        << snapshot.diagnostics.update_rejection_reason << "\","
+        << nan(snapshot.diagnostics.solved_dx_norm) << ','
+        << (debug ? debug->iterations : 0) << ','
+        << (debug ? debug->initial_rot_norm : 0.0) << ','
+        << (debug ? debug->initial_pos_norm : 0.0) << ','
+        << (debug ? debug->final_rot_norm : 0.0) << ','
+        << (debug ? debug->final_pos_norm : 0.0) << ','
+        << (debug ? debug->p_before.x() : 0.0) << ','
+        << (debug ? debug->p_before.y() : 0.0) << ','
+        << (debug ? debug->p_before.z() : 0.0) << ','
+        << (debug ? debug->p_after.x() : 0.0) << ','
+        << (debug ? debug->p_after.y() : 0.0) << ','
+        << (debug ? debug->p_after.z() : 0.0) << ','
+        << (debug ? debug->p_target.x() : 0.0) << ','
+        << (debug ? debug->p_target.y() : 0.0) << ','
+        << (debug ? debug->p_target.z() : 0.0) << ','
+        << (debug ? debug->v_before.norm() : 0.0) << ','
+        << (debug ? debug->v_after.norm() : 0.0) << ','
+        << (debug ? debug->bg_before.norm() : 0.0) << ','
+        << (debug ? debug->bg_after.norm() : 0.0) << ','
+        << (debug ? debug->ba_before.norm() : 0.0) << ','
+        << (debug ? debug->ba_after.norm() : 0.0) << ','
+        << c.geometric_holdout_count << ','
+        << nan(c.geometric_holdout_before_rmse) << ','
+        << nan(c.geometric_holdout_after_rmse) << ','
+        << nan(c.geometric_holdout_improved_frac) << ','
+        << nan(c.geometric_holdout_median_gain_px) << ','
+        << c.klt_rejected_fb << ',' << c.depth_valid << ','
+        << c.reprojection_candidates << ',' << c.reprojection_rejected_pixel << ','
+        << nan(c.spread) << ',' << nan(c.bias_px) << ','
+        << nan(c.H_eig_min) << ',' << nan(c.H_eig_max) << ','
+        << c.holdout_grid_cells << ',' << c.solve_grid_cells << ','
+        << nan(c.holdout_grid_max_frac) << ','
+        << nan(c.holdout_grid_entropy) << ','
+        << nan(c.pixel_outlier_ratio) << '\n';
+    injection_trace_.flush();
+    (void)snapshot;
+  }
+
+  double consumeLastExternalMs() {
+    const double value = last_external_ms_;
+    last_external_ms_ = 0.0;
+    return value;
+  }
+
+  void recordProcessFrame(double total_ms) {
+    const std::uint64_t frame = static_cast<std::uint64_t>(frame_num_);
+    if (frame == last_timed_frame_) return;  // empty process() poll, not a new LIO frame
+    last_timed_frame_ = frame;
+    auto* pipeline = pipeline_.load();
+    if (pipeline == nullptr) return;
+    const double stamp = eskf() ? eskf()->GetTime() : 0.0;
+    pipeline->recordHostFrameTiming(stamp, total_ms, consumeLastExternalMs(),
+                                    last_injected_frame_ ==
+                                        static_cast<std::uint64_t>(frame_num_));
   }
   void onLioOutput(const OutputData& data) override {
     auto* pipeline = pipeline_.load();
@@ -481,9 +996,27 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
   std::shared_ptr<ClockOffsetCalib> calib_;
   bool clock_calib_en_{true};
   bool inject_enable_{false};
+  std::uint64_t last_inject_frame_{std::numeric_limits<std::uint64_t>::max()};
   double inject_max_dt_{0.15};
   double inject_sigma_rot_{0.0017};  ///< 0.1°
   double inject_sigma_pos_{0.005};   ///< 5 mm
+  double last_external_ms_{0.0};
+  std::uint64_t last_injected_frame_{std::numeric_limits<std::uint64_t>::max()};
+  double last_injected_stamp_{-1.0};
+  superlivo_a::EskfInjectionPolicyOptions injection_policy_;
+  std::string injection_trace_path_;
+  std::ofstream injection_trace_;
+  std::ofstream sync_trace_;
+  double sync_timeout_ms_{40.0};
+  StagedCommitTrace staged_trace_;
+  std::mutex candidate_mutex_;
+  superlivo_a::FactorSnapshot latest_candidate_;
+  bool have_candidate_{false};
+  std::uint64_t policy_frame_{std::numeric_limits<std::uint64_t>::max()};
+  int policy_frame_calls_{0};
+  std::uint64_t policy_evaluated_sequence_{0};
+  PoseUpdateDebug last_pose_debug_;
+  std::uint64_t last_timed_frame_{std::numeric_limits<std::uint64_t>::max()};
 
  public:
   void setClockCalibEnabled(bool en) { clock_calib_en_ = en; }
@@ -862,13 +1395,79 @@ int runApp(int argc, char** argv) {
     clock_calib = std::make_shared<ClockOffsetCalib>(50, 0.9);
     lio->setClockCalib(clock_calib);
   }
-  // 视觉修正写回 ESKF（默认关；打开后修正会改变 LIO 主干与建图位姿）。
-  const bool inject_enabled = getOrDeclare<bool>(*wrapper, vp("inject"), false);
+  // Staged visual pose observations are the default LIVO output path. Pure
+  // LIO, reinject-only and diagnostic runs must explicitly set inject=false.
+  const bool inject_enabled = getOrDeclare<bool>(*wrapper, vp("inject"), true);
+  superlivo_a::EskfInjectionPolicyOptions injection_policy;
+  const std::string injection_mode = getOrDeclare<std::string>(
+      *wrapper, vp("inject.mode"), inject_enabled ? "staged" : "off");
+  if (!superlivo_a::injectionPolicyModeValid(injection_mode)) {
+    throw std::invalid_argument("unknown inject.mode=" + injection_mode);
+  }
+  injection_policy.mode = inject_enabled ? injection_mode : "off";
+  injection_policy.max_dt_sec =
+      getOrDeclare<double>(*wrapper, vp("inject_max_dt"), 0.15);
+  injection_policy.future_tolerance_sec =
+      getOrDeclare<double>(*wrapper, vp("inject.future_tolerance_sec"), 0.005);
+  injection_policy.min_interval_sec =
+      getOrDeclare<double>(*wrapper, vp("inject.min_interval_sec"), 0.20);
+  injection_policy.min_tracked =
+      getOrDeclare<int>(*wrapper, vp("inject.min_tracked"), 40);
+  injection_policy.min_constraints =
+      getOrDeclare<int>(*wrapper, vp("inject.min_constraints"), 40);
+  injection_policy.max_rmse_px =
+      getOrDeclare<double>(*wrapper, vp("inject.max_rmse_px"), 8.0);
+  injection_policy.max_condition =
+      getOrDeclare<double>(*wrapper, vp("inject.max_condition"), 1.0e8);
+  injection_policy.max_pixel_outlier_ratio =
+      getOrDeclare<double>(*wrapper, vp("inject.max_pixel_outlier_ratio"), 1.0);
+  injection_policy.require_holdout =
+      getOrDeclare<bool>(*wrapper, vp("inject.require_holdout"), true);
+  injection_policy.min_holdout_blocks =
+      getOrDeclare<int>(*wrapper, vp("inject.min_holdout_blocks"), 6);
+  // The same value is copied into pipeline navigation options below, so the
+  // holdout evaluator does not silently retain a different early-return gate.
+  injection_policy.max_holdout_rmse_px =
+      getOrDeclare<double>(*wrapper, vp("inject.max_holdout_rmse_px"), 8.0);
+  injection_policy.max_holdout_worsen_ratio =
+      getOrDeclare<double>(*wrapper, vp("inject.max_holdout_worsen_ratio"), 0.10);
+  injection_policy.require_navigation_apply =
+      getOrDeclare<bool>(*wrapper, vp("inject.require_navigation_apply"), true);
+  injection_policy.require_eskf_converged =
+      getOrDeclare<bool>(*wrapper, vp("inject.require_eskf_converged"), true);
+  injection_policy.diagnostic_only =
+      getOrDeclare<bool>(*wrapper, vp("inject.diagnostic_only"), false);
+  injection_policy.require_lidar_degraded =
+      getOrDeclare<bool>(*wrapper, vp("inject.require_lidar_degraded"), true);
+  injection_policy.min_degeneracy =
+      getOrDeclare<double>(*wrapper, vp("inject.min_degeneracy"), 0.30);
+  injection_policy.max_rot_step_rad =
+      getOrDeclare<double>(*wrapper, vp("inject.max_rot_step_deg"), 1.0) *
+      3.14159265358979323846 / 180.0;
+  injection_policy.max_pos_step_m =
+      getOrDeclare<double>(*wrapper, vp("inject.max_pos_step_m"), 0.05);
+  injection_policy.info_ratio =
+      getOrDeclare<double>(*wrapper, vp("inject.info_ratio"), 0.5);
+  injection_policy.degenerate_info_boost =
+      getOrDeclare<double>(*wrapper, vp("inject.degenerate_info_boost"), 2.0);
+  injection_policy.rot_sigma_floor_rad =
+      getOrDeclare<double>(*wrapper, vp("inject.rot_sigma_floor_deg"), 0.286) *
+      3.14159265358979323846 / 180.0;
+  injection_policy.pos_sigma_floor_m =
+      getOrDeclare<double>(*wrapper, vp("inject.pos_sigma_floor_m"), 0.01);
+  const std::string injection_trace = getOrDeclare<std::string>(
+      *wrapper, vp("inject.trace_csv"), "");
+  const bool injection_active = inject_enabled && injection_mode != "off";
   lio->setInjectEnabled(
-      inject_enabled,
-      getOrDeclare<double>(*wrapper, vp("inject_max_dt"), 0.15),
+      injection_active,
+      injection_policy.max_dt_sec,
       getOrDeclare<double>(*wrapper, vp("inject_sigma_rot_deg"), 0.1),
       getOrDeclare<double>(*wrapper, vp("inject_sigma_pos"), 0.005));
+  const double sync_timeout_ms =
+      getOrDeclare<double>(*wrapper, vp("inject.sync_wait_timeout_ms"), 40.0);
+  if (inject_enabled && injection_mode != "legacy") {
+    lio->setInjectionPolicy(injection_policy, injection_trace, sync_timeout_ms);
+  }
 
   // ---- 视觉支路开关 ------------------------------------------------------
   // 进程内钩子直推（唯一模式，无 DDS 回环；旧 topic 对照路径已删除）
@@ -879,7 +1478,32 @@ int runApp(int argc, char** argv) {
     RCLCPP_INFO(wrapper->get_logger(), "super_livo_visual.embed=false：只运行纯 LIO");
   } else {
     auto options = loadPipelineOptions(*wrapper);
+    const bool staged_active = inject_enabled && injection_mode == "staged" &&
+                               options.visual_localization_enabled;
     options.eskf_inject_enabled = inject_enabled && options.visual_localization_enabled;
+    options.eskf_passive_pose =
+        options.visual_localization_enabled &&
+        (injection_mode == "shadow" || injection_mode == "gated" ||
+         staged_active ||
+         getOrDeclare<bool>(*wrapper, vp("inject.passive_pose"), false));
+    options.eskf_independent_holdout = getOrDeclare<bool>(
+        *wrapper, vp("inject.independent_holdout"),
+        injection_mode == "shadow" || injection_mode == "gated" ||
+        staged_active);
+    options.factor_snapshot_after_update =
+        injection_mode == "shadow" || injection_mode == "gated" ||
+        staged_active;
+    options.sync_eskf_commit = staged_active;
+    options.sync_wait_timeout_ms = sync_timeout_ms;
+    options.sync_image_max_dt_sec = getOrDeclare<double>(
+        *wrapper, vp("inject.sync_image_max_dt_sec"), 0.06);
+    options.navigation_safety.holdout_min_blocks =
+        injection_policy.min_holdout_blocks;
+    options.navigation_safety.holdout_max_worsen_ratio =
+        injection_policy.max_holdout_worsen_ratio;
+    options.navigation_safety.max_holdout_rmse_px =
+        injection_policy.max_holdout_rmse_px;
+
     if (!options.visual_localization_enabled) {
       lio->setInjectEnabled(false, 0.15, 0.1, 0.005);
     }
@@ -892,6 +1516,14 @@ int runApp(int argc, char** argv) {
                 options.color_undistort_enabled ? 1 : 0,
                 options.color_raw_distorted_sampling ? 1 : 0);
     pipeline = std::make_shared<superlivo_a::VisualPipeline>(options);
+    if (injection_mode == "shadow" || injection_mode == "gated") {
+      // Staged waits for the snapshot directly and must not overwrite the
+      // asynchronous latest_candidate_ slot used by policy mode.
+      pipeline->setFactorCallback(
+          [lio](const superlivo_a::FactorSnapshot& snapshot) {
+            lio->onInjectionCandidate(snapshot);
+          });
+    }
     io = setupMonolithIo(*wrapper, pipeline, clock_calib);
     lio->setPipeline(pipeline.get());
     RCLCPP_INFO(wrapper->get_logger(),
@@ -900,7 +1532,13 @@ int runApp(int argc, char** argv) {
 
   auto process_timer = wrapper->create_wall_timer(
       std::chrono::milliseconds(2),
-      [lio]() { lio->process(); },
+      [lio]() {
+        const auto start = std::chrono::steady_clock::now();
+        lio->process();
+        const double total_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        lio->recordProcessFrameTiming(total_ms);
+      },
       wrapper->getProcessCallbackGroup());
 
   // 图像专属 executor：单线程常驻 spin，保证 10 Hz 大图样本一到达就被取走入队。

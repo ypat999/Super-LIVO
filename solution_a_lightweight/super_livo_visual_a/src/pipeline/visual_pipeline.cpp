@@ -1,7 +1,9 @@
 #include "super_livo_visual_a/pipeline/color_pose_lookup.hpp"
+#include "super_livo_visual_a/pipeline/pose_correction_history.hpp"
 #include "super_livo_visual_a/pipeline/visual_pipeline.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -90,6 +92,7 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
 
   // ---- 前端 ----
   frontend_ = std::make_unique<KltFrontend>(opt_.klt);
+  window_ba_ = std::make_unique<WindowMultiviewTracker>(opt_.window_ba);
 
   // ---- 深度关联（内参由相机内参统一注入） ----
   LidarDepthAssociation::Options depth = opt_.depth;
@@ -112,6 +115,74 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
   // ---- 门控 / 更新 ----
   gate_ = std::make_unique<DegeneracyGate>(opt_.gate);
   visual_update_ = std::make_unique<VisualUpdate>(opt_.update);
+  navigation_safety_ = std::make_unique<VisualNavigationSafety>(opt_.navigation_safety);
+  if (!opt_.navigation_trace_csv.empty()) {
+    navigation_trace_file_.open(opt_.navigation_trace_csv,
+                                std::ios::out | std::ios::trunc);
+    if (!navigation_trace_file_.is_open()) {
+      log(LogLevel::kWarn, "无法打开 navigation trace: " + opt_.navigation_trace_csv);
+    }
+  }
+  if (opt_.window_ba.enabled && !opt_.visual_timing_csv.empty()) {
+    namespace fs = std::filesystem;
+    const fs::path timing_path(opt_.visual_timing_csv);
+    const fs::path window_path = timing_path.parent_path() / "window_ba_trace.csv";
+    window_ba_file_.open(window_path, std::ios::out | std::ios::trunc);
+    if (window_ba_file_.is_open()) {
+      window_ba_file_ << "stamp,frames,seeds,detected,matches,associations,"
+                         "tracks,multiview_tracks,observations,lidar_points,"
+                         "triangulated,optimized_points,accepted_observations,"
+                         "holdout_observations,observation_holdout_count,"
+                         "track_holdout_observations,track_holdout_tracks,"
+                         "rejected_reproj,solved,iterations,"
+                         "match_ms,triangulate_ms,optimize_ms,initial_rmse,"
+                         "initial_current_rmse,initial_history_rmse,"
+                         "initial_accepted_rmse,initial_holdout_rmse,"
+                         "initial_track_holdout_rmse,"
+                         "final_rmse,final_holdout_rmse,final_track_holdout_rmse,"
+                         "shift_rot_deg,shift_trans_m,history_shift_rot_deg,"
+                         "history_shift_trans_m,current_t_wc_x,current_t_wc_y,"
+                         "current_t_wc_z,message\n";
+    }
+  }
+  if (!opt_.visual_timing_csv.empty()) {
+    visual_timing_file_.open(opt_.visual_timing_csv, std::ios::out | std::ios::trunc);
+    if (visual_timing_file_.is_open()) {
+      visual_timing_file_ << "stamp,front_ms,depth_ms,reproj_ms,gate_ms,update_ms,"
+                             "publish_ms,total_ms,valid_blocks,tracked,accepted,"
+                             "detected,lk_failed,backward_failed,outside_image,outside_roi,"
+                             "rejected_fb,patch_attempted,patch_reconnected,patch_rejected,"
+                             "track_age_p50,reconnected_active,"
+                             "long_eligible,long_ok,long_fused,long_rejected,age_rejected\n";
+    } else {
+      log(LogLevel::kWarn, "无法打开 visual timing CSV: " + opt_.visual_timing_csv);
+    }
+  }
+  if (!opt_.color_submit_timing_csv.empty()) {
+    color_submit_timing_file_.open(opt_.color_submit_timing_csv,
+                                   std::ios::out | std::ios::trunc);
+    if (color_submit_timing_file_.is_open()) {
+      color_submit_timing_file_ << "stamp,submit_ms,points\n";
+    }
+  }
+  if (!opt_.host_timing_csv.empty()) {
+    host_timing_file_.open(opt_.host_timing_csv, std::ios::out | std::ios::trunc);
+    if (host_timing_file_.is_open()) {
+      host_timing_file_ << "stamp,total_ms,observe_ms,injected\n";
+      host_timing_file_.flush();
+    } else {
+      log(LogLevel::kWarn, "无法打开 host timing CSV: " + opt_.host_timing_csv);
+    }
+  }
+  if (opt_.persistent_anchor_enabled) {
+    persistent_anchor_ = std::make_unique<PersistentVisualAnchor>(opt_.anchor);
+  }
+  if (!opt_.anchor_trace_csv.empty()) {
+    anchor_trace_file_.open(opt_.anchor_trace_csv, std::ios::out | std::ios::trunc);
+    if (!anchor_trace_file_.is_open()) {
+      log(LogLevel::kWarn, "无法打开 anchor trace: " + opt_.anchor_trace_csv);
+    }
+  }
 
   // ---- 彩色流水线（着色线程每帧按当前相机位姿重建，只读配置，线程安全） ----
   colorizer_options_ = opt_.colorizer;
@@ -179,6 +250,28 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
                                ": " + ec.message());
     }
   }
+  if (opt_.save_source_sweep_index && opt_.color_output_enabled) {
+    std::error_code ec;
+    std::filesystem::create_directories(opt_.pcd_save_dir, ec);
+    const std::string index_path =
+        (std::filesystem::path(opt_.pcd_save_dir) / "source_sweep_index.csv").string();
+    source_sweep_index_file_.open(index_path, std::ios::out | std::ios::trunc);
+    if (source_sweep_index_file_) {
+      source_sweep_index_file_ << std::setprecision(17)
+          << "sweep_index,t_cloud,range_start,range_end,added,"
+             "T_wl_tx,T_wl_ty,T_wl_tz,T_wl_qx,T_wl_qy,T_wl_qz,T_wl_qw,"
+             "point_id_available,post_save_voxel_filter\n";
+      source_sweep_index_header_ = true;
+    } else {
+      log(LogLevel::kWarn, "无法写入 source sweep index: " + index_path);
+    }
+  }
+  if (!opt_.debug_pose_trace_csv.empty()) {
+    pose_trace_file_.open(opt_.debug_pose_trace_csv, std::ios::out | std::ios::trunc);
+    if (!pose_trace_file_.is_open()) {
+      log(LogLevel::kWarn, "无法打开 pose trace CSV: " + opt_.debug_pose_trace_csv);
+    }
+  }
   if (opt_.img_save_en) {
     img_save_dir_resolved_ = opt_.img_save_dir.empty()
                                  ? (std::filesystem::path(opt_.pcd_save_dir) / "image").string()
@@ -195,11 +288,18 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
   }
 
   colored_map_.reserve(1024);
-  // ---- 两遍法：载入第一遍的彩色地图作为只读锚点（1 cm 体素） ----
+  // ---- 两遍法：载入第一遍的彩色地图作为只读锚点（3 cm 直接查找格） ----
   if (!opt_.photo_anchor_pcd.empty()) {
     pcl::PointCloud<pcl::PointXYZRGB>::Ptr anchor(new pcl::PointCloud<pcl::PointXYZRGB>);
-    if (pcl::io::loadPCDFile(opt_.photo_anchor_pcd, *anchor) == 0) {
-      map_gray_inv_ = 1.0 / 0.01;
+    const int anchor_rc = pcl::io::loadPCDFile(opt_.photo_anchor_pcd, *anchor);
+    std::fprintf(stderr, "[photo_anchor] load rc=%d path=%s\n", anchor_rc,
+                 opt_.photo_anchor_pcd.c_str());
+    if (anchor_rc == 0) {
+      // Use the same direct-cell lookup resolution as online anchoring.  A
+      // 1 cm frozen grid requires a new scan to hit the exact same occupied
+      // cell twice; small viewpoint/scan differences then starve correspon-
+      // dences even though the anchor loaded successfully.
+      map_gray_inv_ = 1.0 / 0.03;
       map_gray_.reserve(anchor->size() / 4 + 16);
       for (const auto& p : anchor->points) {
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
@@ -219,6 +319,8 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
         }
       }
       map_gray_frozen_ = true;
+      std::fprintf(stderr, "[photo_anchor] loaded points=%zu voxels=%zu\n",
+                   anchor->size(), map_gray_.size());
       log(LogLevel::kInfo, "锚点地图已载入（冻结）: " + opt_.photo_anchor_pcd + " 点=" +
                                std::to_string(anchor->size()) + " 体素=" +
                                std::to_string(map_gray_.size()));
@@ -281,6 +383,18 @@ void VisualPipeline::discardPendingCorrection() {
   inject_pending_ = false;
 }
 
+void VisualPipeline::recordHostFrameTiming(double stamp, double total_ms,
+                                            double observe_ms, bool injected) {
+  if (!opt_.host_timing_csv.empty()) {
+    std::lock_guard<std::mutex> lock(host_timing_mutex_);
+    if (host_timing_file_.is_open()) {
+      host_timing_file_ << std::setprecision(17) << stamp << ',' << total_ms << ','
+                        << observe_ms << ',' << (injected ? 1 : 0) << '\n';
+      if ((++host_timing_rows_ % 20) == 0) host_timing_file_.flush();
+    }
+  }
+}
+
 void VisualPipeline::setLogCallback(LogCallback cb) {
   std::lock_guard<std::mutex> lk(cb_mutex_);
   log_cb_ = std::move(cb);
@@ -295,12 +409,133 @@ void VisualPipeline::submitImage(const cv::Mat& bgr, double stamp,
       !opt_.img_save_en) {
     return;
   }
+  if (opt_.sync_eskf_commit && opt_.visual_localization_enabled) {
+    // The request may arrive after this image callback has returned. Preserve
+    // both the Mat header and the ROS message owner until a request selects it.
+    // A separate color-only event preserves every image for PCD projection;
+    // only the selected image also runs VIO.
+    InputEvent color_event;
+    color_event.kind = InputEvent::Kind::kColorOnly;
+    color_event.image = bgr;
+    color_event.image_keepalive = keepalive;
+    color_event.stamp = stamp;
+    pushInputEvent(std::move(color_event));
+    std::lock_guard<std::mutex> lk(sync_mutex_);
+    sync_images_.push_back(PendingSyncImage{
+        bgr, std::move(keepalive), stamp, std::chrono::steady_clock::now()});
+    while (sync_images_.size() > 3) sync_images_.pop_front();
+    sync_cv_.notify_all();
+    return;
+  }
   InputEvent ev;
   ev.kind = InputEvent::Kind::kImage;
   ev.image = bgr;  // 浅拷贝（引用计数），代价与指针拷贝相同。
   ev.image_keepalive = std::move(keepalive);
   ev.stamp = stamp;
   pushInputEvent(std::move(ev));
+}
+
+VisualPipeline::SyncCommitResult VisualPipeline::requestSyncVisualCommit(
+    const SyncCommitRequest& request, double timeout_ms) {
+  const auto deadline = std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(std::max(1, static_cast<int>(std::ceil(timeout_ms))));
+  InputEvent event;
+  std::uint64_t token = 0;
+  {
+    std::unique_lock<std::mutex> lk(sync_mutex_);
+    const double target = request.image_header_stamp > 0.0
+                               ? request.image_header_stamp
+                               : request.scan_stamp - opt_.img_time_offset;
+    for (;;) {
+      // A previous timeout invalidates its worker result. Drop images that did
+      // not arrive in time, then wait briefly for this scan's nearby image.
+      const auto now = std::chrono::steady_clock::now();
+      double best_dt = opt_.sync_image_max_dt_sec;
+      std::size_t best_index = 0;
+      bool have_image = false;
+      for (std::size_t i = 0; i < sync_images_.size(); ++i) {
+        const double age =
+            std::chrono::duration<double>(now - sync_images_[i].received).count();
+        if (age > 0.5) continue;
+        const double dt = std::abs(sync_images_[i].stamp - target);
+        if (dt <= best_dt) {
+          best_dt = dt;
+          best_index = i;
+          have_image = true;
+        }
+      }
+      if (have_image) {
+        event.kind = InputEvent::Kind::kSyncImage;
+        event.stamp = sync_images_[best_index].stamp;
+        event.image = sync_images_[best_index].bgr;
+        event.image_keepalive = sync_images_[best_index].keepalive;
+        token = ++sync_token_counter_;
+        event.sync_token = token;
+        event.sync_scan_stamp = request.scan_stamp;
+        event.sync_T_wl_lio = request.T_wl_lio;
+        sync_images_.clear();  // one image belongs to one LiDAR frame
+        sync_active_token_ = token;
+        sync_ready_ = false;
+        sync_result_ = SyncCommitResult{};
+        sync_result_.image_stamp = event.stamp;
+        break;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        SyncCommitResult r;
+        r.reason = "no-matching-image";
+        return r;
+      }
+      sync_cv_.wait_until(lk, deadline);
+    }
+  }
+  if (!pushInputEvent(std::move(event))) {
+    std::lock_guard<std::mutex> lk(sync_mutex_);
+    if (sync_active_token_ == token) sync_active_token_ = 0;
+    SyncCommitResult r;
+    r.reason = "worker-stopped";
+    return r;
+  }
+
+  std::unique_lock<std::mutex> lk(sync_mutex_);
+  const bool ready = sync_cv_.wait_until(lk, deadline, [&] {
+    return (sync_ready_ && sync_result_.completed) || sync_active_token_ != token;
+  });
+  if (!ready || !sync_ready_ || !sync_result_.completed ||
+      sync_active_token_ != token) {
+    if (sync_active_token_ == token) sync_active_token_ = 0;
+    // The event may still be queued. Remove it so a timeout cannot leave a
+    // chain of stale visual jobs ahead of subsequent LiDAR frames.
+    {
+      std::lock_guard<std::mutex> input_lk(input_mutex_);
+      for (auto it = input_queue_.begin(); it != input_queue_.end();) {
+        if (it->kind == InputEvent::Kind::kSyncImage && it->sync_token == token) {
+          it = input_queue_.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    SyncCommitResult r;
+    r.reason = "visual-timeout";
+    return r;
+  }
+  SyncCommitResult result = sync_result_;
+  sync_ready_ = false;
+  sync_active_token_ = 0;
+  return result;
+}
+
+void VisualPipeline::finishSyncVisualCommit(
+    std::uint64_t token, bool candidate, const FactorSnapshot* snapshot,
+    const std::string& reason) {
+  std::lock_guard<std::mutex> lk(sync_mutex_);
+  if (token == 0 || token != sync_active_token_) return;
+  sync_result_.completed = true;
+  sync_result_.candidate = candidate;
+  sync_result_.reason = reason;
+  if (snapshot != nullptr) sync_result_.snapshot = *snapshot;
+  sync_ready_ = true;
+  sync_cv_.notify_all();
 }
 
 void VisualPipeline::submitOdom(const Eigen::Matrix4d& T_wl, double stamp) {
@@ -373,12 +608,22 @@ void VisualPipeline::submitBodyCloud(std::vector<Eigen::Vector3f> points_lidar,
   if (!opt_.color_output_enabled) {
     return;
   }
+  const auto start = std::chrono::steady_clock::now();
+  const std::size_t num_points = points_lidar.size();
   // 着色链路已拆到独立线程：点云直接进 color_queue_，不再挤 worker 输入队列。
   ColorEvent ev;
   ev.kind = ColorEvent::Kind::kBodyCloud;
   ev.points_body = std::move(points_lidar);
   ev.stamp = stamp;
   pushColorEvent(std::move(ev));
+  if (color_submit_timing_file_.is_open()) {
+    const double ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    std::lock_guard<std::mutex> lock(color_submit_timing_mutex_);
+    color_submit_timing_file_ << std::setprecision(17) << stamp << ',' << ms << ','
+                              << num_points << '\n';
+    color_submit_timing_file_.flush();
+  }
 }
 
 void VisualPipeline::submitDegeneracy(const superlivo_common::DegeneracySignature& sig) {
@@ -424,12 +669,13 @@ void VisualPipeline::flush() {
 }
 
 std::string VisualPipeline::statsString() const {
-  char buf[768];
+  char buf[1024];
   std::snprintf(buf, sizeof(buf),
                 "调用=%zu 实际着色帧=%zu 丢弃(无图像)=%zu 丢弃(等位姿超时)=%zu "
                 "丢弃(累积无位姿)=%zu 跳过(重复帧)=%zu 延后等待次数=%zu 未完成=%zu "
                 "地图点数=%zu 输入丢弃=%zu 跳过(视觉抽帧)=%zu 丢弃(排队超时)=%zu "
-                "视觉帧=%zu 接受=%zu 有效约束=%zu 彩色位姿帧=%zu 接受=%zu 拒绝=%zu",
+                "视觉帧=%zu 接受=%zu 有效约束=%zu 彩色位姿帧=%zu 接受=%zu 拒绝=%zu "
+                "故障注入=%zu 着色异常=%zu 保存失败=%zu 队列丢弃=%zu 等待超时=%zu",
                 stat_colorizer_calls_.load(std::memory_order_relaxed),
                 stat_colored_frames_.load(std::memory_order_relaxed),
                 stat_drop_no_image_.load(std::memory_order_relaxed),
@@ -446,7 +692,12 @@ std::string VisualPipeline::statsString() const {
                 stat_visual_constraints_.load(std::memory_order_relaxed),
                 stat_color_pose_frames_.load(std::memory_order_relaxed),
                 stat_color_pose_accepted_.load(std::memory_order_relaxed),
-                stat_color_pose_rejected_.load(std::memory_order_relaxed));
+                stat_color_pose_rejected_.load(std::memory_order_relaxed),
+                stat_color_fault_injected_.load(std::memory_order_relaxed),
+                stat_color_process_exception_.load(std::memory_order_relaxed),
+                stat_color_save_fail_.load(std::memory_order_relaxed),
+                stat_color_queue_drop_.load(std::memory_order_relaxed),
+                stat_color_wait_timeout_.load(std::memory_order_relaxed));
   return std::string(buf);
 }
 
@@ -613,13 +864,25 @@ bool VisualPipeline::pushInputEvent(InputEvent event) {
 
 bool VisualPipeline::pushColorEvent(ColorEvent event) {
   event.enqueued = std::chrono::steady_clock::now();
+  if (event.kind == ColorEvent::Kind::kBodyCloud) {
+    const std::uint64_t attempt =
+        stat_color_event_attempts_.fetch_add(1, std::memory_order_relaxed);
+    if (opt_.color_fault_mode == 4 && (attempt % 2) == 0) {
+      // Deterministic 50% incoming body-cloud loss. This exercises bounded
+      // color ingestion without touching the LIO/input queue or localization.
+      stat_input_dropped_.fetch_add(1, std::memory_order_relaxed);
+      stat_color_queue_drop_.fetch_add(1, std::memory_order_relaxed);
+      stat_color_fault_injected_.fetch_add(1, std::memory_order_relaxed);
+      return false;
+    }
+  }
   {
     std::lock_guard<std::mutex> lock(color_mutex_);
     if (color_stop_) {
       return false;  // 停机后不再接收，避免向已退出的着色线程投递
     }
     // 上限兜底：一帧 dense 云 2 万点 ×12B ≈ 240 KB，队列不设限会吃光内存。
-    constexpr std::size_t kMaxColorEvents = 512;
+    const std::size_t kMaxColorEvents = opt_.color_fault_mode == 5 ? 2 : 512;
     while (color_queue_.size() >= kMaxColorEvents) {
       color_queue_.pop_front();
       stat_input_dropped_.fetch_add(1, std::memory_order_relaxed);
@@ -699,9 +962,20 @@ void VisualPipeline::pushColorOwnPose(const colorizer::PoseSample& sample) {
 
 void VisualPipeline::updateColorOwnPoseBack(const Eigen::Matrix4d& T_wl, double stamp) {
   std::lock_guard<std::mutex> lock(color_cache_mutex_);
-  if (!color_own_pose_cache_.empty() &&
-      std::abs(color_own_pose_cache_.back().stamp - stamp) <= 0.15) {
-    color_own_pose_cache_.back().T_wl = T_wl;
+  for (auto& sample : color_own_pose_cache_) {
+    if (std::abs(sample.stamp - stamp) <= 1e-6) {
+      sample.T_wl = T_wl;
+      return;
+    }
+  }
+  color_own_pose_cache_.push_back(colorizer::PoseSample{stamp, T_wl});
+  std::sort(color_own_pose_cache_.begin(), color_own_pose_cache_.end(),
+            [](const auto& a, const auto& b) { return a.stamp < b.stamp; });
+  if (color_own_pose_cache_.size() > opt_.max_pose_samples) {
+    color_own_pose_cache_.erase(
+        color_own_pose_cache_.begin(),
+        color_own_pose_cache_.begin() +
+            (color_own_pose_cache_.size() - opt_.max_pose_samples));
   }
 }
 
@@ -758,6 +1032,9 @@ void VisualPipeline::workerLoop() {
                 std::chrono::steady_clock::now() - ev.enqueued).count();
         handleImage(ev.image, ev.stamp);
         break;
+      case InputEvent::Kind::kColorOnly:
+        handleImage(ev.image, ev.stamp, 0, 0.0, nullptr, true);
+        break;
       case InputEvent::Kind::kOdom:
         handleOdom(ev.T, ev.stamp);
         break;
@@ -772,6 +1049,10 @@ void VisualPipeline::workerLoop() {
         break;
       case InputEvent::Kind::kDegeneracy:
         handleDegeneracy(ev.degen);
+        break;
+      case InputEvent::Kind::kSyncImage:
+        handleImage(ev.image, ev.stamp, ev.sync_token, ev.sync_scan_stamp,
+                    &ev.sync_T_wl_lio);
         break;
       case InputEvent::Kind::kBarrier:
         if (!opt_.visual_localization_enabled && opt_.color_feature_pose_refine) {
@@ -852,6 +1133,12 @@ void VisualPipeline::colorLoop() {
         case ColorEvent::Kind::kQuit:
           return;
       }
+    }
+    if (opt_.color_fault_mode == 5 && have_event &&
+        ev.kind == ColorEvent::Kind::kBodyCloud) {
+      stat_color_fault_injected_.fetch_add(1, std::memory_order_relaxed);
+      std::this_thread::sleep_for(std::chrono::duration<double>(
+          std::clamp(opt_.color_fault_color_block_sec, 0.0, 2.0)));
     }
     drainPendingClouds(snap);
     drainPendingColorization(snap);
@@ -969,6 +1256,11 @@ void VisualPipeline::requestColoredMapSave() {
 }
 
 void VisualPipeline::writeColoredSnapshot(std::deque<ColorSegment> segments) {
+  if (opt_.color_fault_mode == 3) {
+    stat_color_fault_injected_.fetch_add(1, std::memory_order_relaxed);
+    const double sec = std::clamp(opt_.color_fault_save_block_sec, 0.0, 30.0);
+    std::this_thread::sleep_for(std::chrono::duration<double>(sec));
+  }
   std::error_code ec;
   std::filesystem::create_directories(opt_.pcd_save_dir, ec);
   if (ec) {
@@ -1109,6 +1401,7 @@ void VisualPipeline::writeColoredSnapshot(std::deque<ColorSegment> segments) {
                                          : "")) +
                              "）");
   } else {
+    stat_color_save_fail_.fetch_add(1, std::memory_order_relaxed);
     logThrottled("pcd_save", 5000, LogLevel::kWarn, "保存 PCD 失败: " + path);
   }
 }
@@ -1149,6 +1442,10 @@ void VisualPipeline::shutdownAndSave() {
       visual_pose_file_.flush();
       visual_pose_file_.close();
     }
+    if (source_sweep_index_file_.is_open()) {
+      source_sweep_index_file_.flush();
+      source_sweep_index_file_.close();
+    }
     // 延时总报告（worker 已 join，无并发 Record；60 s 窗口报告之外的尾量在这）
     if (opt_.timing_en) {
       latency_timer_.PrintAll();
@@ -1160,7 +1457,11 @@ void VisualPipeline::shutdownAndSave() {
 // 输入处理（仅工作线程）
 // ============================================================================
 
-void VisualPipeline::handleImage(const cv::Mat& bgr, double stamp) {
+void VisualPipeline::handleImage(const cv::Mat& bgr, double stamp,
+                                 std::uint64_t sync_token,
+                                 double sync_scan_stamp,
+                                 const Eigen::Matrix4d* sync_T_wl_lio,
+                                 bool color_only) {
   const bool raw_distorted_color =
       opt_.color_output_enabled && opt_.color_raw_distorted_sampling &&
       opt_.color_undistort_enabled && !opt_.visual_localization_enabled;
@@ -1183,14 +1484,31 @@ void VisualPipeline::handleImage(const cv::Mat& bgr, double stamp) {
   // 便于后续按时间与 scene_move.txt / GT 关联。
   // 保存原图而非去畸变图：remap 双线性重采样会让整幅图明显发糊（FAST-LIVO2
   // 的 image_save 也存原图），检查用图必须与输入像素一致。
-  saveImage(bgr, stamp + img_time_offset_.load());
+  if (sync_token == 0) saveImage(bgr, stamp + img_time_offset_.load());
 
   // 图像 header 时刻：与 dense 点云 header 处于同一时钟基准（实测差 < 7 ms），
   // 因此**只**用它做"图像-点云配对"。图像真实采集时刻（header + img_time_offset_）
   // 由着色链路单独计算，仅用于取相机位姿，绝不能把两者混成一个时间戳。
   // 去畸变图像（引用计数浅拷贝）镜像进着色线程缓存，由其与点云配对着色。
-  if (opt_.color_output_enabled) {
+  if (opt_.color_output_enabled && sync_token == 0) {
+    // Sync-mode images were already queued as kColorOnly at arrival; the
+    // selected kSyncImage must not add the same frame to the cache twice.
     pushColorImage(color_image, stamp);
+  }
+  if (color_only) return;
+  if (sync_token != 0) {
+    // The sync cache stores the original BGR frame, just like kImage. Make its
+    // owning Mat local for the duration of rectification and visual processing.
+    sync_worker_token_ = sync_token;
+    sync_worker_active_ = true;
+    sync_worker_scan_stamp_ = sync_scan_stamp;
+    if (sync_T_wl_lio != nullptr) sync_worker_T_wl_lio_ = *sync_T_wl_lio;
+    cv::Mat gray;
+    cv::cvtColor(rectified, gray, cv::COLOR_BGR2GRAY);
+    processVisualFrame(gray, stamp);
+    sync_worker_active_ = false;
+    sync_worker_token_ = 0;
+    return;
   }
   if (!opt_.visual_localization_enabled) {
     if (opt_.color_feature_pose_refine) {
@@ -1233,8 +1551,10 @@ void VisualPipeline::handleImage(const cv::Mat& bgr, double stamp) {
   if (opt_.use_exposure_pose && opt_.wait_future_pose_s > 0.0) {
     const double exposure_stamp = stamp + img_time_offset_.load();
     const double future_gap = exposure_stamp - last_odom_stamp_;
-    if (!pending_visual_images_.empty() ||
-        future_gap > std::max(0.0, opt_.max_future_pose_s)) {
+    const bool exposure_uncovered = opt_.require_exact_exposure_pose
+                                        ? future_gap > 0.0
+                                        : future_gap > std::max(0.0, opt_.max_future_pose_s);
+    if (!pending_visual_images_.empty() || exposure_uncovered) {
       if (pending_visual_images_.size() >= opt_.max_pending_visual_images) {
         auto old = std::move(pending_visual_images_.front());
         pending_visual_images_.pop_front();
@@ -1258,7 +1578,9 @@ void VisualPipeline::drainPendingVisualImages() {
     const double future_gap = exposure_stamp - last_odom_stamp_;
     const double waited =
         std::chrono::duration<double>(now - front.queued_at).count();
-    bool covered = future_gap <= std::max(0.0, opt_.max_future_pose_s);
+    bool covered = opt_.require_exact_exposure_pose
+                       ? future_gap <= 0.0
+                       : future_gap <= std::max(0.0, opt_.max_future_pose_s);
     if (!covered && opt_.use_imu_propagation) {
       Eigen::Matrix4d T_imu = Eigen::Matrix4d::Identity();
       covered = future_pose_buffer_.lookup(exposure_stamp, T_imu,
@@ -1298,6 +1620,14 @@ void VisualPipeline::drainPendingColorPoses() {
 }
 
 void VisualPipeline::handleOdom(const Eigen::Matrix4d& T_wl, double stamp) {
+  if (opt_.navigation_safety.enable) {
+    const auto lio_decision = navigation_safety_->noteLioStamp(stamp);
+    if (lio_decision.entered_fallback) {
+      discardPendingCorrection();
+      log(LogLevel::kWarn, std::string("[NavSafety] ") + lio_decision.reason +
+          " state=" + navigationSafetyStateName(lio_decision.state));
+    }
+  }
   T_wl_ = T_wl;
   last_odom_stamp_ = stamp;
   savePose(T_wl, stamp, false);
@@ -1337,7 +1667,7 @@ void VisualPipeline::handleOdom(const Eigen::Matrix4d& T_wl, double stamp) {
                             own_pose_cache_.begin() +
                                 (own_pose_cache_.size() - opt_.max_pose_samples));
     }
-    if (opt_.color_use_own_odom) {
+    if (opt_.color_use_own_odom || opt_.color_geometry_use_own_odom) {
       pushColorOwnPose(own);
     }
   }
@@ -2024,6 +2354,16 @@ bool VisualPipeline::processColorPoseFrame(const cv::Mat& gray, double stamp,
 }
 
 void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
+  struct SyncFinishGuard {
+    VisualPipeline* self;
+    ~SyncFinishGuard() {
+      if (self->sync_worker_active_) {
+        self->finishSyncVisualCommit(self->sync_worker_token_, false, nullptr,
+                                     "visual-no-final-candidate");
+      }
+    }
+  } sync_finish_guard{this};
+  const bool sync_frame = sync_worker_active_;
   stat_visual_frames_.fetch_add(1, std::memory_order_relaxed);
   const auto t_start = std::chrono::steady_clock::now();
   current_visual_process_start_ = t_start;
@@ -2048,14 +2388,28 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
     T_wl_img = T_wl_;
     pose_ok = last_odom_stamp_ >= 0.0;
     if (pose_ok) last_visual_pose_source_ = 0;
+  } else if (sync_worker_active_) {
+    // The current scan's odom event is submitted only after Output(), while
+    // the synchronous commit runs before map/delta/output. Use the exact LIO
+    // posterior captured by the host instead of an interpolated older sample.
+    T_wl_img = sync_worker_T_wl_lio_;
+    pose_ok = T_wl_img.allFinite();
+    pose_clamped = false;
+    last_visual_pose_source_ = 2;
   } else {
     // 原始 LIO 只作为绝对修正的参考轨迹；视觉求解基准在下方按模式选择：
     // reinject 查修正缓存，普通持久偏移用 pose_offset_，ESKF inject 用当前
     // LIO（历史已由 ESKF 携带）。不受 color.use_own_odom 影响。
-    pose_ok = poseAtFromCache(pose_cache_, t_capture, T_wl_img,
-                               /*clamp_future=*/true);
+    pose_ok = poseAtFromCache(
+        pose_cache_, t_capture, T_wl_img,
+        /*clamp_future=*/!opt_.require_exact_exposure_pose);
+    if (pose_ok && opt_.require_exact_exposure_pose) {
+      double oldest_lio = std::numeric_limits<double>::max();
+      for (const auto& sample : pose_cache_) oldest_lio = std::min(oldest_lio, sample.stamp);
+      if (t_capture < oldest_lio) pose_ok = false;
+    }
     if (pose_ok) last_visual_pose_source_ = 0;
-    if (opt_.use_imu_propagation &&
+    if (!opt_.require_exact_exposure_pose && opt_.use_imu_propagation &&
         t_capture > future_pose_buffer_.posteriorStamp() + 1e-7) {
       Eigen::Matrix4d T_wl_imu = Eigen::Matrix4d::Identity();
       const auto lookup = future_pose_buffer_.lookup(
@@ -2069,13 +2423,19 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
       }
     }
   }
-  const double future_pose_gap = pose_stamp - last_odom_stamp_;
-  if (last_visual_pose_source_ != 1) {
+  const double future_pose_gap = sync_worker_active_
+      ? pose_stamp - sync_worker_scan_stamp_
+      : pose_stamp - last_odom_stamp_;
+  if (last_visual_pose_source_ != 1 && last_visual_pose_source_ != 2) {
     pose_clamped = opt_.use_exposure_pose && future_pose_gap > 0.0;
   }
   std::string pose_reject_reason;
-  if (pose_ok && opt_.use_exposure_pose && last_visual_pose_source_ != 1 &&
-      future_pose_gap > std::max(0.0, opt_.max_future_pose_s)) {
+  if (sync_worker_active_) {
+    if (!pose_ok) pose_reject_reason = "sync_lio_pose_nonfinite";
+  } else if (pose_ok && opt_.use_exposure_pose && last_visual_pose_source_ != 1 &&
+             future_pose_gap > (opt_.require_exact_exposure_pose
+                                    ? 0.0
+                                    : std::max(0.0, opt_.max_future_pose_s))) {
     pose_ok = false;  // 不把过旧位姿 clamp 成“当前”曝光位姿
     pose_reject_reason = "future_pose_gap";
   } else if (!pose_ok) {
@@ -2093,7 +2453,7 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
       std::lock_guard<std::mutex> lk(cb_mutex_);
       factor_cb = factor_cb_;
     }
-    if (factor_cb) {
+    if (factor_cb || sync_worker_active_) {
       FactorSnapshot missing;
       missing.stamp = stamp;
       missing.exposure_stamp = pose_stamp;
@@ -2123,7 +2483,13 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
               std::chrono::steady_clock::now() - t_start).count();
       missing.diagnostics.gate_reason = pose_reject_reason.empty()
           ? "pose_nonfinite" : pose_reject_reason;
-      factor_cb(missing);
+      if (factor_cb) factor_cb(missing);
+      if (sync_worker_active_) {
+        finishSyncVisualCommit(sync_worker_token_, false, &missing,
+                               pose_reject_reason.empty() ? "pose-not-ok"
+                                                          : pose_reject_reason);
+        sync_worker_active_ = false;
+      }
     }
     char pose_msg[320];
     std::snprintf(pose_msg, sizeof(pose_msg),
@@ -2134,6 +2500,9 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
                   pose_ok ? 1 : 0, T_wl_img.allFinite() ? 1 : 0,
                   pose_history_max_gap_sec_);
     logThrottled("visual_pose_missing", 2000, LogLevel::kWarn, pose_msg);
+    if (opt_.navigation_safety.enable) {
+      navigation_safety_->noteSolveFailure(pose_stamp, pose_reject_reason);
+    }
     discardPendingCorrection();
     return;
   }
@@ -2142,11 +2511,14 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   // pose_offset_，reinject 使用按时刻查询的绝对修正，inject 则使用当前
   // LIO（ESKF 已携带历史修正）。T_wl_img 始终是原始 LIO，用于保存绝对修正。
   Eigen::Matrix4d T_wl_solve = T_wl_img;
-  if (opt_.reinject && opt_.use_exposure_pose && last_visual_pose_source_ != 1) {
-    (void)correctedPoseAtStamp(t_capture, T_wl_solve, /*clamp_future=*/true);
-  } else if (!opt_.reinject && !opt_.eskf_inject_enabled &&
-             !opt_.external_pose_baseline) {
-    T_wl_solve = pose_offset_ * T_wl_img;
+  if (!sync_worker_active_) {
+    if (!opt_.eskf_passive_pose && opt_.reinject && opt_.use_exposure_pose &&
+        last_visual_pose_source_ != 1) {
+      (void)correctedPoseAtStamp(t_capture, T_wl_solve, /*clamp_future=*/true);
+    } else if (!opt_.eskf_passive_pose && !opt_.reinject &&
+               !opt_.eskf_inject_enabled && !opt_.external_pose_baseline) {
+      T_wl_solve = pose_offset_ * T_wl_img;
+    }
   }
   const Eigen::Matrix4d T_wl_base = T_wl_img;
   const Eigen::Matrix4d T_wc = T_wl_solve * T_lc_;
@@ -2154,9 +2526,197 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   // 3) 深度关联
   depth_assoc_->setLocalMap(local_map_);
   depth_assoc_->setSweep(sweep_);
-  const std::vector<FeatureDepth> depths =
+  std::vector<FeatureDepth> depths =
       depth_assoc_->associate(track.tracked, T_wc, true, pose_stamp);
   const auto t_depth = std::chrono::steady_clock::now();
+
+  if (opt_.window_ba.enabled) {
+    std::unordered_map<int, const FeatureDepth*> depth_by_id;
+    depth_by_id.reserve(depths.size() * 2 + 1);
+    for (const auto& depth : depths) depth_by_id[depth.id] = &depth;
+    std::vector<WindowSeed> seeds;
+    seeds.reserve(track.tracked.size());
+    for (const auto& feature : track.tracked) {
+      WindowSeed seed;
+      seed.klt_id = feature.id;
+      seed.u = feature.u;
+      seed.v = feature.v;
+      const auto dit = depth_by_id.find(feature.id);
+      if (dit != depth_by_id.end() && dit->second != nullptr &&
+          dit->second->valid && dit->second->xyz_world.allFinite() &&
+          dit->second->source != "recent_anchor") {
+        const Eigen::Vector4d p_c = T_wc.inverse() *
+            Eigen::Vector4d(dit->second->xyz_world.x(), dit->second->xyz_world.y(),
+                            dit->second->xyz_world.z(), 1.0);
+        if (p_c.z() > 0.1) {
+          const double pu = intrinsics_.fx * p_c.x() / p_c.z() + intrinsics_.cx;
+          const double pv = intrinsics_.fy * p_c.y() / p_c.z() + intrinsics_.cy;
+          const double reproj = std::hypot(pu - feature.u, pv - feature.v);
+          if (reproj <= 8.0) {
+            seed.has_lidar_point = true;
+            seed.p_world = dit->second->xyz_world;
+          }
+        }
+      }
+      seeds.push_back(seed);
+    }
+    WindowFrame window_frame;
+    window_frame.stamp = pose_stamp;
+    window_frame.gray = track.gray.clone();
+    window_frame.T_wc_lio = T_wc;
+    window_frame.T_wc_estimate = T_wc;
+    Eigen::Matrix3d K;
+    K << intrinsics_.fx, 0.0, intrinsics_.cx,
+         0.0, intrinsics_.fy, intrinsics_.cy,
+         0.0, 0.0, 1.0;
+    Eigen::Matrix4d T_wc_window = T_wc;
+    const auto window_stats = window_ba_->process(window_frame, seeds, K, T_wc_window);
+    if (window_ba_file_.is_open()) {
+      std::string message = window_stats.message;
+      std::replace(message.begin(), message.end(), ',', ' ');
+      window_ba_file_ << std::setprecision(17) << pose_stamp << ','
+          << window_stats.frames << ',' << window_stats.current_candidates << ','
+          << window_stats.current_detected << ',' << window_stats.pairwise_matches << ','
+          << window_stats.feature_associations << ',' << window_stats.tracks << ','
+          << window_stats.tracks_with_current_and_history << ','
+          << window_stats.observations << ',' << window_stats.lidar_initialized << ','
+          << window_stats.triangulated << ',' << window_stats.optimized_points << ','
+          << window_stats.accepted_observations << ',' << window_stats.holdout_observations << ','
+          << window_stats.observation_holdout_count << ','
+          << window_stats.track_holdout_observations << ',' << window_stats.track_holdout_tracks << ','
+          << window_stats.rejected_reproj << ',' << (window_stats.solved ? 1 : 0) << ','
+          << window_stats.iterations << ',' << window_stats.match_ms << ','
+          << window_stats.triangulate_ms << ',' << window_stats.optimize_ms << ','
+          << window_stats.initial_rmse_px << ',' << window_stats.initial_current_rmse_px << ','
+          << window_stats.initial_history_rmse_px << ','
+          << window_stats.initial_accepted_rmse_px << ','
+          << window_stats.initial_holdout_rmse_px << ','
+          << window_stats.initial_track_holdout_rmse_px << ','
+          << window_stats.final_rmse_px << ',' << window_stats.final_holdout_rmse_px << ','
+          << window_stats.final_track_holdout_rmse_px << ','
+          << window_stats.current_prior_shift_rot_deg << ','
+          << window_stats.current_prior_shift_trans_m << ','
+          << window_stats.max_history_prior_shift_rot_deg << ','
+          << window_stats.max_history_prior_shift_trans_m << ','
+          << T_wc_window(0, 3) << ',' << T_wc_window(1, 3) << ','
+          << T_wc_window(2, 3) << ',' << message << '\n';
+      window_ba_file_.flush();
+    }
+  }
+  double degen_severity = 0.0;
+  Eigen::Vector3d degen_dir = Eigen::Vector3d::Zero();
+  const bool degen_signature_valid =
+      degeneracySignature(degen_severity, degen_dir);
+  if (!degen_signature_valid && !degen_stale_warned_) {
+    degen_stale_warned_ = true;
+    log(LogLevel::kWarn,
+        "未收到退化签名（超时 " + std::to_string(opt_.degen_timeout) +
+            "s）：退化门控将恒不触发。请给 Super-LIO 开启 "
+            "lio.observe.degeneracy_detect_en 且 degen_trans_only=1。");
+  }
+
+  double anchor_mismatch_fraction = 0.0;
+  int anchor_trusted_existing = 0;
+
+  // 3.05) Optional persistent feature-ID anchors. This first integration
+  // maintains state/provenance only; current reprojection blocks still use the
+  // original depths until anchor replacement is explicitly validated.
+  if (persistent_anchor_) {
+    ++anchor_frame_index_;
+    int mismatch_count = 0;
+    std::vector<double> errors;
+    std::unordered_map<int, double> anchor_errors;
+    std::unordered_map<int, const FeatureDepth*> depth_by_id;
+    for (const auto& d : depths) depth_by_id[d.id] = &d;
+    errors.reserve(depths.size());
+    for (const auto& f : track.tracked) {
+      auto dit = depth_by_id.find(f.id);
+      if (dit == depth_by_id.end() || !dit->second->valid) continue;
+      const auto* it = dit->second;
+      const Eigen::Vector4d pc = T_wc.inverse() *
+          Eigen::Vector4d(it->xyz_world.x(), it->xyz_world.y(), it->xyz_world.z(), 1.0);
+      if (pc.z() <= 0.2) continue;
+      Eigen::Vector3d p_use = it->xyz_world;
+      const auto* existing = persistent_anchor_->get(f.id);
+      if (existing) {
+        p_use = existing->p_world;
+        if (existing->quality != PersistentVisualAnchor::Quality::kPending) {
+          ++anchor_trusted_existing;
+        }
+      } else {
+        // Do not create historical anchors from gross raw-depth outliers.
+        const double u0 = intrinsics_.fx*pc.x()/pc.z()+intrinsics_.cx;
+        const double v0 = intrinsics_.fy*pc.y()/pc.z()+intrinsics_.cy;
+        if (std::hypot(u0-f.u, v0-f.v) > opt_.reproj.max_pixel_error) continue;
+      }
+      const Eigen::Vector4d pca = T_wc.inverse() *
+          Eigen::Vector4d(p_use.x(), p_use.y(), p_use.z(), 1.0);
+      if (pca.z() > 0.2) {
+        const double ua = intrinsics_.fx*pca.x()/pca.z()+intrinsics_.cx;
+        const double va = intrinsics_.fy*pca.y()/pca.z()+intrinsics_.cy;
+        const double ea = std::hypot(ua-f.u, va-f.v);
+        if (std::isfinite(ea)) {
+          anchor_errors[f.id] = ea;
+          if (existing->quality != PersistentVisualAnchor::Quality::kPending) {
+            errors.push_back(ea);
+            if (ea > opt_.anchor.warn_pixel_error) ++mismatch_count;
+          }
+        }
+      }
+    }
+    anchor_mismatch_fraction = anchor_trusted_existing >= 10 && !errors.empty() ?
+        static_cast<double>(mismatch_count)/static_cast<double>(errors.size()) : 0.0;
+    persistent_anchor_->setGlobalMismatchFraction(anchor_mismatch_fraction);
+    for (const auto& f : track.tracked) {
+      auto dit = depth_by_id.find(f.id);
+      if (dit == depth_by_id.end() || !dit->second->valid) continue;
+      const auto* it = dit->second;
+      const Eigen::Vector4d pc = T_wc.inverse() *
+          Eigen::Vector4d(it->xyz_world.x(), it->xyz_world.y(), it->xyz_world.z(), 1.0);
+      if (pc.z() <= 0.2) continue;
+      const auto eit = anchor_errors.find(f.id);
+      if (eit == anchor_errors.end()) continue;
+      const double e = eit->second;
+      PersistentVisualAnchor::Observation ao;
+      ao.feature_id = f.id;
+      ao.stamp = pose_stamp;
+      ao.p_world = it->xyz_world;
+      ao.pixel_error = e;
+      ao.valid = std::isfinite(e);
+      ao.lidar_degraded = degen_severity > 0.3;
+      ao.source = it->source == "local_map"
+          ? PersistentVisualAnchor::Source::kCurrentLidarMap
+          : PersistentVisualAnchor::Source::kHistorical;
+      ao.allow_geometry_update = false;
+      const double current_depth_error =
+          std::hypot(intrinsics_.fx*pc.x()/pc.z()+intrinsics_.cx-f.u,
+                     intrinsics_.fy*pc.y()/pc.z()+intrinsics_.cy-f.v);
+      ao.current_depth_error = current_depth_error;
+      if (const auto* existing = persistent_anchor_->get(f.id)) {
+        ao.p_world = existing->p_world;
+      }
+      const auto ar = persistent_anchor_->observe(ao);
+      if (anchor_trace_file_.is_open()) {
+        if (!anchor_trace_header_written_) {
+          anchor_trace_file_ << "frame,stamp,feature_id,accepted,usable,created,isolated_now,"
+              "recovered,quality,source,pixel_error,age_s,variance_scale,x,y,z,"
+              "cov_xx,cov_yy,cov_zz,global_mismatch_fraction,current_depth_error\n";
+          anchor_trace_header_written_ = true;
+        }
+        anchor_trace_file_ << anchor_frame_index_ << ',' << pose_stamp << ',' << f.id
+            << ',' << ar.accepted << ',' << ar.usable << ',' << ar.created
+            << ',' << ar.isolated_now << ',' << ar.recovered
+            << ',' << static_cast<int>(ar.quality) << ',' << static_cast<int>(ao.source)
+            << ',' << e << ',' << ar.age_s << ',' << ar.variance_scale << ','
+            << ar.p_world.x() << ',' << ar.p_world.y() << ',' << ar.p_world.z() << ','
+            << ar.covariance(0,0) << ',' << ar.covariance(1,1) << ','
+            << ar.covariance(2,2) << ',' << anchor_mismatch_fraction << ','
+            << current_depth_error << '\n';
+      }
+    }
+    persistent_anchor_->prune(pose_stamp);
+    if (anchor_trace_file_.is_open()) anchor_trace_file_.flush();
+  }
 
   // 3.1) 纹理专用相机位姿：独立缓存，仅供着色；不改变 T_wc/T_wl 定位链路。
   if (opt_.texture_refine && !opt_.color_use_factor_pose) {
@@ -2168,22 +2728,33 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   // 4) 重投影约束 -> 6x6 法方程
   ReprojectionBuildStats reproj_stats;
   const auto blocks = reproj_->build(track.tracked, depths, T_wc, &reproj_stats);
+  const bool nav_active = opt_.navigation_safety.enable;
+  const bool reserve_injection_holdout =
+      opt_.eskf_independent_holdout && !nav_active;
+  std::vector<VisualResidualBlock> solve_blocks;
+  std::vector<VisualResidualBlock> holdout_blocks;
+  if (nav_active || reserve_injection_holdout) {
+    // Deterministic feature-space holdout. Only the safety-enabled experimental
+    // path changes the normal H/b composition; legacy A0 uses every block.
+    solve_blocks.reserve(blocks.size());
+    holdout_blocks.reserve(blocks.size() / opt_.navigation_safety.holdout_stride + 1);
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+      if ((i % static_cast<std::size_t>(opt_.navigation_safety.holdout_stride)) == 0) {
+        holdout_blocks.push_back(blocks[i]);
+      } else {
+        solve_blocks.push_back(blocks[i]);
+      }
+    }
+  }
+  const auto& blocks_for_update =
+      (nav_active || reserve_injection_holdout) ? solve_blocks : blocks;
   Eigen::MatrixXd H;
   Eigen::VectorXd b;
   double cost = 0.0;
-  reproj_->accumulate(blocks, H, b, cost);
+  reproj_->accumulate(blocks_for_update, H, b, cost);
   const auto t_reproj = std::chrono::steady_clock::now();
 
-  // 5) 退化门控
-  double degen_severity = 0.0;
-  Eigen::Vector3d degen_dir = Eigen::Vector3d::Zero();
-  if (!degeneracySignature(degen_severity, degen_dir) && !degen_stale_warned_) {
-    degen_stale_warned_ = true;
-    log(LogLevel::kWarn,
-        "未收到退化签名（超时 " + std::to_string(opt_.degen_timeout) +
-            "s）：退化门控将恒不触发。请给 Super-LIO 开启 "
-            "lio.observe.degeneracy_detect_en 且 degen_trans_only=1。");
-  }
+  // 5) 退化门控（签名已在可选锚点维护前读取）
   GateInputs inputs;
   inputs.lidar_degeneracy = degen_severity;
   inputs.tracked_features = static_cast<int>(track.tracked.size());
@@ -2249,7 +2820,39 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
       inputs.jacobian_condition = lmax / lmin;
     }
   }
-  const GateDecision decision = gate_->evaluate(inputs);
+  GateDecision decision = gate_->evaluate(inputs);
+  const bool original_gate_allows =
+      decision.mode == VisualMode::kAssistUpdate ||
+      decision.mode == VisualMode::kHighWeightUpdate;
+  NavigationPreDecision nav_pre;
+  nav_pre.state = navigation_safety_->state();
+  nav_pre.solve_allowed = true;
+  nav_pre.apply_allowed = true;
+  const bool quality_ok = valid_blocks >= std::max(1, opt_.reproj.min_constraints) &&
+      track.tracked.size() >= static_cast<std::size_t>(opt_.gate.min_tracked_features) &&
+      std::isfinite(inputs.reprojection_rmse) &&
+      inputs.reprojection_rmse <= opt_.gate.max_reprojection_rmse &&
+      decision.mode != VisualMode::kRejected;
+  nav_pre = navigation_safety_->beginVisualFrame(NavigationFrameInput{
+      pose_stamp, quality_ok, degen_severity > 0.3,
+      original_gate_allows, anchor_mismatch_fraction, anchor_trusted_existing,
+      decision.reason});
+  if (nav_pre.entered_fallback) {
+    discardPendingCorrection();
+    log(LogLevel::kWarn, std::string("[NavSafety] enter fallback: ") +
+        nav_pre.reason);
+  }
+  if (!nav_pre.solve_allowed) {
+    decision.visual_weight = 0.0;
+    decision.mode = VisualMode::kRejected;
+  } else if (nav_pre.verification_only) {
+    // Solve on the training blocks for held-out evaluation, but do not let
+    // the ordinary gate accept or publish the candidate.
+    decision.visual_weight = std::max(decision.visual_weight, 1e-6);
+  }
+  // Recovery ramp is applied once, to the solved dx in limitCorrection().
+  // Do not also scale decision.visual_weight here: that would change the
+  // regularized solution and apply the ramp twice.
   stat_visual_constraints_.fetch_add(static_cast<std::size_t>(valid_blocks),
                                      std::memory_order_relaxed);
   const auto t_gate = std::chrono::steady_clock::now();
@@ -2279,7 +2882,7 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
     factor_cb = factor_cb_;
   }
   FactorSnapshot snapshot;
-  if (factor_cb) {
+  if (factor_cb || sync_worker_active_) {
     snapshot = superlivo_a::combo::makeFactorSnapshot(
         stamp, pose_stamp, ++factor_snapshot_sequence_, update_input.quality,
         T_wl_base, T_wl_solve, T_lc_, intrinsics_.fx, intrinsics_.fy,
@@ -2298,6 +2901,52 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
     diag.pose_history_gap_limit = pose_history_max_gap_sec_;
     diag.tracked = static_cast<int>(track.tracked.size());
     diag.detected = track.detected;
+    diag.klt_rejected_fb = track.rejected_fb;
+    std::unordered_map<int, const FeatureObs*> grid_features;
+    grid_features.reserve(track.tracked.size() * 2 + 1);
+    for (const auto& f : track.tracked) grid_features[f.id] = &f;
+    auto grid_stats = [&](const std::vector<VisualResidualBlock>& blocks) {
+      constexpr int kGrid = 4;
+      int bins[kGrid * kGrid] = {};
+      int total = 0;
+      for (const auto& block : blocks) {
+        if (!block.valid) continue;
+        const auto it = grid_features.find(block.id);
+        if (it == grid_features.end()) continue;
+        const double fu = std::clamp(static_cast<double>(it->second->u) /
+                                         std::max(1, intrinsics_.width),
+                                     0.0, 0.999999);
+        const double fv = std::clamp(static_cast<double>(it->second->v) /
+                                         std::max(1, intrinsics_.height),
+                                     0.0, 0.999999);
+        const int iu = std::min(kGrid - 1, static_cast<int>(fu * kGrid));
+        const int iv = std::min(kGrid - 1, static_cast<int>(fv * kGrid));
+        ++bins[iv * kGrid + iu];
+        ++total;
+      }
+      int occupied = 0;
+      int maximum = 0;
+      double entropy = 0.0;
+      for (int count : bins) {
+        if (count <= 0) continue;
+        ++occupied;
+        maximum = std::max(maximum, count);
+        const double p = static_cast<double>(count) / total;
+        entropy -= p * std::log(p);
+      }
+      return std::array<double, 3>{
+          static_cast<double>(occupied),
+          total > 0 ? static_cast<double>(maximum) / total
+                    : std::numeric_limits<double>::quiet_NaN(),
+          total > 0 ? entropy / std::log(static_cast<double>(kGrid * kGrid))
+                    : std::numeric_limits<double>::quiet_NaN()};
+    };
+    const auto holdout_grid = grid_stats(holdout_blocks);
+    const auto solve_grid = grid_stats(solve_blocks);
+    diag.holdout_grid_cells = static_cast<int>(holdout_grid[0]);
+    diag.holdout_grid_max_frac = holdout_grid[1];
+    diag.holdout_grid_entropy = holdout_grid[2];
+    diag.solve_grid_cells = static_cast<int>(solve_grid[0]);
     diag.depth_valid = 0;
     diag.depth_local_map = 0;
     diag.depth_sweep = 0;
@@ -2434,43 +3083,90 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
     }
   }
 
-  const VisualUpdateOutput output = visual_update_->apply(update_input, decision);
-  const auto t_update = std::chrono::steady_clock::now();
-  if (factor_cb && opt_.factor_snapshot_after_update) {
-    auto& diag = snapshot.diagnostics;
-    diag.update_accepted = output.accepted ? 1 : 0;
-    diag.image_process_ms =
-        std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - current_visual_process_start_).count();
-    if (!std::isnan(last_visual_queue_wait_ms_)) {
-      diag.image_queue_wait_ms = last_visual_queue_wait_ms_;
+  VisualUpdateOutput output = visual_update_->apply(update_input, decision);
+  NavigationHoldoutMetrics holdout;
+  NavigationCorrectionLimit nav_limit;
+  bool nav_cumulative_ok = true;
+  double nav_cum_rot = 0.0;
+  double nav_cum_pos = 0.0;
+  std::string nav_reason = nav_pre.reason;
+  if (nav_active) {
+    if (output.accepted && nav_pre.verification_only) {
+      holdout = evaluateNavigationHoldout(holdout_blocks, output.dx,
+                                          opt_.navigation_safety);
+      if (holdout.passed) {
+        navigation_safety_->noteRecoveryEvidence(pose_stamp);
+      } else {
+        navigation_safety_->rejectCandidate(pose_stamp,
+                                             "holdout:" + holdout.reason);
+      }
+      nav_reason = "holdout:" + holdout.reason;
+      output.accepted = false;
+    } else if (output.accepted && nav_pre.apply_allowed) {
+      nav_limit = navigation_safety_->limitCorrection(output.dx, pose_stamp);
+      if (nav_limit.rejected) {
+        output.accepted = false;
+        nav_reason = nav_limit.reason;
+        navigation_safety_->rejectCandidate(pose_stamp, nav_limit.reason);
+      } else {
+        output.dx = nav_limit.dx;
+      }
+    } else if (!output.accepted) {
+      nav_reason = "visual-update-rejected";
     }
-    if (output.dx.size() == 6 && output.dx.allFinite()) {
-      diag.update_dx_rot = output.dx.head<3>().norm();
-      diag.update_dx_pos = output.dx.tail<3>().norm();
-    }
-    // Empty/invalid snapshots are also emitted; the host decides whether an
-    // observation factor may be published. No geometry is changed here.
-    factor_cb(snapshot);
   }
+  const auto t_update = std::chrono::steady_clock::now();
 
   // 7) 若接受：在同一个求解基准 T_wl_solve 上施加 dx；未接受时保留该基准，
   //    不能把已有修正丢掉后跳回原始 LIO。
   Eigen::Matrix4d T_wl_out = T_wl_solve;
+  if (output.accepted && nav_active) {
+    Eigen::Matrix4d T_candidate = applyLeftPerturbation(T_wc, output.dx) * T_lc_.inverse();
+    nav_cumulative_ok = navigation_safety_->cumulativeWithinLimits(
+        T_candidate, T_wl_base, &nav_cum_rot, &nav_cum_pos, &nav_reason);
+    if (!nav_cumulative_ok) {
+      output.accepted = false;
+      navigation_safety_->rejectCandidate(pose_stamp, nav_reason);
+    }
+  }
+  if (opt_.eskf_independent_holdout && !holdout_blocks.empty()) {
+    holdout = evaluateNavigationHoldout(holdout_blocks, output.dx,
+                                        opt_.navigation_safety);
+    if (output.dx.size() == 6 && output.dx.allFinite()) {
+      // Evaluate the same candidate at the actual nonlinear corrected pose.
+      // This remains diagnostic-only: admission and output.dx stay unchanged.
+      const Eigen::Matrix4d T_wc_geometric_after =
+          applyLeftPerturbation(T_wc, output.dx);
+      holdout = evaluateGeometricHoldout(
+          holdout, holdout_blocks, track.tracked, depths, T_wc,
+          T_wc_geometric_after, intrinsics_.fx, intrinsics_.fy,
+          intrinsics_.cx, intrinsics_.cy);
+    }
+    // Independent holdout is admission evidence only.  It must not change the
+    // legacy navigation state or the solved/applied dx here.
+    nav_reason += ";injection-holdout:" + holdout.reason;
+  }
   if (output.accepted) {
     stat_visual_accepted_.fetch_add(1, std::memory_order_relaxed);
     const Eigen::Matrix4d T_wc_corrected =
         applyLeftPerturbation(T_wc, output.dx);
     T_wl_out = T_wc_corrected * T_lc_.inverse();
+    if (opt_.eskf_passive_pose) {
+      // The target is still computed for gated admission, but no local pose
+      // offset/cache/pending delta is applied below.
+    }
     // 注入只传本次新增量 T_out*T_solve^-1；历史绝对修正已在 ESKF
     // 状态中，不能再次注入。T_delta 在 LiDAR/IMU 系下相同（T_wl=T_wb·T_bl）。
-    if (opt_.eskf_inject_enabled || opt_.pose_correction_export_enabled) {
+    if (!opt_.eskf_passive_pose &&
+        (opt_.eskf_inject_enabled || opt_.pose_correction_export_enabled)) {
       std::lock_guard<std::mutex> lk(inject_mutex_);
       inject_delta_ = T_wl_out * T_wl_solve.inverse();
       inject_stamp_ = pose_stamp;
       inject_pending_ = true;
     }
-    if (opt_.reinject) {
+    if (nav_active && !opt_.eskf_passive_pose)
+      navigation_safety_->noteCorrectionApplied(pose_stamp);
+    if (!opt_.eskf_passive_pose && opt_.reinject) {
       rememberPoseCorrection(pose_stamp, T_wl_out * T_wl_base.inverse());
       Eigen::Matrix4d T_own = T_wl_out;
       colorizer::PoseSample own{pose_stamp, T_own};
@@ -2485,34 +3181,143 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
       while (own_pose_cache_.size() > opt_.max_pose_samples) {
         own_pose_cache_.erase(own_pose_cache_.begin());
       }
-      if (opt_.color_use_own_odom) {
-        updateColorOwnPoseBack(T_wl_out, pose_stamp);
-      }
-    } else if (!opt_.eskf_inject_enabled && !opt_.external_pose_baseline) {
+    } else if (!opt_.eskf_passive_pose && !opt_.eskf_inject_enabled &&
+               !opt_.external_pose_baseline) {
       // pose_offset_ 是相对原始 LIO 的绝对偏移，必须包含此前历史，
       // 不能只保存本次 dx（否则下一帧会丢掉旧偏移）。
       pose_offset_ = T_wl_out * T_wl_img.inverse();
     }
   }
+  if ((factor_cb && opt_.factor_snapshot_after_update) || sync_worker_active_) {
+    auto& diag = snapshot.diagnostics;
+    diag.update_accepted = output.accepted ? 1 : 0;
+    diag.solved_dx_norm = output.solved_dx_norm;
+    diag.update_rejection_reason = output.rejection_reason;
+    if (!nav_reason.empty() && nav_reason != "ok")
+      diag.update_rejection_reason += ";nav:" + nav_reason;
+    diag.pose_stamp = pose_stamp;
+    diag.degeneracy_valid = degen_signature_valid ? 1 : 0;
+    diag.image_exposure_stamp = t_capture;
+    diag.constraint_count = update_input.valid_constraints;
+    snapshot.T_wl_corrected = T_wl_out;
+    diag.navigation_apply_allowed =
+        opt_.navigation_safety.enable ? (nav_pre.apply_allowed ? 1 : 0) : -1;
+    diag.holdout_count = holdout.count;
+    diag.holdout_before_rmse = holdout.before_rmse_px;
+    diag.holdout_after_rmse = holdout.after_rmse_px;
+    diag.holdout_passed = holdout.passed ? 1 : 0;
+    diag.holdout_reason = holdout.reason;
+    diag.geometric_holdout_count = holdout.geometric_count;
+    diag.geometric_holdout_before_rmse_px = holdout.geometric_before_rmse_px;
+    diag.geometric_holdout_after_rmse_px = holdout.geometric_after_rmse_px;
+    diag.geometric_holdout_improved_frac = holdout.geometric_improved_frac;
+    diag.geometric_holdout_median_gain_px = holdout.geometric_median_gain_px;
+    diag.image_process_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - current_visual_process_start_).count();
+    if (!std::isnan(last_visual_queue_wait_ms_)) {
+      diag.image_queue_wait_ms = last_visual_queue_wait_ms_;
+    }
+    if (output.dx.size() == 6 && output.dx.allFinite()) {
+      diag.update_dx_rot = output.dx.head<3>().norm();
+      diag.update_dx_pos = output.dx.tail<3>().norm();
+      diag.dx_rot_rad = diag.update_dx_rot;
+      diag.dx_pos_m = diag.update_dx_pos;
+    }
+    if (factor_cb) factor_cb(snapshot);
+    if (sync_worker_active_) {
+      finishSyncVisualCommit(sync_worker_token_, true, &snapshot,
+                             output.accepted ? "candidate-ready"
+                                             : "visual-update-rejected");
+      // The waiter owns the result now; prevent the early-return guard from
+      // overwriting it when this function returns.
+      sync_worker_active_ = false;
+    }
+  }
+
   // 7.1) 持久偏移的泄漏
   {
     const double dt =
         last_visual_stamp_ < 0.0 ? 0.0 : std::clamp(stamp - last_visual_stamp_, 0.0, 0.5);
     last_visual_stamp_ = stamp;
-    if (!opt_.reinject && !opt_.eskf_inject_enabled &&
+    if (!opt_.eskf_passive_pose && !opt_.reinject && !opt_.eskf_inject_enabled &&
         !opt_.external_pose_baseline) {
       decayPoseOffset(dt, degen_severity, degen_dir);
     }
   }
-  if (!opt_.reinject && !opt_.eskf_inject_enabled &&
+  if (!opt_.eskf_passive_pose && !opt_.reinject && !opt_.eskf_inject_enabled &&
       !opt_.external_pose_baseline) {
     T_wl_ = T_wl_out;  // 纯 A 偏移模式发布自己的最新位姿；inject/external 时原始 LIO 为准
   }
 
-  // 8) 发布修正后里程计与轨迹（按实际取用的位姿时刻打戳）。
-  savePose(T_wl_out, pose_stamp, true);
-  publishOdomAndPath(T_wl_out, pose_stamp);
+  // 8) 发布修正后里程计与轨迹（按实际取用的位姿时刻打戳）。被动注入实验
+  // 只发布求解基准；真正的状态改变只能来自 ESKF，避免双重叠加视觉偏移。
+  const Eigen::Matrix4d& T_wl_published =
+      opt_.eskf_passive_pose ? T_wl_solve : T_wl_out;
+  savePose(T_wl_published, pose_stamp, true);
+  // In staged mode the host publishes the two LIO revisions instead. Emitting
+  // A's exposure-time visual odom here would introduce a third timestamp path.
+  if (!sync_frame) publishOdomAndPath(T_wl_published, pose_stamp);
+  if (nav_active && !output.accepted && opt_.eskf_inject_enabled) {
+    // Do not leave an older accepted delta pending when this frame rejects.
+    discardPendingCorrection();
+  }
   const auto t_pub = std::chrono::steady_clock::now();
+
+  if (nav_active && navigation_trace_file_.is_open()) {
+    if (!navigation_trace_header_written_) {
+      navigation_trace_file_ << std::setprecision(17)
+          << "stamp,state,solve_allowed,apply_allowed,verification_only,"
+             "quality_ok,gate_allows,degen,recovery_streak,raw_rot,raw_pos,"
+             "applied_rot,applied_pos,holdout_n,holdout_before_rmse,"
+             "holdout_after_rmse,holdout_pass,cum_rot,cum_pos,cum_ok,reason\n";
+      navigation_trace_header_written_ = true;
+    }
+    navigation_trace_file_ << pose_stamp << ','
+        << navigationSafetyStateName(navigation_safety_->state()) << ','
+        << nav_pre.solve_allowed << ',' << nav_pre.apply_allowed << ','
+        << nav_pre.verification_only << ',' << quality_ok << ','
+        << original_gate_allows << ',' << degen_severity << ','
+        << navigation_safety_->recovery_streak() << ','
+        << (nav_limit.valid ? nav_limit.raw_rot_norm : 0.0) << ','
+        << (nav_limit.valid ? nav_limit.raw_pos_norm : 0.0) << ','
+        << (output.accepted && output.dx.size() == 6 ? output.dx.head<3>().norm() : 0.0)
+        << ',' << (output.accepted && output.dx.size() == 6 ? output.dx.tail<3>().norm() : 0.0)
+        << ',' << holdout.count << ',' << holdout.before_rmse_px << ','
+        << holdout.after_rmse_px << ',' << (holdout.passed ? 1 : 0) << ','
+        << nav_cum_rot << ',' << nav_cum_pos << ',' << nav_cumulative_ok << ','
+        << '"' << nav_reason << "\"\n";
+    navigation_trace_file_.flush();
+  }
+
+  if (pose_trace_file_.is_open()) {
+    if (!pose_trace_header_written_) {
+      pose_trace_file_ << std::setprecision(17)
+          << "stamp,pose_stamp,accepted,gate_mode,visual_weight,"
+          << "dx_rot_norm,dx_pos_norm,T_base_tx,T_base_ty,T_base_tz,"
+          << "T_solve_tx,T_solve_ty,T_solve_tz,T_out_tx,T_out_ty,T_out_tz,"
+          << "T_base_qx,T_base_qy,T_base_qz,T_base_qw,"
+          << "T_solve_qx,T_solve_qy,T_solve_qz,T_solve_qw,"
+          << "T_out_qx,T_out_qy,T_out_qz,T_out_qw\n";
+      pose_trace_header_written_ = true;
+    }
+    const Eigen::Quaterniond qb(T_wl_base.block<3, 3>(0, 0));
+    const Eigen::Quaterniond qs(T_wl_solve.block<3, 3>(0, 0));
+    const Eigen::Quaterniond qo(T_wl_out.block<3, 3>(0, 0));
+    const auto& dx = output.dx;
+    pose_trace_file_ << stamp << ',' << pose_stamp << ',' << (output.accepted ? 1 : 0)
+        << ',' << static_cast<int>(decision.mode) << ',' << decision.visual_weight << ','
+        << (dx.size() == 6 ? dx.head<3>().norm() : 0.0) << ','
+        << (dx.size() == 6 ? dx.tail<3>().norm() : 0.0);
+    for (const auto& T : {T_wl_base, T_wl_solve, T_wl_out}) {
+      pose_trace_file_ << ',' << T(0, 3) << ',' << T(1, 3) << ',' << T(2, 3);
+    }
+    for (const auto& q : {qb, qs, qo}) {
+      pose_trace_file_ << ',' << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w();
+    }
+    pose_trace_file_ << '\n';
+    pose_trace_file_.flush();
+  }
 
   // 8.5) 缓存本帧修正位姿（按 pose_stamp），供 color.use_own_odom=true 时着色插值。
   if (!opt_.reinject) {
@@ -2525,13 +3330,20 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
                             own_pose_cache_.begin() +
                                 (own_pose_cache_.size() - opt_.max_pose_samples));
     }
-    pushColorOwnPose(own);
+    if (opt_.color_use_own_odom || opt_.color_geometry_use_own_odom) {
+      pushColorOwnPose(own);
+    }
+  }
+  if (opt_.color_use_own_odom || opt_.color_geometry_use_own_odom) {
+    // Publish one exposure-time node for every processed frame, including
+    // rejected updates (T_wl_out then retains the prior corrected history).
+    updateColorOwnPoseBack(T_wl_out, pose_stamp);
   }
   if (opt_.color_use_factor_pose) {
     // One exact node per processed image exposure time. Rejected frames publish
     // their original LIO baseline, so an accepted neighbor never leaks into a
     // rejection. This cache is consumed only by camera projection in colorizeFrame.
-    handleCamOdom(T_wl_out, pose_stamp);
+    handleCamOdom(opt_.eskf_passive_pose ? T_wl_solve : T_wl_out, pose_stamp);
   }
 
   // 9) 彩色点云已拆到独立着色线程：点云事件自行驱动配对/着色，worker 不再触发。
@@ -2540,6 +3352,36 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
                const std::chrono::steady_clock::time_point& b) {
     return std::chrono::duration<double, std::milli>(b - a).count();
   };
+
+  if (visual_timing_file_.is_open()) {
+    std::vector<int> ages;
+    ages.reserve(track.tracked.size());
+    int reconnected_active = 0;
+    for (const auto& feature : track.tracked) {
+      ages.push_back(feature.track_age);
+      if (feature.reconnected) ++reconnected_active;
+    }
+    int age_p50 = -1;
+    if (!ages.empty()) {
+      std::nth_element(ages.begin(), ages.begin() + ages.size() / 2, ages.end());
+      age_p50 = ages[ages.size() / 2];
+    }
+    visual_timing_file_ << std::setprecision(17) << pose_stamp << ','
+        << ms(t_start, t_front) << ',' << ms(t_front, t_depth) << ','
+        << ms(t_depth, t_reproj) << ',' << ms(t_reproj, t_gate) << ','
+        << ms(t_gate, t_update) << ',' << ms(t_update, t_pub) << ','
+        << ms(t_start, t_end) << ',' << valid_blocks << ','
+        << track.tracked.size() << ',' << (output.accepted ? 1 : 0) << ','
+        << track.detected << ',' << track.lk_failed << ','
+        << track.backward_failed << ',' << track.outside_image << ','
+        << track.outside_roi << ',' << track.rejected_fb << ','
+        << track.patch_reconnect_attempted << ',' << track.patch_reconnected << ','
+        << track.patch_reconnect_rejected << ',' << age_p50 << ','
+        << reconnected_active << ',' << track.long_term_eligible << ','
+        << track.long_term_ok << ',' << track.long_term_fused << ','
+        << track.long_term_rejected << ',' << reproj_stats.age_rejected << '\n';
+    visual_timing_file_.flush();
+  }
 
   // 10) 诊断日志（1 Hz 节流）
   if (opt_.debug_visual) {
@@ -2647,8 +3489,12 @@ void VisualPipeline::drainPendingColorization(const ColorSnapshot& snap) {
     // 位姿仍未到齐：等一会儿再来（新位姿镜像到后由唤醒/兜底超时重试）。
     // 超过上限说明确实等不到。
     const double waited = std::chrono::duration<double>(now - it->queued_at).count();
-    if (waited > kPendingColorTimeoutSec) {
+    if (waited > kPendingColorTimeoutSec || opt_.color_fault_mode == 2) {
       stat_drop_pose_.fetch_add(1, std::memory_order_relaxed);
+      if (opt_.color_fault_mode == 2) {
+        stat_color_wait_timeout_.fetch_add(1, std::memory_order_relaxed);
+        stat_color_fault_injected_.fetch_add(1, std::memory_order_relaxed);
+      }
       char buf[256];
       std::snprintf(buf, sizeof(buf),
                     "彩色[丢弃] 等待位姿超时: t_cloud=%.4f t_img=%.4f 已等 %.2fs",
@@ -3346,7 +4192,6 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
       !camPoseAtStampColor(snap, t_img, T_wl_img)) {
     return false;
   }
-
   // 统一时间基准：相机位姿取 t_img，点云世界系变换取 t_cloud。
   colorizer::ColorizerPipeline::Options options = colorizer_options_;
   Eigen::Matrix4d T_wc_img = T_wl_img * T_lc_;
@@ -3370,7 +4215,10 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
     logThrottled("texture_color", 1000, LogLevel::kInfo, dbg);
   }
   Eigen::Matrix4d T_wl_use = T_wl_cloud;
-  std::vector<colorizer::PoseSample> color_poses = snap.poses;
+  std::vector<colorizer::PoseSample> color_poses =
+      (opt_.color_use_own_odom || opt_.color_geometry_use_own_odom)
+          ? snap.own_poses
+          : snap.poses;
   cv::Mat gray_for_photo;
   // #region debug-point WCM: walk-color-misalignment 逐帧取证（仅观察，不改逻辑）
   const bool dbg_on = opt_.debug_pose && std::getenv("WCM_DEBUG") != nullptr;
@@ -3385,6 +4233,10 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
     if (dbg_first_cloud < 0.0) dbg_first_cloud = t_cloud;
     dbg_rel = t_cloud - dbg_first_cloud;
   }
+  const double dbg_t1 = [] {
+    const char* s = std::getenv("WCM_T1");
+    return s ? std::atof(s) : 23.0;
+  }();
   const std::string dbg_dir = [] {
     const char* s = std::getenv("WCM_DIR");
     return s ? std::string(s) : std::string("/tmp/wcm_frames");
@@ -3395,10 +4247,11 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
     cv::cvtColor(frame.image, gray_for_photo, cv::COLOR_BGR2GRAY);
     bool ok = false;
     if (opt_.photo_map_anchor) {
-      // 地图锚定：绝对参考，慢漂移显式可见；结果同时用于着色与建图。
+      // 地图锚定：绝对参考，慢漂移显式可见；默认同时用于着色与建图，
+      // photo_map_geometry=false 时仅改变取色投影。
       T_wc_img = refineColorPoseMap(gray_for_photo, T_wl_cloud, frame.points_lidar,
                                     T_wc_img, ok);
-      if (ok) {
+      if (ok && opt_.photo_map_geometry) {
         T_wl_use = T_wc_img * T_lc_.inverse();
         color_poses.clear();
         color_poses.push_back(colorizer::PoseSample{t_cloud - 1e-3, T_wl_use});
@@ -3475,9 +4328,31 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   const bool raw_distorted_sampling =
       opt_.color_raw_distorted_sampling && opt_.color_undistort_enabled &&
       !opt_.visual_localization_enabled;
-  const std::vector<colorizer::ColoredPoint> colored =
-      pipeline.process(combined_points, combined_stamps, images_for_frame, color_poses,
-                       &stage_stats, raw_distorted_sampling ? &distortion_ : nullptr);
+  std::vector<colorizer::ColoredPoint> colored;
+  bool color_process_failed = false;
+  if (opt_.color_fault_mode == 1) {
+    color_process_failed = true;
+    stat_color_fault_injected_.fetch_add(1, std::memory_order_relaxed);
+    stat_color_process_exception_.fetch_add(1, std::memory_order_relaxed);
+    logThrottled("color_fault", 1000, LogLevel::kWarn,
+                 "[FaultInjection] colorizer failure; drop only this color frame");
+  } else {
+    try {
+      colored = pipeline.process(
+          combined_points, combined_stamps, images_for_frame, color_poses,
+          &stage_stats, raw_distorted_sampling ? &distortion_ : nullptr);
+    } catch (const std::exception& e) {
+      color_process_failed = true;
+      stat_color_process_exception_.fetch_add(1, std::memory_order_relaxed);
+      logThrottled("color_exception", 1000, LogLevel::kError,
+                   std::string("Colorizer exception isolated: ") + e.what());
+    } catch (...) {
+      color_process_failed = true;
+      stat_color_process_exception_.fetch_add(1, std::memory_order_relaxed);
+      logThrottled("color_exception", 1000, LogLevel::kError,
+                   "Colorizer unknown exception isolated");
+    }
+  }
   const auto t_proj1 = std::chrono::steady_clock::now();
   auto add_stage = [](std::size_t& total, std::size_t value) { total += value; };
   add_stage(color_stage_total_.input, stage_stats.input);
@@ -3538,7 +4413,7 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   }
 
   // #region debug-point WCM: 逐帧位姿/图像配对/photo 修正 + 投影叠加取证
-  if (dbg_on && dbg_rel >= 13.0 && dbg_rel <= 23.0) {
+  if (dbg_on && dbg_rel >= 2.0 && dbg_rel <= dbg_t1) {
     static double dbg_prev_t = -1.0;
     static Eigen::Matrix4d dbg_prev_cloud = Eigen::Matrix4d::Identity();
     static Eigen::Matrix4d dbg_prev_img = Eigen::Matrix4d::Identity();
@@ -3601,8 +4476,8 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
       }
       cv::putText(overlay, name, cv::Point(10, 24), cv::FONT_HERSHEY_SIMPLEX, 0.6,
                   cv::Scalar(0, 255, 255), 1);
-      cv::imwrite(stem + "_overlay.jpg", overlay);
-      cv::imwrite(stem + "_img.jpg", frame.image);
+      cv::imwrite(stem + "_overlay.png", overlay);
+      cv::imwrite(stem + "_img.png", frame.image);
     }
     // 该帧彩色点（LiDAR 系, xyz + rgb），供离线与 LIO 点云逐点对照。
     FILE* fp = std::fopen((stem + "_frame.txt").c_str(), "w");
@@ -3614,16 +4489,24 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
         std::fprintf(fp, "# %.9f %.9f %.9f %.9f\n", T_wl_cloud(r, 0), T_wl_cloud(r, 1),
                      T_wl_cloud(r, 2), T_wl_cloud(r, 3));
       }
-      std::fprintf(fp, "# T_wc_img\n");
-      for (int r = 0; r < 4; ++r) {
-        std::fprintf(fp, "# %.9f %.9f %.9f %.9f\n", T_wc_img(r, 0), T_wc_img(r, 1),
-                     T_wc_img(r, 2), T_wc_img(r, 3));
-      }
-      std::fprintf(fp, "# fx=%.6f fy=%.6f cx=%.6f cy=%.6f\n", opt_.intrinsics.fx,
-                   opt_.intrinsics.fy, opt_.intrinsics.cx, opt_.intrinsics.cy);
-      for (const auto& cp : colored) {
+      const auto write_pose = [&](const char* label, const Eigen::Matrix4d& T) {
+        std::fprintf(fp, "# %s\n", label);
+        for (int r = 0; r < 4; ++r) {
+          std::fprintf(fp, "# %.12f %.12f %.12f %.12f\n",
+                       T(r, 0), T(r, 1), T(r, 2), T(r, 3));
+        }
+      };
+      write_pose("T_wc_lio", T_wc_lio);
+      write_pose("T_wc_visual_before_photo", T_wc_before_photo);
+      write_pose("T_wc_img", T_wc_img);
+      std::fprintf(fp, "# fx=%.6f fy=%.6f cx=%.6f cy=%.6f width=%d height=%d\n",
+                   opt_.intrinsics.fx, opt_.intrinsics.fy,
+                   opt_.intrinsics.cx, opt_.intrinsics.cy,
+                   frame.image.empty() ? 0 : frame.image.cols,
+                   frame.image.empty() ? 0 : frame.image.rows);
+      for (const auto& cp : current_colored) {
         if (cp.quality <= 0.0F) continue;
-        std::fprintf(fp, "%.4f %.4f %.4f %.0f %.0f %.0f %d\n", cp.xyz.x(), cp.xyz.y(),
+        std::fprintf(fp, "%.6f %.6f %.6f %.0f %.0f %.0f %d\n", cp.xyz.x(), cp.xyz.y(),
                      cp.xyz.z(), cp.rgb.x(), cp.rgb.y(), cp.rgb.z(),
                      cp.highlight ? 1 : 0);
       }
@@ -3656,13 +4539,70 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   }
   accumulateColoredMap(*map_points, t_cloud, snap, frame.image, T_wc_img,
                        (opt_.photo_refine &&
-                        (opt_.photo_refine_geometry || opt_.photo_map_anchor))
+                        (opt_.photo_refine_geometry ||
+                         (opt_.photo_map_anchor && opt_.photo_map_geometry)))
                            ? &T_wl_use
                            : nullptr,
                        extra_map_colored.empty() ? nullptr : &extra_map_colored);
+  // #region debug-point D: per-frame acquisition order, point indices and poses
+  if (!opt_.color_pose_diag_csv.empty()) {
+    std::string trace_path = opt_.color_pose_diag_csv;
+    const std::size_t slash = trace_path.find_last_of("/\\");
+    if (slash != std::string::npos) {
+      trace_path = trace_path.substr(0, slash + 1) + "a_color_frame_trace.csv";
+      std::ofstream trace(trace_path, std::ios::app);
+      if (trace.is_open()) {
+        static std::size_t color_frame_trace_rows = 0;
+        if (color_frame_trace_rows++ == 0) {
+          trace << std::setprecision(17)
+                << "t_cloud,t_img,t_pair,input_points,colored_points,"
+                   "map_size_after,cloud_img_dp_mm,cloud_img_dr_deg,"
+                   "cloud_accum_dp_mm,cloud_accum_dr_deg,"
+                   "T_cloud_tx,T_cloud_ty,T_cloud_tz,"
+                   "T_img_tx,T_img_ty,T_img_tz,"
+                   "T_accum_tx,T_accum_ty,T_accum_tz\n";
+        }
+        Eigen::Matrix4d T_accum = T_wl_cloud;
+        if (opt_.photo_refine &&
+            (opt_.photo_refine_geometry ||
+             (opt_.photo_map_anchor && opt_.photo_map_geometry))) {
+          T_accum = T_wl_use;
+        }
+        const auto pose_delta = [](const Eigen::Matrix4d& a,
+                                    const Eigen::Matrix4d& b,
+                                    double& dp_mm, double& dr_deg) {
+          dp_mm = (a.block<3, 1>(0, 3) - b.block<3, 1>(0, 3)).norm() * 1000.0;
+          const Eigen::Matrix3d dR =
+              a.block<3, 3>(0, 0) * b.block<3, 3>(0, 0).transpose();
+          dr_deg = Eigen::AngleAxisd(
+                       Eigen::Quaterniond(dR).normalized())
+                       .angle() *
+                   180.0 / M_PI;
+        };
+        double cloud_img_dp = 0, cloud_img_dr = 0;
+        double cloud_acc_dp = 0, cloud_acc_dr = 0;
+        pose_delta(T_wl_cloud, T_wl_img, cloud_img_dp, cloud_img_dr);
+        pose_delta(T_wl_cloud, T_accum, cloud_acc_dp, cloud_acc_dr);
+        trace << std::setprecision(17) << t_cloud << ',' << t_img << ','
+              << frame.t_pair << ',' << frame.points_lidar.size() << ','
+              << colored_count << ',' << colored_map_.size() << ','
+              << cloud_img_dp << ',' << cloud_img_dr << ',' << cloud_acc_dp << ','
+              << cloud_acc_dr << ',' << T_wl_cloud(0, 3) << ','
+              << T_wl_cloud(1, 3) << ',' << T_wl_cloud(2, 3) << ','
+              << T_wl_img(0, 3) << ',' << T_wl_img(1, 3) << ','
+              << T_wl_img(2, 3) << ',' << T_accum(0, 3) << ','
+              << T_accum(1, 3) << ',' << T_accum(2, 3) << '\n';
+      }
+    }
+  }
+  // #endregion debug-point D
   // 本帧没拿到颜色的点：因高光被拒的进高光地图，其余（视场外/遮挡/采样失败）
   // 进未染色地图。两批互斥，避免同一点在两份文件里重复。
-  if (save_uncolored_ || save_highlight_) {
+  if (colored.empty() && color_process_failed) {
+    // A failed colorizer must not silently make the whole geometric scan
+    // disappear from the diagnostic uncolored map.
+    appendUncolored(frame.points_lidar, t_cloud, snap);
+  } else if (save_uncolored_ || save_highlight_) {
     std::vector<Eigen::Vector3f> rest;
     std::vector<Eigen::Vector3f> hl_points;
     std::vector<Eigen::Vector3f> hl_colors;
@@ -3769,31 +4709,8 @@ bool VisualPipeline::correctedPoseAtStamp(double stamp, Eigen::Matrix4d& T_wl,
     return false;
   }
   Eigen::Matrix4d T_delta = Eigen::Matrix4d::Identity();
-  if (!correction_cache_.empty()) {
-    // 第一条有效修正之前保持单位变换，不能把它追溯施加到更早的历史；
-    // 最后一条之后保持最近修正，不做外推衰减，避免旧修正突然消失。
-    if (stamp < correction_cache_.front().stamp) {
-      T_delta = Eigen::Matrix4d::Identity();
-    } else if (stamp >= correction_cache_.back().stamp) {
-      T_delta = correction_cache_.back().T_wl;
-    } else {
-      for (std::size_t i = 1; i < correction_cache_.size(); ++i) {
-        if (stamp <= correction_cache_[i].stamp) {
-          const double t0 = correction_cache_[i - 1].stamp;
-          const double t1 = correction_cache_[i].stamp;
-          const double a = std::clamp((stamp - t0) / std::max(1e-9, t1 - t0), 0.0, 1.0);
-          const Eigen::Matrix4d& A = correction_cache_[i - 1].T_wl;
-          const Eigen::Matrix4d& B = correction_cache_[i].T_wl;
-          T_delta.block<3, 3>(0, 0) =
-              Eigen::Quaterniond(A.block<3, 3>(0, 0))
-                  .slerp(a, Eigen::Quaterniond(B.block<3, 3>(0, 0)))
-                  .toRotationMatrix();
-          T_delta.block<3, 1>(0, 3) =
-              (1.0 - a) * A.block<3, 1>(0, 3) + a * B.block<3, 1>(0, 3);
-          break;
-        }
-      }
-    }
+  if (!interpolatePoseCorrection(correction_cache_, stamp, T_delta)) {
+    return false;
   }
   T_wl = T_delta * T_lio;
   return T_wl.allFinite();
@@ -3801,28 +4718,19 @@ bool VisualPipeline::correctedPoseAtStamp(double stamp, Eigen::Matrix4d& T_wl,
 
 void VisualPipeline::rememberPoseCorrection(double stamp,
                                             const Eigen::Matrix4d& T_delta) {
-  if (!T_delta.allFinite()) return;
-  for (auto& sample : correction_cache_) {
-    if (std::abs(sample.stamp - stamp) < 1e-6) {
-      sample.T_wl = T_delta;
-      return;
-    }
-  }
-  correction_cache_.push_back(colorizer::PoseSample{stamp, T_delta});
-  std::sort(correction_cache_.begin(), correction_cache_.end(),
-            [](const auto& a, const auto& b) { return a.stamp < b.stamp; });
-  if (correction_cache_.size() > opt_.max_pose_samples) {
-    correction_cache_.erase(correction_cache_.begin());
-  }
+  rememberPoseCorrectionSample(correction_cache_, stamp, T_delta,
+                               static_cast<std::size_t>(opt_.max_pose_samples));
 }
 
 // ---- 着色线程版本：查镜像缓存快照，插值/clamp 语义与 worker 版完全一致 ----
 
 bool VisualPipeline::poseAtStampColor(const ColorSnapshot& snap, double stamp,
                                       Eigen::Matrix4d& T_wl, bool clamp_future) const {
-  // TUM oracle replaces only the camera projection source. Point-cloud world
-  // transforms must always remain on the actual LIO pose cache.
-  return poseAtFromCache(opt_.color_use_own_odom ? snap.own_poses : snap.poses, stamp,
+  // Camera-only TUM/external sources are handled by camPoseAtStampColor. This
+  // selector controls the trajectory used to move body points into world.
+  const bool use_own = opt_.color_use_own_odom ||
+                       opt_.color_geometry_use_own_odom;
+  return poseAtFromCache(use_own ? snap.own_poses : snap.poses, stamp,
                          T_wl, clamp_future);
 }
 
@@ -3978,7 +4886,10 @@ void VisualPipeline::accumulateColoredMap(
   } else {
     colorizer::LidarPoseInterpolator interp(
         colorizer::LidarPoseInterpolator::Options{pose_history_max_gap_sec_});
-    for (const auto& sample : snap.poses) {
+    for (const auto& sample :
+         (opt_.color_use_own_odom || opt_.color_geometry_use_own_odom)
+             ? snap.own_poses
+             : snap.poses) {
       interp.addSample(sample);
     }
     if (!interp.poseAt(stamp, T_wl)) {
@@ -4121,6 +5032,7 @@ void VisualPipeline::accumulateColoredMap(
   for (std::size_t cp_index = 0; cp_index < points.size(); ++cp_index) {
     const auto& cp = points[cp_index];
     if (added >= room) {
+      source_sweep_index_invalid_ = true;
       break;
     }
     if (cp.quality <= 0.0F) {
@@ -4149,6 +5061,22 @@ void VisualPipeline::accumulateColoredMap(
     q.a = 255;
     colored_map_.push_back(q);
     ++added;
+  }
+
+  if (source_sweep_index_file_) {
+    const std::size_t end = colored_map_.size();
+    const Eigen::Quaterniond q(T_wl.block<3, 3>(0, 0));
+    source_sweep_index_file_
+        << source_sweep_index_count_ << ',' << std::setprecision(17) << stamp << ','
+        << (end - added) << ',' << end << ',' << added << ','
+        << T_wl(0, 3) << ',' << T_wl(1, 3) << ',' << T_wl(2, 3) << ','
+        << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w() << ','
+        << 0 << ',' << ((opt_.voxel_outlier_filter ||
+                         source_sweep_index_invalid_) ? 1 : 0) << '\n';
+    ++source_sweep_index_count_;
+    // Flush periodically: per-frame lines are tiny, but an aborted replay must
+    // still leave enough ranges for partial-window diagnostics.
+    if ((source_sweep_index_count_ % 25) == 0) source_sweep_index_file_.flush();
   }
 
   // 分片落盘：每 N 个真正上过色的帧（或每 N 秒）把一个增量段交给落盘线程
@@ -4268,7 +5196,10 @@ void VisualPipeline::appendUncolored(const std::vector<Eigen::Vector3f>& points_
   // （不回退最新位姿，避免跨帧错位）。
   colorizer::LidarPoseInterpolator interp(
       colorizer::LidarPoseInterpolator::Options{pose_history_max_gap_sec_});
-  for (const auto& sample : snap.poses) {
+  for (const auto& sample :
+       (opt_.color_use_own_odom || opt_.color_geometry_use_own_odom)
+           ? snap.own_poses
+           : snap.poses) {
     interp.addSample(sample);
   }
   Eigen::Matrix4d T_wl = Eigen::Matrix4d::Identity();
@@ -4339,6 +5270,11 @@ void VisualPipeline::saveUncoloredMap() {
   uncolored_map_.width = static_cast<std::uint32_t>(uncolored_map_.size());
   uncolored_map_.height = 1;
   uncolored_map_.is_dense = false;
+  if (opt_.color_fault_mode == 3) {
+    stat_color_fault_injected_.fetch_add(1, std::memory_order_relaxed);
+    const double sec = std::clamp(opt_.color_fault_save_block_sec, 0.0, 30.0);
+    std::this_thread::sleep_for(std::chrono::duration<double>(sec));
+  }
   if (pcl::io::savePCDFileBinary(path, uncolored_map_) == 0) {
     log(LogLevel::kInfo, "未染色地图已保存: " + path + "（" +
                              std::to_string(uncolored_map_.size()) + " 点，世界系）");
@@ -4365,7 +5301,10 @@ void VisualPipeline::appendHighlight(const std::vector<Eigen::Vector3f>& points_
   }
   colorizer::LidarPoseInterpolator interp(
       colorizer::LidarPoseInterpolator::Options{pose_history_max_gap_sec_});
-  for (const auto& sample : snap.poses) {
+  for (const auto& sample :
+       (opt_.color_use_own_odom || opt_.color_geometry_use_own_odom)
+           ? snap.own_poses
+           : snap.poses) {
     interp.addSample(sample);
   }
   Eigen::Matrix4d T_wl = Eigen::Matrix4d::Identity();

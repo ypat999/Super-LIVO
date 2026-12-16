@@ -6,6 +6,10 @@
 > 2. **FL2 split A**：`a_pipeline_factor_exporter` 运行同一套 VisualPipeline，输出重投影或 6D
 >    因子，由 `fl2_lio_node` 决定是否注入；这是近期 Retail/Bright 完整回放使用的口径，详见 §10。
 >
+> **2026-12-16 更新：** 单体 `visual_a_app` 默认 `visual-debug + update.enable=true +
+> inject=true/staged`，ESKF 位姿观测在 dense/map commit 前同步提交。四路产品的几何和相机
+> 必须共用在线轨迹；02/03 使用 `color.geometry_use_own_odom=true`，详见 §11。
+>
 > 早期 NTU VIRAL `eee_03` 的 ATE 0.221 m 与退化走廊结论只适用于当时的单体版本；状态回灌链路
 > 虽已打通，但未表现出有效纠正力（同 bag |A−LIO|≤0.7 m），详见 §8。当前彩色输出默认不做
 > 无条件 1 cm 体素时间中位回填，避免抹平文字和细纹理；`median_voxel_size` 默认 0。
@@ -89,7 +93,7 @@ Super-LIO 主干 + 视觉支路），与纯 LIO 的 `super_lio_node` 互不影�
 | 形态 | 用法 | 当前状态 |
 | --- | --- | --- |
 | 状态回灌 | 视觉修正只更新 A 自己的修正轨迹缓存，LIO 侧不动 | 可选（§8.2 `update.reinject`），默认 false |
-| 代码级注入 | `SuperLIO::ExternalObserve()` → `ESKF::UpdateObserve(...)` | A 可选（`inject`，默认 false）；B 使用 `UpdateObserveFull`（见 [B README §5.1](../solution_b_tight_coupled/README.md)） |
+| 代码级注入 | `SuperLIO::ExternalObserve()` → `ESKF::UpdateObserve(...)` | 单体 A 默认 `inject=true`、`inject.mode=staged`；其他模式可显式关闭。B 使用 `UpdateObserveFull`（见 [B README §5.1](../solution_b_tight_coupled/README.md)） |
 
 `inject` 与 `update.reinject` 互斥，同时为 true 会拒绝启动。`inject` 还要求
 `runtime.mode=visual-debug`；production/color-only 会强制关闭 ESKF 注入。
@@ -134,9 +138,12 @@ intrinsic.yaml 内参+畸变、FAST-Calib 外参 Rcl/Pcl 成功则覆盖数据�
 | A3 | LiDAR 深度辅助 2D-3D 更新 | 普通场景不劣化；退化场景航向漂移可观测地改善 |
 | A4 | 退化门控与权重调优 | 视觉失效时能自动回退到纯 LIO 行为 |
 
-> 当前 `visual_a_params.yaml`、`visual_a_move*.yaml`、`visual_a_ntu.yaml` 的回放默认均为
-> `update.enable: false`、`update.reinject: false`。需要实验视觉修正时，在
-> `runtime.mode=visual-debug` 下显式打开 `update.enable`，并按需选择 `reinject` 或 `inject`。
+> 当前 `visual_a_params.yaml` 默认 `runtime.mode=visual-debug`、`update.enable=true`、
+> `update.reinject=false`、`inject=true/mode=staged`。`visual_a_move*.yaml`、
+> `visual_a_ntu.yaml` 等数据集专用文件仍可能保留各自的覆盖值，运行时以实际加载顺序和
+> `experiment_overrides.txt` 为准。纯 LIO/只染色必须显式设置
+> `update.enable=false`、`inject=false`；需要本地修正轨迹而非 ESKF 时设置
+> `inject=false`、`update.reinject=true`。
 > `production` 不运行 KLT/深度/重投影/更新；`color.enable_output=false` 时连彩色点云链路也关闭。
 > `color.undistort=true` 保持针孔模型与去畸变图一致；若同时设置
 > `color.raw_distorted_sampling=true`，production/color-only 不再整图 remap，而是在每个
@@ -164,7 +171,7 @@ intrinsic.yaml 内参+畸变、FAST-Calib 外参 Rcl/Pcl 成功则覆盖数据�
 - 完全退化（`n_effect=0`，cond=1e12）由 `axes>0 || active` 硬触发直接置 sev=1，不走映射。
 - 签名超时 `gate.degen_timeout`（1.0 s）内未收到则视为无签名，按健康处理。
 
-### 8.2 状态回灌 `update.reinject`（默认 false）
+### 8.2 状态回灌 `update.reinject`（默认 false，与 inject 二选一）
 
 `reinject` 与 ESKF `inject` 只能二选一。当前实现把原始 LIO 与视觉修正分开保存：
 
@@ -432,3 +439,63 @@ P50/P90/P99/max 约 485/806/1121/1397，最小特征值始终为正（全段最�
 **同一可复用轨迹/扫描序列**上核查异常时段的点面对应与地图平面稳定性，并将原图、
 IMU 传播和逐扫描时间对齐；在获得可重复的同轨迹基线前，不扩大颜色、KNN、补洞、
 去重、全局时间偏移或视觉权重扫描。
+
+## 11. 单体四路在线产品与轨迹一致性（2026-12-16）
+
+本节是 `visual_a_app + 第三方 Super-LIO` 的结果，**不是 §10 的 FL2 split A**。
+复现入口为 [`super_livo_visual_a/scripts/run_four_products.sh`](super_livo_visual_a/scripts/run_four_products.sh)，
+公共输出配置为 [`config/four_products_common.yaml`](super_livo_visual_a/config/four_products_common.yaml)。
+
+```bash
+A=solution_a_lightweight/super_livo_visual_a
+
+# Bright：完整 66.7 s，START=0，0.5x，1280x1024 标定
+SEQ=bright MODE=eskf_inject TAG=bright_v1 bash "$A/scripts/run_four_products.sh"
+
+# Retail：默认 START=0、136 s、1x；可用 BAG/OUT_ROOT 覆盖
+SEQ=retail MODE=vio_color TAG=retail_v1 bash "$A/scripts/run_four_products.sh"
+```
+
+`MODE` 可选 `lio`、`lio_color`、`vio_color`、`eskf_inject`，缺省为 `eskf_inject`。
+四种模式串行执行；脚本拒绝同一 `ROS_DOMAIN_ID` 上的活动节点或 bag，不终止其他代理。
+`MAP_SAVE=1` 时检查 `/map_save` 响应；`lio.map.save_interval=1` 让短序列也有可合并的
+未滤波扫描分片。`merge_full_rgb.py` 将 colored/uncolored 直接拼接，不采样、不去重。
+
+### 11.1 位姿链与产品语义
+
+```text
+raw LIO pose_cache ──视觉修正历史 Δ(t)──► own_poses（02/03 在线融合轨迹）
+                                              │
+                    ┌─────────────────────────┼─────────────────────────┐
+                    ▼                         ▼                         ▼
+          Colorizer 点云 world 变换   colored/uncolored 地图累积    曝光时刻相机
+```
+
+- `color.geometry_use_own_odom=true`：上述三处统一使用 `snap.own_poses`；
+  `color.use_own_odom` 仍可单独控制相机是否使用 own 轨迹。
+- `updateColorOwnPoseBack` 按曝光 stamp 插入/替换节点；接受和拒绝的视觉帧都发布
+  `T_wl_out`，避免把新矩阵写进旧 raw LIO 时间戳样本。
+- `visual.require_exact_exposure_pose=true`：图像排队等待 `last_odom_stamp` 覆盖曝光
+  时刻，`poseAtFromCache(..., clamp_future=false)`；0.25 s 内仍无真实覆盖则本帧视觉
+  更新失败。该限制不作用于 `sync_worker_active` 的精确同步宿主位姿。
+- 03 的 `color.use_factor_pose=true` 只改变相机投影节点；几何仍由
+  `geometry_use_own_odom` 决定。不能把“factor 相机”误当成几何轨迹开关。
+- 04 使用 staged 同步提交：视觉候选、策略允许和 ESKF 实际应用分别记录在
+  `injection_trace.csv`；只有 `applied=1` 才计入实际回灌。
+
+### 11.2 已完成结果
+
+| 数据集 | 01 XYZI | 02 RGB | 03 RGB | 04 RGB | 04 applied |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Retail_Street v4 | 28,920,701 | 28,791,882 | 28,416,973 | 28,756,095 | 422 |
+| Bright_Screen_Wall | 14,943,425 | 14,871,629 | 14,811,965 | 14,961,010 | 153 |
+
+02/03 的 sweep 世界位姿与融合轨迹插值差在 Retail 中位约 2.84/2.85 mm，在 Bright 约
+0.41/0.37 mm。该差值主要来自 raw odom 与曝光节点的时间插值/缓存采样，不是逐点 ID
+误差。所有 PCD 均通过完整 payload、有限 XYZ 和非全黑 RGB 检查；没有体素降采样、
+空间合并、跨帧去重或中位色替换。
+
+Bright 4 mm 墙面文字覆盖率为 0.9886/0.9876/0.9884，strong-edge fraction 为
+0.7128/0.7350/0.7660（02/03/04）。覆盖率近似相同，因此 edge 可作同口径比较；但没有
+独立真值，不能据此声称绝对 ATE 或证明 VIO 修正必然正确。特征空间分布和 Jacobian
+可观性仍需独立评估。完整证据见 `experiments/exp_records.md` §55–§59。

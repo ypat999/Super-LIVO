@@ -16,10 +16,11 @@
 **硬件**：Livox Avia / Mid-360 + 全局快门相机 + 集成 IMU；实机 RK3588S（A76 大核 4–7）。
 **评测数据**：NTU VIRAL `eee_03`、RTK-SLAM Dataset（全站仪 <1 cm 真值）、HKU Retail_Street、自采 bag。
 
-> **当前状态（2026-12-14）**：暂停方案 C 的新增调参、因子注入和回放实验，保留既有代码、
-> 数据与回归记录，不做回退或删除。Retail_Street 彩色点云排查已完成 C/C-off 同投影公式对照，
-> 但剩余差距尚未完成轨迹、点云覆盖和逐点时间因素的因果拆分。详见
-> [C 暂停与彩色点云阶段结论](#2026-12-14c-暂停与彩色点云阶段结论)。
+> **当前状态（2026-12-16）**：方案 A 的在线 LIVO 彩色地图默认采用 **staged ESKF 位姿回灌**；
+> `01` 纯 LIO、`02/03` 本地 LIO+VIO reinject、`04` ESKF 实际回灌四种产品均可串行重跑。
+> 点云几何、Colorizer 和相机投影必须使用同一在线轨迹，曝光时刻禁止 clamp 到旧 LIO 位姿。
+> Retail 与 Bright 的完整结果见 [§A 四路在线 LIVO 产品](#a-四路在线-livo-产品2026-12-16)。
+> 方案 C 的新增调参、因子注入和回放实验仍暂停，既有代码、数据与回归记录保留。
 
 ## 特性
 
@@ -102,11 +103,14 @@ ros2 run super_lio super_lio_node --ros-args \
   --params-file common/super_livo_common/config/livox_360.yaml
 ros2 bag play <bag> --rate 1.0
 
-# 方案 A（LIO 主干 + 视觉后处理）
+# 方案 A（默认 visual-debug + 视觉更新 + staged ESKF 回灌）
 ros2 run super_livo_visual_a visual_a_app --ros-args \
-  --params-file common/super_livo_common/config/lio_move.yaml \
-  --params-file solution_a_lightweight/super_livo_visual_a/config/visual_a_move.yaml \
-  -p super_livo_visual.timing:=true
+  --params-file third_party/Super-LIO/src/super_lio/config/r3live.yaml \
+  --params-file solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml
+
+# 纯 LIO/只染色对照必须显式关闭视觉更新与注入
+#   -p super_livo_visual.update.enable:=false
+#   -p super_livo_visual.inject:=false
 
 # 方案 B（LIO 主干 + 视觉约束写回 ESIKF）
 ros2 run super_livo_visual_b visual_b_app --ros-args \
@@ -129,8 +133,9 @@ OUTROOT=/home/ywj/slam_data/paper_$(date +%Y%m%d) RATE=1.0 \
 ### Retail_Street 一键入口与独立 VIO
 
 ```bash
-# LIVO：Super-LIO 主状态/几何 + 相机着色；默认不向 ESKF 注入视觉修正
-bash tools/run_livo_retail.sh livo_retail 2.0 false
+# LIVO：Super-LIO 主状态/几何 + 相机着色；visual_a_app 默认 staged ESKF 回灌
+# 四路完整产品请使用下一节的 run_four_products.sh。
+bash tools/run_livo_retail.sh livo_retail 2.0 false  # 最后一个参数 false 仅用于该旧入口的显式对照
 
 # 纯 VIO（方案 C）：不启动 LIO、不读点云，输出 TUM + 半稀疏地图点
 bash tools/run_vio_c_retail.sh vio_c_retail
@@ -207,6 +212,56 @@ PCD，但不能记为干净退出。
 
 完整自包含交接（含公式、参数、统计口径和待专家判断的问题）见
 [EXPERT_HANDOFF_20261213.md](EXPERT_HANDOFF_20261213.md)。
+
+## A：四路在线 LIVO 产品（2026-12-16）
+
+统一入口：
+
+```bash
+A=solution_a_lightweight/super_livo_visual_a
+TAG=my_run SEQ=bright MODE=eskf_inject \
+  bash "$A/scripts/run_four_products.sh"
+
+# 其他模式：lio / lio_color / vio_color / eskf_inject
+# 默认 MODE=eskf_inject；OUT_ROOT 可覆盖输出根目录。
+```
+
+`SEQ=bright` 使用 `Bright_Screen_Wall`、START=0、DURATION=67、RATE=0.5；
+`SEQ=retail` 默认使用修复 point offset 后的 Retail bag、START=0、DURATION=136、
+RATE=1。`DOMAIN` 默认 230，同一域有节点或 bag 播放时脚本拒绝启动，不会终止其他
+代理进程。脚本串行执行并保存参数、二进制 SHA-256、TUM、pose/injection trace 和
+完整 PCD；`lio.map.save_interval=1` 保证短序列 `/map_save` 也有未滤波分片可合并。
+
+| 产品 | 几何与颜色来源 |
+| --- | --- |
+| `01_pure_lio_xyzi.pcd` | 纯 LIO dense XYZI；视觉更新与注入关闭 |
+| `02_lio_vio_fused_rgb.pcd` | 在线 `reinject` LIO+VIO 修正轨迹同时用于点云世界变换、地图累积和曝光取色 |
+| `03_vio_optimized_pose_rgb.pcd` | 与 02 同一在线融合几何；相机投影使用每帧精确 factor 曝光位姿，不写 ESKF |
+| `04_vio_eskf_injected_rgb.pcd` | staged 位姿观测实际写入 ESKF 后生成的轨迹、dense 几何与颜色；默认方式 |
+
+关键约束：
+
+- `color.geometry_use_own_odom=true` 让 02/03 的 Colorizer、彩色/未染色/高光地图
+  累积都使用 `own_poses`，不再出现“raw LIO 几何配 VIO 相机”的系统性错位。
+- `visual.require_exact_exposure_pose=true` 等待真实 LIO 覆盖曝光时刻；超时无覆盖
+  则跳过该次视觉更新，不把约 100 ms 前的旧 LIO 样本伪装成当前曝光位姿。
+- `color.use_factor_pose` 只选择相机投影节点，不能替代几何轨迹选择。
+- 彩色交付由 colored + uncolored 直接顺序拼接；`split.rgb_voxel_size=0`，
+  不做体素降采样、空间合并、去重、中位色替换或空洞填充。灰色 `(128,128,128)`
+  是保留的未染色点。
+
+最近两次完整运行：
+
+| 数据集 | 01 点数 | 02 点数 | 03 点数 | 04 点数 / ESKF applied |
+| --- | ---: | ---: | ---: | ---: |
+| Retail_Street v4 | 28,920,701 | 28,791,882 | 28,416,973 | 28,756,095 / 422 |
+| Bright_Screen_Wall | 14,943,425 | 14,871,629 | 14,811,965 | 14,961,010 / 153 |
+
+所有正式 PCD 均通过 declared/read、16 字节 payload、有限 XYZ 和 RGB 检查。
+Bright 4 mm 墙面文字覆盖率三组均约 0.988，strong-edge fraction 为
+0.7128 / 0.7350 / 0.7660（02/03/04）。这是同口径图像一致性指标，不是独立真值
+ATE；不同运行的点集和队列负载不同，也不能把全部差异归因于某一个参数。
+详细运行目录、SHA-256、门限和局限见 [experiments/exp_records.md §55–§59](experiments/exp_records.md)。
 
 ## 参数文件规范（ROS 2 params YAML）
 

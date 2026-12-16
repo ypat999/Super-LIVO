@@ -1,7 +1,9 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 
 #include <Eigen/Geometry>
@@ -9,12 +11,25 @@
 #include "super_livo_visual_a/combo/visual_factor_snapshot.hpp"
 #include "super_livo_visual_a/constraint/depth_association.hpp"
 #include "super_livo_visual_a/constraint/reprojection_constraint.hpp"
+#include "super_livo_visual_a/frontend/klt_frontend.hpp"
 
 using superlivo_a::FeatureDepth;
 using superlivo_a::FeatureObs;
 using superlivo_a::VisualResidualBlock;
 
 namespace {
+
+std::vector<superlivo_a::LidarWorldPoint> worldPoints(
+    const std::vector<Eigen::Vector3d>& xyz) {
+  std::vector<superlivo_a::LidarWorldPoint> out;
+  out.reserve(xyz.size());
+  for (const auto& p : xyz) {
+    superlivo_a::LidarWorldPoint point;
+    point.xyz = p;
+    out.push_back(point);
+  }
+  return out;
+}
 
 Eigen::Matrix4d pose(double rx, double ry, double rz, const Eigen::Vector3d& p) {
   Eigen::Isometry3d T = Eigen::Isometry3d::Identity();
@@ -157,8 +172,9 @@ int main() {
   f0.v = 240.0F;
   std::vector<Eigen::Vector3d> local_points{pointAt(f0, 5.0)};
   std::vector<Eigen::Vector3d> sweep_points{pointAt(f0, 9.0)};
-  association.setLocalMap(local_points);
-  association.setSweep(sweep_points);
+  auto local_world = worldPoints(local_points);
+  association.setLocalMap(local_world);
+  association.setSweep(worldPoints(sweep_points));
   auto associated = association.associate({f0}, T_wc, true, 100.0);
   CHECK(associated.size() == 1);
   CHECK(associated[0].valid);
@@ -173,9 +189,10 @@ int main() {
   FeatureObs f1 = f0;
   f1.id = 701;
   local_points.clear();
+  local_world.clear();
   sweep_points = {pointAt(f1, 6.0)};
-  association.setLocalMap(local_points);
-  association.setSweep(sweep_points);
+  association.setLocalMap(local_world);
+  association.setSweep(worldPoints(sweep_points));
   associated = association.associate({f0, f1}, T_wc, true, 101.0);
   CHECK(associated[1].source == "sweep");
   CHECK(associated[1].candidates_local_map == 0);
@@ -184,7 +201,7 @@ int main() {
   // f0 misses and f1 has no map/sweep candidates on frame 3, so f1 uses the
   // anchor cached from frame 2.
   sweep_points.clear();
-  association.setSweep(sweep_points);
+  association.setSweep(worldPoints(sweep_points));
   associated = association.associate({f0, f1}, T_wc, true, 102.0);
   CHECK(associated[1].source == "recent_anchor");
   CHECK(associated[1].anchor_age_frames == 1);
@@ -215,9 +232,10 @@ int main() {
   FeatureObs f3 = f0;
   f3.id = 703;
   local_points = {pointAt(f3, 5.0), pointAt(f3, 5.1), pointAt(f3, 8.0)};
+  local_world = worldPoints(local_points);
   sweep_points.clear();
-  association.setLocalMap(local_points);
-  association.setSweep(sweep_points);
+  association.setLocalMap(local_world);
+  association.setSweep(worldPoints(sweep_points));
   associated = association.associate({f3}, T_wc);
   CHECK(associated[0].source == "local_map");
   CHECK(associated[0].candidates_local_map == 3);
@@ -227,8 +245,9 @@ int main() {
   superlivo_a::LidarDepthAssociation cache_association(depth_opt);
   std::vector<Eigen::Vector3d> cache_local{pointAt(f0, 5.0)};
   std::vector<Eigen::Vector3d> cache_sweep;
-  cache_association.setLocalMap(cache_local);
-  cache_association.setSweep(cache_sweep);
+  auto cache_local_world = worldPoints(cache_local);
+  cache_association.setLocalMap(cache_local_world);
+  cache_association.setSweep(worldPoints(cache_sweep));
   associated = cache_association.associate({f0}, T_wc);
   CHECK(associated[0].source == "local_map");
   const Eigen::Matrix4d flipped = pose(3.141592653589793, 0.0, 0.0, {0, 0, 0});
@@ -288,7 +307,123 @@ int main() {
   CHECK(behind_stats.behind_camera == 1);
   CHECK(behind_stats.depth_missing == 0);
 
+  auto mature_feature = f0;
+  mature_feature.track_age = 9;
+  FeatureDepth mature_depth;
+  mature_depth.id = mature_feature.id;
+  mature_depth.valid = true;
+  mature_depth.source = "local_map";
+  mature_depth.xyz_world = pointAt(mature_feature, 5.0);
+  superlivo_a::ReprojectionConstraint age_reproj = reproj;
+  auto age_opt = age_reproj.options();
+  age_opt.min_track_age = 10;
+  age_reproj = superlivo_a::ReprojectionConstraint(age_opt);
+  superlivo_a::ReprojectionBuildStats age_stats;
+  const auto young_blocks = age_reproj.build(
+      {mature_feature}, {mature_depth}, T_wc, &age_stats);
+  CHECK(young_blocks.empty());
+  CHECK(age_stats.age_rejected == 1);
+  mature_feature.track_age = 10;
+  const auto mature_blocks = age_reproj.build(
+      {mature_feature}, {mature_depth}, T_wc, &age_stats);
+  CHECK(mature_blocks.size() == 1);
+  CHECK(age_stats.age_rejected == 0);
+
+  superlivo_a::KltFrontend::Options frontend_opt;
+  CHECK(frontend_opt.backend == "klt");
+  superlivo_a::KltFrontend default_frontend(frontend_opt);
+  CHECK(default_frontend.options().backend == "klt");
+  frontend_opt.backend = "invalid";
+  bool rejected_backend = false;
+  try {
+    superlivo_a::KltFrontend invalid_frontend(frontend_opt);
+  } catch (const std::invalid_argument&) {
+    rejected_backend = true;
+  }
+  CHECK(rejected_backend);
+
+  frontend_opt = superlivo_a::KltFrontend::Options{};
+  frontend_opt.patch_mode = "invalid";
+  bool rejected_patch_mode = false;
+  try {
+    superlivo_a::KltFrontend invalid_patch_frontend(frontend_opt);
+  } catch (const std::invalid_argument&) {
+    rejected_patch_mode = true;
+  }
+  CHECK(rejected_patch_mode);
+
+  // A black frame removes all tracks; when the same textured image reappears
+  // translated by a few pixels, fixed-patch matching may restore the old IDs.
+  cv::Mat texture(240, 320, CV_8UC1);
+  cv::RNG rng(12345);
+  rng.fill(texture, cv::RNG::UNIFORM, 0, 256);
+  cv::GaussianBlur(texture, texture, cv::Size(3, 3), 0.6);
+  superlivo_a::KltFrontend::Options patch_opt;
+  patch_opt.patch_mode = "reconnect";
+  patch_opt.max_features = 80;
+  patch_opt.min_distance = 8.0;
+  patch_opt.fast_threshold = 10;
+  patch_opt.patch_search_radius = 10;
+  patch_opt.patch_ncc_threshold = 0.75;
+  patch_opt.patch_peak_margin = 0.02;
+  superlivo_a::KltFrontend patch_frontend(patch_opt);
+  const auto first = patch_frontend.process(texture, 0.0);
+  CHECK(first.tracked.size() >= 20);
+  const cv::Mat black = cv::Mat::zeros(texture.size(), CV_8UC1);
+  const auto missing = patch_frontend.process(black, 0.1);
+  CHECK(missing.tracked.empty());
+  cv::Mat shifted;
+  const cv::Mat translation = (cv::Mat_<double>(2, 3) << 1, 0, 3, 0, 1, 2);
+  cv::warpAffine(texture, shifted, translation, texture.size(),
+                 cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar(127));
+  const auto third = patch_frontend.process(shifted, 0.2);
+  std::cerr << "synthetic patch: first=" << first.tracked.size()
+            << " third=" << third.tracked.size()
+            << " attempted=" << third.patch_reconnect_attempted
+            << " rejected=" << third.patch_reconnect_rejected
+            << " reconnected=" << third.patch_reconnected << '\n';
+  CHECK(third.patch_reconnected >= 5);
+  CHECK(third.patch_reconnected <= static_cast<int>(third.tracked.size()));
+  for (const auto& feature : third.tracked) {
+    if (!feature.reconnected) continue;
+    CHECK(feature.track_age == 1);
+    const auto old = std::find_if(first.tracked.begin(), first.tracked.end(),
+                                  [&](const FeatureObs& f) { return f.id == feature.id; });
+    CHECK(old != first.tracked.end());
+    CHECK(std::hypot(feature.u - old->u - 3.0F,
+                     feature.v - old->v - 2.0F) < 1.5F);
+  }
+
+  superlivo_a::KltFrontend::Options long_opt;
+  long_opt.long_term_fusion = true;
+  long_opt.long_term_window = 4;
+  long_opt.long_term_weight = 0.5;
+  long_opt.max_features = 80;
+  long_opt.min_distance = 8.0;
+  long_opt.fast_threshold = 10;
+  superlivo_a::KltFrontend long_frontend(long_opt);
+  int fused_at_reference = 0;
+  for (int i = 0; i <= 4; ++i) {
+    cv::Mat moved;
+    const cv::Mat move = (cv::Mat_<double>(2, 3) << 1, 0, 0.7 * i,
+                                                    0, 1, 0.4 * i);
+    cv::warpAffine(texture, moved, move, texture.size(), cv::INTER_LINEAR,
+                   cv::BORDER_CONSTANT, cv::Scalar(127));
+    const auto frame = long_frontend.process(moved, 0.1 * i);
+    for (const auto& feature : frame.tracked) {
+      CHECK(std::isfinite(feature.u) && std::isfinite(feature.v));
+      CHECK(feature.track_age >= 1);
+    }
+    if (i == 4) {
+      fused_at_reference = frame.long_term_fused;
+      CHECK(frame.long_term_eligible > 0);
+      CHECK(frame.long_term_fused + frame.long_term_rejected ==
+            frame.long_term_eligible);
+    }
+  }
+  CHECK(fused_at_reference > 0);
+
   std::cout << "test_factor_snapshot PASS, max_projection_error_px="
-            << max_px_error << " DEPTH_PROVENANCE_PASS\n";
+            << max_px_error << " DEPTH_PROVENANCE_PASS FRONTEND_CONFIG_PASS\n";
   return 0;
 }

@@ -17,22 +17,29 @@ VisualUpdateOutput VisualUpdate::apply(const VisualUpdateInput& input,
 
   // 总开关关闭，或门控判定视觉不参与更新。
   if (!options_.enable) {
+    output.rejection_reason = "update-disabled";
     return output;
   }
   if (decision.mode == VisualMode::kTrackingOnly || decision.mode == VisualMode::kRejected) {
+    output.rejection_reason = "gate:" + decision.reason;
     return output;
   }
   if (decision.visual_weight <= 0.0) {
+    output.rejection_reason = "zero-visual-weight";
     return output;
   }
   if (input.valid_constraints < std::max(1, input.min_constraints)) {
+    output.rejection_reason = "insufficient-visual-constraints";
     return output;
   }
 
   if (!solveRegularized6D(input, decision.visual_weight, options_, &output.dx)) {
+    output.rejection_reason = "solve-failed";
     return output;
   }
-  if (output.dx.norm() > options_.max_dx_norm) {
+  output.solved_dx_norm = output.dx.norm();
+  if (output.solved_dx_norm > options_.max_dx_norm) {
+    output.rejection_reason = "dx-norm-too-large";
     return output;
   }
 

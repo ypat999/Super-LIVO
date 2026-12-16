@@ -25,12 +25,15 @@
 #include <pcl/io/pcd_io.h>
 
 #include "super_livo_visual_a/constraint/degeneracy_gate.hpp"
+#include "super_livo_visual_a/constraint/persistent_visual_anchor.hpp"
 #include "super_livo_visual_a/combo/factor_snapshot_types.hpp"
 #include "super_livo_visual_a/pipeline/future_pose_buffer.hpp"
 #include "super_livo_visual_a/constraint/depth_association.hpp"
 #include "super_livo_visual_a/constraint/reprojection_constraint.hpp"
 #include "super_livo_visual_a/frontend/klt_frontend.hpp"
+#include "super_livo_visual_a/frontend/window_multiview_tracker.hpp"
 #include "super_livo_visual_a/update/visual_update.hpp"
+#include "super_livo_visual_a/navigation/visual_navigation_safety.hpp"
 #include "pointcloud_colorizer/colorizer_pipeline.hpp"
 #include "pointcloud_colorizer/voxel_color_median.hpp"
 #include "super_livo_common/degeneracy_signature.hpp"
@@ -79,12 +82,20 @@ struct VisualPipelineOptions {
   /// 图像真实采集时刻 = header.stamp + 该偏移（秒），仅用于取相机位姿。
   double img_time_offset{0.1};
 
+  /// Staged LIO-first odom + bounded synchronous VIO commit. Disabled by default.
+  bool sync_eskf_commit{false};
+  double sync_wait_timeout_ms{40.0};
+  double sync_image_max_dt_sec{0.06};
+
   // ---- 算法模块参数 ----
   KltFrontend::Options klt;
   LidarDepthAssociation::Options depth;
   ReprojectionConstraint::Options reproj;
   DegeneracyGate::Options gate;
   VisualUpdate::Options update;
+  NavigationSafetyOptions navigation_safety;
+  PersistentVisualAnchor::Options anchor;
+  bool persistent_anchor_enabled{false};
   colorizer::ColorizerPipeline::Options colorizer;
 
   // ---- 退化严重度映射（与 super_livo_common::DegeneracyScale 同口径） ----
@@ -98,8 +109,21 @@ struct VisualPipelineOptions {
   bool visual_localization_enabled{false};
   /// 仅当 app 明确启用 ESKF 注入时为 true；否则不生成待注入修正。
   bool eskf_inject_enabled{false};
+  /// Passive visual pose mode: generate candidates/diagnostics but never
+  /// maintain or publish A's own pose offset, corrected colour cache or
+  /// pending legacy delta. M0/shadow/gated use this; legacy keeps old behavior.
+  bool eskf_passive_pose{false};
+  /// Reserve deterministic reprojection blocks for injection admission.
+  /// These blocks are excluded from the 6D solve in shadow/gated modes.
+  bool eskf_independent_holdout{false};
   /// false 时不接收/处理彩色点云、图像镜像、地图和 PCD，仅保留 LIO/odom。
   bool color_output_enabled{true};
+  /// Test-only deterministic color fault injection. All modes default to off.
+  /// 1=throw in colorizer, 2=simulate per-frame color timeout,
+  /// 3=block save, 4=deterministic incoming cloud loss, 5=block color thread.
+  int color_fault_mode{0};
+  double color_fault_save_block_sec{2.0};
+  double color_fault_color_block_sec{0.20};
   /// 独立组合宿主需要 takeCorrection() 导出 6D 增量时置 true。
   /// 它只控制待消费修正的生成，不会在 pipeline 内修改任何外部 LIO。
   bool pose_correction_export_enabled{false};
@@ -119,6 +143,18 @@ struct VisualPipelineOptions {
   bool debug_enable{false};
   bool debug_visual{false};
   bool debug_pose{false};
+  /// Optional per-visual-frame pose-semantics trace; empty disables it.
+  std::string debug_pose_trace_csv;
+  /// Optional per-feature persistent-anchor trace; empty disables it.
+  std::string anchor_trace_csv;
+  /// Optional per-visual-frame navigation safety decisions and bounded dx.
+  std::string navigation_trace_csv;
+  /// Optional host LIO frame timing CSV written by visual_a_app.
+  std::string host_timing_csv;
+  /// Optional every-processed-visual-frame stage timing CSV.
+  std::string visual_timing_csv;
+  /// Optional body-cloud submission timing CSV (host dense-cloud hook).
+  std::string color_submit_timing_csv;
   bool debug_texture_dump{false};
   bool debug_timing{false};
   /// 空表示继承调用进程；验证时使用 "8-13"。工作线程使用该集合。
@@ -126,6 +162,9 @@ struct VisualPipelineOptions {
   /// 着色用哪条轨迹：false=LIO 原始位姿，true=本流水线视觉修正后的位姿。
   /// 仅影响着色，绝不影响视觉定位的基准位姿。
   bool color_use_own_odom{false};
+  /// Use the same online corrected trajectory for body-cloud world transforms
+  /// and map accumulation. This is independent of which camera pose colors it.
+  bool color_geometry_use_own_odom{false};
   /// 实验消融：把本帧 A 因子求解后的曝光时刻位姿作为独立相机位姿。
   /// 接受/拒绝节点都按图像曝光时刻精确写入；拒绝节点保留 LIO，避免上一帧
   /// 修正泄漏。只替换投影相机位姿，不改变点云世界变换或宿主因子更新。
@@ -152,17 +191,26 @@ struct VisualPipelineOptions {
   /// 地图锚定：参考不再是上一帧图像，而是已累积彩色地图的灰度（3 cm 体素）。
   /// 绝对参考不含逐帧差分，慢漂移会显式出现在残差里。
   bool photo_map_anchor{false};
+  /// 地图锚定结果是否也移动累积几何。默认 true 保留旧行为；设为 false 时
+  /// 地图灰度仍用于优化取色相机位姿，但 PCD 始终按 LIO 位姿累积。
+  bool photo_map_geometry{true};
   /// 两遍法：以指定 PCD（第一遍建好的彩色地图）作为只读锚点，本遍不再更新它。
-  /// 非空时启用锚点冻结模式，体素 1 cm。
+  /// 非空时启用锚点冻结模式，使用与在线锚定一致的 3 cm 直接查找格。
   std::string photo_anchor_pcd;
   /// 视觉链路是否用"图像曝光时刻"的插值位姿（关掉即回到旧行为，用于判别实验）。
+  /// Experimental image-level pairwise matching + sliding-window BA.
+  /// Diagnostics only: results do not replace T_wl_solve or enter ESKF.
+  WindowTrackerOptions window_ba;
   bool use_exposure_pose{true};
+  /// Require LIO samples on both sides of the exposure stamp. When false, the
+  /// legacy clamp-to-newest behavior remains unchanged for existing experiments.
+  bool require_exact_exposure_pose{true};
   /// Maximum image-time lead over the newest LIO sample when clamping.
   /// Defaults preserve the historical 0.15 s guard; 0 disables clamping.
   double max_future_pose_s{0.15};
   /// D-only bridge aid: keep a decimated visual image until a later odom sample
   /// covers its exposure time. 0 preserves the original immediate behaviour.
-  double wait_future_pose_s{0.0};
+  double wait_future_pose_s{0.25};
   std::size_t max_pending_visual_images{8};
   /// Optional independent IMU-propagated future segment, used only for visual
   /// pose queries after the newest LIO posterior. Default preserves old path.
@@ -294,6 +342,9 @@ struct VisualPipelineOptions {
   /// 每个彩色分片同时落盘移交时刻的最新去畸变帧：frame_%05zu.jpg（与
   /// colored_%05zu.pcd 同编号），便于核对色温/曝光/视场覆盖。
   bool save_frame_jpg{true};
+  /// Append-only source-sweep index for the final colored PCD. No point data
+  /// or algorithm behavior changes. Disable only for minimal diagnostic runs.
+  bool save_source_sweep_index{true};
   /// 退出时对未染色地图做最近邻染色：每个未染色点在彩色地图中找最近彩色点，
   /// 距离 <= nn_color_transfer_max_dist 则借用其色写入结果，超界的点不写入
   /// （nn 图只含借色成功的点），另存 super_livo_visual_a_nn_colored.pcd。
@@ -381,6 +432,11 @@ class VisualPipeline {
   bool takeCorrection(double& stamp, Eigen::Matrix4d& T_delta);
   /// 图像在生成快照前终止时丢弃旧待消费增量，避免下一帧误发过期修正。
   void discardPendingCorrection();
+  /// Host-side per-LIO-frame timing/count evidence; default path only stores
+  /// it when debug.host_timing_csv is configured.
+  void recordHostFrameTiming(double stamp, double total_ms, double observe_ms,
+                             bool injected);
+  void recordColorSubmitTiming(double stamp, double submit_ms, std::size_t points);
 
   // ---- 输入（线程安全，入队后立即返回；BGR 图像内部完成去畸变+灰度） ----
   /// keepalive：允许调用方传入浅拷贝 Mat（如直接引用 ROS 消息内存）时保活
@@ -403,6 +459,26 @@ class VisualPipeline {
   void submitBodyCloud(std::vector<Eigen::Vector3f> points_lidar, double stamp);
   /// 退化签名（原 lio/degeneracy；单体内由 SuperLIO 快照直供）。
   void submitDegeneracy(const superlivo_common::DegeneracySignature& sig);
+
+  struct SyncCommitRequest {
+    std::uint64_t frame{0};
+    double scan_stamp{0.0};       // LiDAR end time / ESKF time
+    double image_header_stamp{0.0};
+    Eigen::Matrix4d T_wl_lio{Eigen::Matrix4d::Identity()};
+  };
+  struct SyncCommitResult {
+    bool completed{false};        // worker reached a terminal visual decision
+    bool candidate{false};
+    double image_stamp{0.0};
+    FactorSnapshot snapshot;
+    std::string reason{"not-requested"};
+  };
+  /// Called on the LIO process thread after the first LIO update. It publishes
+  /// no odom itself; the host publishes the first revision before waiting.
+  /// Returns on completion or timeout. A timed-out request is invalidated;
+  /// late worker results can never be consumed by a later ESKF frame.
+  SyncCommitResult requestSyncVisualCommit(const SyncCommitRequest& request,
+                                            double timeout_ms);
 
   // ---- 控制 ----
   /// 请求一次彩色地图落盘（投 kSaveSnapshot 事件到着色队列：着色线程切增量段
@@ -444,7 +520,11 @@ class VisualPipeline {
   };
 
   // ---- 输入处理（仅工作线程执行） ----
-  void handleImage(const cv::Mat& bgr, double stamp);
+  void handleImage(const cv::Mat& bgr, double stamp,
+                   std::uint64_t sync_token = 0,
+                   double sync_scan_stamp = 0.0,
+                   const Eigen::Matrix4d* sync_T_wl_lio = nullptr,
+                   bool color_only = false);
   void handleOdom(const Eigen::Matrix4d& T_wl, double stamp);
   void handleImuPropagation(const Eigen::Matrix4d& T_wl, double stamp);
   void handleCamOdom(const Eigen::Matrix4d& T_wl, double stamp);
@@ -453,6 +533,9 @@ class VisualPipeline {
 
   // ---- 主流程 ----
   void processVisualFrame(const cv::Mat& gray, double stamp);
+  void finishSyncVisualCommit(std::uint64_t token, bool candidate,
+                              const FactorSnapshot* snapshot,
+                              const std::string& reason);
   /// production/color-only 的轻量彩色位姿路径：只做跟踪、深度绑定和可选的
   /// 独立相机修正；不计算定位约束，也不发布/修改 LIO 轨迹。
   /// 返回 false 仅表示曝光时刻 LIO 尚未覆盖，调用方可短期缓存后重试。
@@ -632,11 +715,13 @@ class VisualPipeline {
   struct InputEvent {
     enum class Kind : std::uint8_t {
       kImage,
+      kColorOnly,
       kOdom,
       kImuPropagation,
       kCamOdom,
       kCloud,
       kDegeneracy,
+      kSyncImage,
       kBarrier,
       kQuit
     };
@@ -648,6 +733,9 @@ class VisualPipeline {
     std::vector<LidarWorldPoint> points_world;
     superlivo_common::DegeneracySignature degen;
     std::shared_ptr<std::promise<void>> barrier;
+    std::uint64_t sync_token{0};
+    double sync_scan_stamp{0.0};
+    Eigen::Matrix4d sync_T_wl_lio{Eigen::Matrix4d::Identity()};
     std::chrono::steady_clock::time_point enqueued{};
   };
 
@@ -713,6 +801,12 @@ class VisualPipeline {
   std::condition_variable input_cv_;
   bool input_stop_{false};
   std::atomic<std::size_t> stat_input_dropped_{0};
+  std::atomic<std::uint64_t> stat_color_event_attempts_{0};
+  std::atomic<std::uint64_t> stat_color_fault_injected_{0};
+  std::atomic<std::uint64_t> stat_color_process_exception_{0};
+  std::atomic<std::uint64_t> stat_color_save_fail_{0};
+  std::atomic<std::uint64_t> stat_color_queue_drop_{0};
+  std::atomic<std::uint64_t> stat_color_wait_timeout_{0};
   std::thread worker_;
 
   // ---- 着色线程：独立事件队列 + 镜像缓存 ----
@@ -796,10 +890,25 @@ class VisualPipeline {
   int visual_decimate_{1};
   double max_queue_latency_{0.5};
   std::unique_ptr<KltFrontend> frontend_;
+  std::unique_ptr<WindowMultiviewTracker> window_ba_;
+  std::ofstream window_ba_file_;
   std::unique_ptr<LidarDepthAssociation> depth_assoc_;
   std::unique_ptr<ReprojectionConstraint> reproj_;
   std::unique_ptr<DegeneracyGate> gate_;
   std::unique_ptr<VisualUpdate> visual_update_;
+  std::unique_ptr<VisualNavigationSafety> navigation_safety_;
+  std::ofstream navigation_trace_file_;
+  bool navigation_trace_header_written_{false};
+  std::unique_ptr<PersistentVisualAnchor> persistent_anchor_;
+  std::ofstream visual_timing_file_;
+  std::ofstream color_submit_timing_file_;
+  std::mutex color_submit_timing_mutex_;
+  std::ofstream host_timing_file_;
+  std::mutex host_timing_mutex_;
+  std::uint64_t host_timing_rows_{0};
+  std::ofstream anchor_trace_file_;
+  bool anchor_trace_header_written_{false};
+  std::uint64_t anchor_frame_index_{0};
   colorizer::ColorizerPipeline::Options colorizer_options_;
 
   // ---- 相机/外参 ----
@@ -830,6 +939,26 @@ class VisualPipeline {
   double last_odom_stamp_{-1.0};
   /// 仅工作线程访问；视觉快照与 ESKF 修正各自使用独立序号空间。
   std::uint64_t factor_snapshot_sequence_{0};
+
+  // ---- 有界同步 VIO 提交：LIO 线程等待，worker 线程完成并回填 ----
+  struct PendingSyncImage {
+    cv::Mat bgr;
+    std::shared_ptr<const void> keepalive;
+    double stamp{0.0};
+    std::chrono::steady_clock::time_point received{};
+  };
+  std::mutex sync_mutex_;
+  std::condition_variable sync_cv_;
+  std::deque<PendingSyncImage> sync_images_;
+  std::uint64_t sync_token_counter_{0};
+  std::uint64_t sync_active_token_{0};
+  bool sync_ready_{false};
+  SyncCommitResult sync_result_;
+  // Worker-only context for the image currently tied to a sync request.
+  std::uint64_t sync_worker_token_{0};
+  bool sync_worker_active_{false};
+  double sync_worker_scan_stamp_{0.0};
+  Eigen::Matrix4d sync_worker_T_wl_lio_{Eigen::Matrix4d::Identity()};
 
   // ---- 待注入 ESKF 的视觉修正（世界系左扰动） ----
   mutable std::mutex inject_mutex_;
@@ -892,6 +1021,13 @@ class VisualPipeline {
   // ---- 轨迹 / 图像落盘（仅工作线程写） ----
   std::ofstream pose_file_;
   std::ofstream visual_pose_file_;
+  std::ofstream pose_trace_file_;
+  // Written only by the color thread after each append-only map update.
+  std::ofstream source_sweep_index_file_;
+  bool source_sweep_index_header_{false};
+  std::size_t source_sweep_index_count_{0};
+  bool source_sweep_index_invalid_{false};
+  bool pose_trace_header_written_{false};
   std::size_t visual_pose_frame_count_{0};
   std::string img_save_dir_resolved_;
   std::size_t pose_frame_count_{0};

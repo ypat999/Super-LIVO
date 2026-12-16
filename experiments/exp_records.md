@@ -1810,3 +1810,720 @@ OUTROOT=/home/ywj/slam_data/pcd_time_20261119_timing RATE=1.0 \
   注意目录内 `b/` 已被最后一次「恢复全局中位」重跑覆盖，变体②' 的 PCD 未单独留存。
 - 基线对照：`/home/ywj/slam_data/pcd_time_20261119_timing/test4/{a,b}/pcd/*.pcd`。
 
+## 54.8 关闭 VIO 应用、LIO 位姿 + 光度仅染色的同窗口复跑（2026-12-16）
+
+注：当前 `b-freeze-20261214` 分支的本文件仅到 §44；本节沿用
+`a_navigation_20261214` 实验系列编号，运行证据均在输出目录。
+
+复跑 `window_fullgraph_h10_gatefix_a1_r1` 同窗口：
+Retail_Street `START=20 DURATION=10 RATE=1.0 DOMAIN=230`；
+`PHOTO_REFINE=1 PHOTO_MAP_ANCHOR=1 PHOTO_MAP_GEOMETRY=0
+PHOTO_EMA_TAU=0.5`；`split.rgb_voxel_size=0`、
+`pcd.median_voxel_size=0`、`pcd.map_dedup_voxel=0`。
+`visual_a_app` SHA-256
+`6733d89b4aed431526f465217b886a238067c2221e3ede4b27da85630b2bdf36`，
+`liblio.so` SHA-256
+`e77eb2741fb91ba3b08a6abf04fd53a1fd78e0b9ac9b85a713552aecbff46362`。
+
+有效运行 `runs/repro_windowba_photo10_a1_r1`：保留原 staged 同步路径与
+`window_ba.enabled=true`（仅诊断，不回写位姿），但
+`INJECT_DIAG_ONLY=1`；`injection_trace.csv` 3 行全部
+`allowed=0/applied=0/reason=diagnostic-only`，即 VIO 修正从未写入 ESKF，
+轨迹与建图位姿来自 LIO，光度仅修取色位姿、不移几何。结果 0 次 LOST。
+与原运行逐字节一致：
+`lio_navigation.tum` SHA-256
+`68f66b30796e37cffc90a6e9594c3d1c4abaa70c28277bc255ba4e492e88d298`；
+彩色 PCD **2,707,620 点**，SHA-256
+`eb6a67e8194ab787bbdfc16778c532537a1b78e3fc7bf83f3ead635ee0c11d72`；
+未染色 PCD **1,712,513 点**，SHA-256
+`191f07094fd10f8728b45381504e07ddb74b175ae1b9a6da57da1a1bfbdc6b06`。
+两者 payload 完整、bad_xyz=0、black_rgb=0。
+
+无效运行（保留、不用于比较）：`vionject_off_photo10_lio_r1`
+（`MODE=lio`，6 次 LOST、末端约 (6,-54,-11)）、
+`vionject_off_photo10_half_lio_r1`（0.5x，6 次 LOST）、
+`vionject_off_photo10_sync_a1_r1`（staged diag-only 但关 window BA，
+6 次 LOST）、`vionject_off_photo10_literal_a0diag_r1`
+（字面 `inject=false/update=false`，6 次 LOST、末端约 (-87,-15,8)）。
+因此严格 production `MODE=lio` 的纯 LIO 对照在当前重放环境下尚未取得
+有效结果；不能据此做跨模式优劣判断。有效运行证明：原运行本来就没有
+应用 VIO 注入，关闭它不会改变轨迹或彩色 PCD，条纹也不可能由该注入或
+窗口 BA 位姿回写造成。
+
+### 54.9 畸形点云审计：初始化 bg0 与调度相关，不是窗口 BA 拖拽（2026-12-16）
+
+针对用户指出“从 track_klt_short_a1_r1 起后面点云全部畸形”，审计了
+`runs/` 时间线、每次运行的 app/LIO 哈希、`lio_navigation.tum`、
+`pose_trace.csv`、`injection_trace.csv[.sync.csv]` 与启动日志。
+
+**事实：**
+
+- `liblio.so` 自 2026-12-15 01:34 起未变，SHA-256
+  `e77eb2741fb91ba3b08a6abf04fd53a1fd78e0b9ac9b85a713552aecbff46362`；
+  12-14 的运行使用 `/tmp/a_navigation_lio_compat_r1/liblio.so`
+  `c29eb900…`。`track_klt_short` 是首批使用 `e77eb274…` 的运行之一，
+  但该库相对前一版的可见 diff 主要是 staged 输出控制、信息快照和
+  drain 接口，未发现直接改变 ESKF 传播方程的改动。
+- 坏轨迹不是视觉修正造成的：`track_klt_short` 的 `T_base`（视觉更新前）
+  从 t=459.2 的 (-0.35,1.67) 走到 t=462.4 的 (-10.58,14.64)，而正常
+  `repro_windowba` 同期仅 (-0.20,0.45)→(-0.63,4.03)；`T_solve/T_out`
+  与 `T_base` 的差只有毫米级。`injection_trace` 全部
+  `allowed=0/applied=0/diagnostic-only`。
+- **强相关：初始陀螺零偏 `bg0`。** 正常运行均为
+  `[-0.1297,+0.0543,-0.1629]`；`track_klt_short` 为
+  `[-0.1611,+0.0216,-0.4238]`，后续坏运行 z 分量在 -0.29~-0.61，
+  LOST 4–11 次并飞掉；正常 `window_direct_*`、`window_fullgraph_*`、
+  `repro_windowba` 均为标准 bg0、0 LOST。同样的坏 bg0 在 12-14 的
+  `task2_reinject_smoke`、`task15_nav_safe`、`proj2_base` 已出现，
+  早于窗口 BA。
+- 机制在 `SuperLIO::kf_init()`：静态 `imu_cout/mean_gyro` 累计
+  `measures_.imu`，达到 50 条即用**本批全部 IMU 均值**作为 bg0。
+  `sync_measure` 会把当前帧窗口内所有 IMU 推入 `measures_.imu`，因此
+  首次初始化的样本数受处理时序/回调积压影响；`START=20` 时设备已在
+  运动，多纳入的角速度被平均成零偏。视觉负载会改变该窗口，但不是
+  直接注入位姿。
+- `embed=false`（不创建视觉流水线）两次均得到标准 bg0，t≤478.7 的
+  `/lio/odom` 与正常轨迹逐点一致；但 t≈484.2 仍发生一次 11.18 m
+  重锚/跳变，故只能证明前 24 s 正常，不能宣称全段正常。
+- `lio.kf.dynamic_start=true`（bg0=0）把 40 s 窗口 LOST 从 7 降到 1，
+  但轨迹走向为 -Y、终点约 (3.8,-28.6,1.5)，**不是正确轨迹**，不能作为
+  修复或有效对照。
+
+**本轮改动与回退：** 曾在 `visual_a_app.cpp` staged 路径尝试
+“diagnostic-only 不提前发 pre-Trust odom、不抑制 Output()”。复跑仍
+6–7 次 LOST，未解决问题；该改动已**逐字回退**并重新编译，
+`visual_a_app` SHA-256 恢复为
+`6733d89b4aed431526f465217b886a238067c2221e3ede4b27da85630b2bdf36`。
+没有 commit/stage/revert 他人改动，也没有替换 LIO 库。
+
+**新增无效/诊断运行（保留）：** `trustfix_klt_repro_a1_r1`、
+`nosync_klt40_a0diag_r1`、`embedfalse_klt40_a0diag_r1`、
+`embedfalse_klt40_rep_a0diag_r1`、`dynbg0_klt40_a0diag_r1` 均不能作为
+算法 A/B；其 PCD 即使 payload 完整也属异常轨迹产物。
+
+**建议的最小修复（当时尚未实施；§54.10 已按确认方案实施）：** 初始化零偏只能使用明确的
+静止窗口；若检测到运动/角速度方差过大，应保留 bg0=0 并交给在线估计，
+或固定“恰好前 N 个 IMU 样本”而不是消费一整批长度不定的数据。与此同时，
+离线评估必须记录 bg0，异常 bg0 的运行直接判无效。
+
+### 54.10 初始化固定样本与运动门控已实施；坏 bg0 不再复现，但轨迹尚未完全恢复（2026-12-16）
+
+按用户确认的最小方案修改，未改重力方向、加速度尺度或 ESKF 更新方程：
+
+- `SuperLIO` 新增实例级初始化累加器，只累计前
+  `lio.kf.init_imu_samples` 个 IMU；默认 60。达到数量后，同一同步批次中
+  多出的 IMU 不再影响 `bg0`/重力均值。记录样本数、平均角速度、角速度
+  标准差、平均加速度、门控结果和 `bg0` 来源；成功或异常重置后清零。
+- 新增 `lio.kf.init_gyro_mean_max`，默认 `0.30 rad/s`。
+  `mean_gyro.norm()` 或 `|mean_gyro.z()|` 超限时采用 `bg0=0`，来源记为
+  `motion-detected-zero`；否则采用窗口均值。原
+  `lio.kf.dynamic_start=true` 仍具有最高优先级，来源为
+  `dynamic-start-zero`。
+- `SuperLIOReLoc::kf_init()` 复用同一累加器和选择逻辑；收到新初始位姿、
+  ICP 失败、近零加速度及成功结束时清理状态。重定位激光帧数改为成员变量，
+  不再使用函数静态计数。
+- `config/retail_lio.yaml` 显式写入 60/0.30。修改文件为
+  `super_lio.cpp`、`super_lio_reloc.cpp`、`params.cpp`、`params.h`、
+  `ROSWrapper.cpp`、`super_lio.h`、`super_lio_reloc.h` 与该 YAML；
+  未 commit/stage，未回退其中已有的他人/历史改动。
+- `run_window_short.sh` 改为允许外部覆盖 `BUILD_DIR` 和
+  `LIO_COMPAT_DIR`，默认路径不变，便于二进制对照。
+
+**构建与备份：** 旧运行库 `e77eb274…` 和今晨 `cf175c5e…` 已备份到
+`/tmp/a_sync_lio_runtime_r1/`。新 LIO 构建成功并同步到
+`/tmp/a_sync_lio_runtime_r1/liblio.so` 与
+`/tmp/a_sync_lio_install_r1/lib/liblio.so`，SHA-256
+`f668e00c6c8df61db85cff22018b698d315e8d52ed92544f9152c34fd51248b1`。
+A 侧因 `SuperLIO` 类布局变化重编 `visual_a_app`，新 SHA-256
+`b31d9940d669545e3ef858dd20d5525612002f3f2f482b68938aa914a32c6430`；
+`libsuper_livo_visual_a_pipeline.so` 为 `a73aae34…`，
+`libsuper_livo_visual_a.so` 为 `2b4ae80c…`。
+
+**串行验证（START=20、RATE=1.0、DOMAIN=230、同 bag、注入仅诊断）：**
+
+| 运行 | 配置 | bg0 / 来源 | LOST | 末端位置约 (m) |
+|---|---|---|---:|---|
+| `initfix60_window10_a1_r1` | 60/0.30，H10、20 iter、photo+map anchor | `[-0.1311,+0.0552,-0.1929]` static | 1 | `(-27.4,70.2,10.2)` |
+| `initfix60_klt40_a1_r1` | 60/0.30，WBA off，40 s | 同上 static | 2 | `(-7.6,74.2,6.0)` |
+| `initfix60_klt40_a1_r2` | 重复 | `[-0.1367,+0.0443,-0.2188]` static | 2 | `(-48.3,86.2,15.2)` |
+| `initfix60gate020_window10_a1_r1` | 覆盖门限 0.20 | `[0,0,0]` motion-detected-zero | 0 | `(-0.0,-10.5,0.3)` |
+| `initfixctrl3_e77_window10_a1_r1` | 旧 `e77eb274…`，其余同当前视觉库 | `[-0.1611,+0.0216,-0.4238]` 旧逻辑 | 6 | `(-95.3,-9.3,8.2)` |
+
+结论仅限初始化：三次默认 60/0.30 运行均未再出现旧库 `-0.42~-0.61`
+的坏均值，固定样本数、均值/标准差和来源均按预期落日志；与旧库对照的
+6 次 LOST 相比，修复组为 1–2 次。0.20 覆盖测试证明运动置零分支有效，
+但其终点仍不是已验证的正确轨迹，**不把 0.20 或 bg0=0 宣称为更优参数**。
+
+**仍存在的问题：** 修复组从最初数秒的 `T_base` 起就与 12-15 正常基线
+不同，10 s 窗口末端仍偏；两次 40 s 运行又都在同一播放位置出现
+`3049.56 ms` 雷达帧间隔、积压丢帧及后续重锚/飞掉。该停顿的来源尚未
+区分为回放调度还是处理阻塞，不能归因或归功于本次 bg0 修改。与此同时，
+当前视觉流水线 `.so` 已不同于原 `window_fullgraph_h10_gatefix` 的
+`b7aff5b8…`，所以不能把新旧轨迹差异全部归因于 LIO 初始化，也不能据此
+声称窗口 BA 或颜色方案获得改善。未继续修改 Gap/重锚、视觉 BA 或颜色。
+
+**PCD 完整性（均为全量输出，验证器不降采样/不合并/不去重）：**
+
+- `initfix60_window10_a1_r1`：彩色 2,657,196 点，未染色 1,719,563 点。
+- `initfix60_klt40_a1_r1`：彩色 6,217,058 点，未染色 3,996,581 点。
+- `initfix60_klt40_a1_r2`：彩色 6,250,209 点，未染色 4,029,503 点。
+- `initfix60gate020_window10_a1_r1`：彩色 2,752,375 点，未染色
+  1,667,447 点。
+
+以上彩色/未染色 PCD 的 payload 均完整、XYZ 有限、无全黑 RGB；各运行目录
+保存了 `pcd_validation.json`/`uncolored_pcd_validation.json`。轨迹异常的
+PCD 只能作为异常轨迹产物，不能作为算法精度证据。
+
+**无效/重复对照保留：** `initfixctrl_e77_window10_a1_r1` 因脚本强制路径
+实际仍运行修复库，只是一次重复修复组；`initfixctrl2_e77_window10_a1_r1`
+因隔离目录缺少匹配视觉共享库，节点以 127 退出且无轨迹。两者均写入
+`INVALID_CONTROL.txt`/`INVALID_BUILD.txt`，不得作为旧库对照。
+
+### 54.11 以原版 Super-LIO 为基准：官方两版高度一致，当前 fork 前几秒已分离（2026-12-16）
+
+用户要求“以原版 Super-LIO 为基准来参照”。本节的参照不再使用此前某次
+fork 运行。已固定两个官方来源：
+
+- **官方最新**：`https://github.com/Liansheng-Wang/Super-LIO.git`，
+  `ros2` 提交 `c13c5de2b7c714f1a7242fb9867d41a9ead53c74`（2026-12-02）。
+  隔离目录 `/tmp/a_original_superlio_c13c5de`；节点 SHA-256
+  `7b15fef3…`，`liblio.so` `f9b8359d…`。
+- **共同祖先**：`a5baccac693f5090baca2c09b5f070ef9bc4c7b4`
+  （2026-06-07），当前 fork 与官方的 merge-base；当前 fork 相对它已有
+  276 个提交，官方最新相对它有 5 个提交。隔离目录
+  `/tmp/a_original_superlio_a5baccac`；节点 `255b44f0…`，
+  `liblio.so` `678f4e80…`。
+
+当前 fork 为 `0a32508` 加本轮未提交初始化修改，纯 LIO 节点
+`8fb43d48…`、`liblio.so` `f668e00c…`。所有运行均为 START=20、RATE=1.0、
+DOMAIN=230、同一 Retail bag、官方 `r3live.yaml`（仅追加运行参数），
+直接记录 `/lio/odom`，不启动方案 A/视觉 BA。相对位置/yaw 差只是同一数据
+上的轨迹一致性指标，**不是 ATE，也不代表官方轨迹有独立真值背书**。
+
+**有效性教训：** 把当前 `retail_lio.yaml` 的地图分辨率、IMU 噪声等参数
+移植到官方最新版后，10 s 内相邻位移中位数达 4.07 m、终点数百米；因此该
+配置不能作为“同参数原版”。改用官方 `r3live.yaml` 后稳定。当前 fork 的
+`r3live.yaml` 与官方仅差两个默认关闭的 intensity-filter 键。
+
+**官方基准结果：**
+
+| 运行 | 时长 | 帧数 | 终点约 (m) | 最大单帧位移 |
+|---|---:|---:|---|---:|
+| `orig_c13c5de_r3live_r1` | 10 s | 208 | `(-1.29,-10.07,0.42)` | 0.12 m |
+| `orig_c13c5de_r3live_r2` | 40 s | 479 | `(-1.25,-26.74,0.86)` | 3.53 m |
+| `orig_a5baccac_r3live_r1` | 40 s | 479 | `(-1.29,-26.94,0.89)` | 3.45 m |
+| `orig_c13c5de_savemap_r3live_r1` | 20 s | 279 | `(-1.58,-15.60,0.61)` | 3.53 m |
+
+最新版与共同祖先的 479 帧在 20 ms 容差内全部匹配：位置差中位
+**0.066 m**、P90 0.219 m、最大 0.261 m；yaw 差中位 0.038°、最大 0.240°。
+这说明在该数据/配置上，官方 6 月共同祖先与 12 月最新版行为基本一致，
+适合作为后续最小差异参照。
+
+原始 bag 的 LiDAR 记录时间最大间隔只有约 **0.12 s**，不存在 3 s 缺帧。
+但回放/处理链在多个运行的 `946685484.05` 附近出现约 **3.05 s** 的
+`/lio/odom` 间隔。官方两版均在此处接受约 3.45–3.53 m 的单帧位移，随后
+继续输出；这属于回放/调度异常下的共同响应，不能解释此前所有早期漂移。
+
+**当前 fork 与官方的差异：** `current_initfix_r3live_r1` 完成 40 s、
+473 帧，终点约 `(4.15,-19.76,-0.87)`。与官方 40 s 轨迹相比，位置差中位
+**7.94 m**、最大 9.35 m，yaw 差中位 **13.50°**。在 20 s 共同时间段，
+位置差中位 8.80 m。逐时刻看，yaw 差在约 3 s 内从 1–2° 增至约 12°，
+之后大致保持；位置在约 2–3 s 开始明显分离。因此主差异在断档前的初始
+观测/传播/地图路径，不能只归因于 Gap/Trust 或 3 s 停顿。
+
+**已做的单变量/近似原版响应试验（均未恢复官方轨迹）：**
+
+- `current_origresponse_r3live_r1`：关闭 frame-gap guard、Trust 跳变
+  回滚、Anchor GICP 和 lidar 积压限制，`max_imu_dt=1.0`；终点仍约
+  `(4.32,-19.65,-0.67)`，与默认当前轨迹接近。说明这些保护不是主因。
+- `current_knn5_r3live_r1`：K=5；20 s 终点约 `(0.28,-3.63,-1.03)`，
+  与官方 20 s 位置差中位 15.62 m，反而更远。
+- `current_origobs_r3live_r1`：K=5、平面门限 0.10 m、Huber 阈值极大、
+  距离/法向/地面权重关闭；20 s 与官方位置差中位降至 3.12 m，但 yaw 差
+  中位仍 14.18°，未恢复一致。
+- `current_init56_r3live_r1`：56 样本。由于首个处理批次不同，本次实际
+  得到 `mean_gyro≈[-0.098,+0.089,-0.289]` 并触发 `motion-detected-zero`，
+  不是此前正常旧库的 56 样本窗口；因此该运行**不是有效的“原 56 样本
+  复现”**。它也证明只固定样本数并未固定窗口起点/均值。
+- 名为 `current_nbg1e4` 的运行是无效单变量对照：官方 `r3live.yaml` 本就
+  显式设置 `imu_nbg=1e-4`，覆盖文件只是重复该值，不能用于评估当前代码
+  默认 `0.003` 的影响。
+
+代码层面已确认但尚未完成数值归因的差异包括：去畸变由原版传播姿态
+SLERP 改为角速度二阶近似并丢弃超出 IMU 覆盖的点；OctVoxMap 的 KNN
+top-K 维护/提前退出、地图参数和首帧遍历发生变化；ESKF 观测更新加入
+并发锁、重力观测（默认关）及信息矩阵改写。信息矩阵改写在数学上应与
+每轮 `Pk.inverse()` 等价，暂无证据把它指认为根因。
+
+**PCD：** `orig_c13c5de_savemap_r3live_r1` 导出
+`/home/ywj/slam_data/output/a_navigation_20261214/original_maps/orig_c13c5de_20s_r1/orig_c13c5de_20s.pcd`，
+2,079,743 点、16 字节 `x y z intensity`，payload 长度完全匹配。它是
+原版 OctVoxMap 内部代表点/增量均值点的分块合并，**不是原始 dense 扫描，
+也不是保留跨帧重复投影点的彩色输出**；`if_filter=false` 只表示最终合并
+后未再做 VoxelGrid，不能声称地图内部从未做过代表点合并。
+
+比较结果保存在 `original_reference_compare_r1.json`、
+`original_reference_compare_r2.json`、`original_reference_compare_r3.json`；
+各运行目录保留 `provenance.txt`、`binary_sha256.txt`、`linked_libraries.txt`、
+参数和 `/lio/odom` CSV。下一步若继续定位，应做首帧初始化 IMU 窗口、
+有效平面点数/Hessian/ESKF 修正量的逐帧对照，或构建仅恢复原版
+`Propagation_Undistort`/`OctVoxMap` 的隔离变体，而不是继续扫参数。
+
+### 54.12 2026-12-16：定位异常 3 s 断档与帧尾抽样时间差异
+
+**输入时间轴。** 原始 bag 的 27,447 条 `/livox/imu` header.stamp 全部连续，
+没有大于 0.1 s 的间隔；LiDAR 接收时间戳在异常段也连续。对 LiDAR
+CustomMsg 逐帧解码后确认：按 `/livox/lidar` 接收顺序从 0 开始编号的
+第 435 帧（header=`946685480.999355`）共有 24,000 点，其中 23,808 点的
+`offset_time` 从正常约 0.1 s 整体跳到约 3.0 s，最大为 `3.049560825 s`；
+坐标仍为一帧正常扫描。该帧因此得到 `end_time=946685484.048916`。
+下一帧 header 回到 `946685481.099645`，其 end_time 小于
+`last_timestamp_lidar_`，触发两版共有的 `sync_measure()` 回退丢帧分支；
+后续约 29 帧被跳过，直到帧尾超过 `484.0489`。odom 因而从
+`946685480.998542` 跳到 `946685484.048888`。
+
+`current_slow01_gap_r3live_r1` 以 `RATE=0.1`、预读队列 10,000、仅播放
+IMU/LiDAR 复现同一数据时刻、同一 `3.050346 s` odom 空洞和断档位置，
+排除了实时 CPU 负载、图像发布、输出队列和随机调度作为必要条件。
+`current_keepodom_40s` 的 `LIO_KEEP_OUTPUT=1` 也排除了发布队列丢 odom。
+
+**严格单变量修复输入。** 生成
+`bags/Retail_Street_repaired435`，只把第 435 帧每个点的 offset_time
+替换为第 436 帧同索引值，header、XYZ、反射率、其他消息和接收时间不变；
+回读确认最大 offset 从 `3.049560825 s` 变为 `0.099836865 s`。
+修复后当前节点输出 507 帧且无大于 0.3 s 的 odom 时间空洞，单帧最大
+位移由 3.55 m 降为 0.12 m。原始坏输入下，当前与原版后段位置差约
+0.35 m；相同修复输入下，修复前两版 507 个同时间戳帧的位置差中位为
+5.31 mm、最大 55.90 mm，末帧约 37.86 mm，主要表现为 z 方向缓慢积累。
+
+**首个代码数值分叉。** 首帧 `946685458.2992` 的 prior_p/prior_v 相同，
+但第一次 IMU Predict 的 dt 已不同：
+
+- 修复前当前：`2.333164215088e-3 s`，20 次累计 `9.734308719635e-2 s`；
+- 原版：`2.341508865356e-3 s`，20 次累计 `9.735143184662e-2 s`。
+
+差异来自 `dt=imu.secs-last_obs_time_` 中的上一帧 end_time。
+`lio.sensor.filter_rate=3` 时，原版 Livox 循环只访问索引
+`0,3,6,...`，只用进入抽稀点云的最后一个有效点更新帧尾；当前为同时
+填充 `pc_full` 改为遍历全部点，却用所有有效点的最后 offset 更新
+`end_time`，即使该点没有进入 `pc`。点间隔约 4.17 us，首区间因此相差
+8.345 us。此前只比较抽稀点坐标/时间校验和而未比较 end_time，漏掉了
+这一差异。
+
+**代码修复与验证。** `ROSWrapper.cpp` 的 Livox CustomMsg 路径新增
+`frame_end_offset`，仅当点实际进入抽稀 `pc` 时更新；`pc_full` 仍保留
+全部有效点，`lidar.end_time` 与 `[LidarInput] end_off` 使用
+`frame_end_offset`。当 filter_rate=1 时该值等于原全量末点 offset。
+修复后首区间 dt 与原版逐位相同（`2.341508865356e-3 s`，累计
+`9.735143184662e-2 s`），首帧 iter0 `dx_p` 差由 `2.04e-6 m` 降至
+`2.04e-7 m`，Pp 相对差由 `7.53e-6` 降至 `2.09e-7`。剩余约 1e-7 量级
+观测/浮点差异和地图长期演化仍存在，未声称所有中间量逐位一致。
+
+干净修复 bag 的 40 s 同输入对照（参考
+`orig_repair435_diag510_r3live_r1`）：
+
+- `current_endfix_40s_r3live_r1`：505 个匹配帧，位置差中位 4.60 mm、
+  P90 9.24 mm、最大 14.69 mm、末帧 8.99 mm；
+- `current_endfix_map_40s_r3live_r1`：508 个匹配帧，中位 4.63 mm、
+  P90 9.23 mm、最大 14.69 mm、末帧 5.59 mm。
+
+修复前同输入最大差为 55.90 mm。两次修复后运行的轨迹指标可重复。
+这确认“全量点遍历推进抽稀帧尾时间”是厘米级缓慢分叉的主要来源；
+3 s 空洞本身则是原始 bag 异常 offset 与两版共有回退丢帧逻辑共同造成，
+不是实时播放负载或 ESKF 公式首先引起。
+
+**无效/受限运行。** `current_endfix_rawbag_40s_r3live_r1` 的初始化落在
+不同的 IMU 窗口，首帧从 `458.7957` 开始，bg0 日志为
+`[-0.0982132,0.152496,-0.472369]`，轨迹在 464 s 后发散，终点约
+`(-307.75,551.92,-200.09)`。该次不能用于评价 end_time 修复或原始 bag
+两版误差；它再次说明固定 `init_imu_samples=56` 并未固定实际初始化
+窗口，初始化时序仍是独立风险点。不得把该次 604 m 差异写成修复后的
+正常轨迹结果。
+
+**最终产物。** `current_endfix_map_40s_r3live_r1` 的 `/map_save` 返回
+`success=true`，`PCD/scans_0.pcd`、`PCD/scans_1.pcd` 与合并文件
+`current_maps/current_endfix_40s_map/current_endfix_40s.pcd` 均存在。
+合并 PCD 校验为 11,321,154 点、`x y z intensity`、16 字节/点、
+payload 完整、非法 XYZ=0；未做最终 voxel、合并去重或抽样。它是两个
+dense chunk 的合并，不能称为未经合并的逐帧原始点云。
+
+最终构建 SHA-256：
+
+- `build/super_lio/super_lio_node`：
+  `5613bcf083129a6b1c94bdf63662ea001d8d8f477f44831bb76309c00a0eacbb`
+  （该哈希对应本轮 PCD 运行前的构建；之后仅追加本记录，未再改 C++）；
+- `build/super_lio/liblio.so`：
+  `1b4b05c8d96f3821bb762a288c371290b4eace34d6d9699c8c8a4c8dfb45c705`。
+
+### 55 2026-12-16：完整四路 LIO/VIO 彩色与 ESKF 回灌点云
+
+**输出位置。** 四个统一入口在
+`/home/ywj/slam_data/output/a_navigation_20261214/deliverables_four_products/`，
+分别为 `01_pure_lio_xyzi.pcd`、`02_lio_pose_rgb.pcd`、
+`03_vio_optimized_pose_rgb.pcd`、`04_vio_eskf_injected_rgb.pcd`；
+`manifest.json` 记录点数、字段和运行目录。它们是指向各次 run 产物的硬链接，
+不是四份额外复制。
+
+**输入与 LIO 配置。** 使用 `Retail_Street_repaired435`，仅修复 §54.12 的
+异常 point offset；XYZ、header 和其他消息不变。从 bag `START=0`、`RATE=1`
+播放到约 136 s、`ROS_DOMAIN_ID=230`。必须从 0 开始：原始 IMU 在 bag 相对
+0–10 s 的平均角速度约 `[0.0028,-0.0007,-0.0009] rad/s`，是静止初始化段；
+从 20 s 开始时窗口已含运动，`init_imu_samples=56` 的实际窗口随视觉负载变化，
+导致不同 bg0 和轨迹。START=20 的 `products_full435_lio_v1`、
+`products_full435_vio_v1`、`products_full435_eskf_v1` 只保留为失败/不可比
+证据，不得用作同起点四路对比。
+
+LIO 基础参数改为与已验证独立轨迹一致的
+`third_party/Super-LIO/src/super_lio/config/r3live.yaml`，再叠加
+`best_original_gap_response.yaml`。此前 A 使用 `config/retail_lio.yaml`
+（blind=0.5、voxel=0.1、imu_na=0.01、imu_nbg=0.003、kf_iter=8 等），
+与验证配置不同，曾导致轨迹迅速发散；这不是 ESKF 注入数学的证据。
+公共输出显式打开 `output.map/map_body/dense/dense_body` 和 `pub_step=1`。
+所有产品均 `split.rgb_voxel_size=0`、`pcd.map_dedup_voxel=0`、
+`pcd.median_voxel_size=0`、`pcd.max_points=0`、
+`color.voxel_outlier_filter=false`，不做体素抽样、空间去重、中位色替换或
+离群过滤。
+
+**点云语义与数量。**
+
+| 产品 | 点数 | 字段 | 位姿/颜色来源 |
+|---|---:|---|---|
+| pure LIO | 29,041,315 | x y z intensity | LIO dense 世界系，无相机着色 |
+| LIO pose RGB | 28,827,902 | x y z rgb | LIO 轨迹几何与曝光位姿投影；未着色点灰色保留 |
+| VIO optimized RGB | 28,978,476 | x y z rgb | reinject 本地 VIO 因子求解的曝光位姿仅用于取色，不写 ESKF |
+| VIO ESKF injected RGB | 26,446,247 | x y z rgb | staged 位姿观测实际写入 ESKF 后的轨迹/几何与颜色 |
+
+彩色文件由同次运行的 `super_livo_visual_a_colored.pcd` 与
+`super_livo_visual_a_uncolored.pcd` 直接顺序拼接，不去重；无全黑异常，
+payload 完整、XYZ 全部有限。灰色 `(128,128,128)` 表示视场外、遮挡、深度边缘、
+采样失败或未获得颜色的有限点，不表示删除这些坐标。
+
+各次运行的图像/位姿队列超时不同，**四路不是严格相同的点集**：纯 LIO 与
+LIO RGB 相差 213,413 点（约 0.74%），ESKF staged 因同步与计算开销只保留
+约 91% 的 LIO dense 点数。不能把数量差说成体素降采样，也不能声称逐点一一对应。
+VIO 与 LIO 的 1,346 个 TUM 位姿匹配比较：位置差中位约 13.5 mm、最大
+52.5 mm、末帧约 2.7 mm；这是不同调度下的运行差异，不是独立 ATE。
+
+**ESKF 回灌的有效性。** 默认 staged + `require_eskf_converged=true`、
+退化/导航门控和健康段零视觉权重时，`products_full435_s0_eskf_v2` 的
+1,318 条 trace 中视觉 accepted=0、allowed=0、applied=0；该目录的
+`eskf_enabled_zero_apply_full_rgb.pcd` 只是“回灌开启但零应用”的基线，
+不能冒充已回灌产品。
+
+最终 `products_full435_s0_eskf_apply_v3` 使用
+`gate.assist_degeneracy=0`、`gate.high_degeneracy=1e-6`、
+`inject.require_eskf_converged=false`、
+`inject.require_lidar_degraded=false`、
+`inject.require_navigation_apply=false`，但保留 staged、独立 holdout、
+旋转/位置步长和信息门限。1,319 条 trace 中视觉 accepted=1,046、
+policy allowed=426、**ESKF applied=426**；轨迹与 LIO 的 1,339 个匹配位姿
+位置差中位约 12.9 mm、最大 56.8 mm、末帧约 10.8 mm，未出现此前错误参数下的
+数百米发散。没有独立真值，不能据此声称绝对精度提高。
+
+**构建修复。** A 链接时发现 `pointcloud_colorizer` 的 7 参数 process 声明
+带默认 bool，但库只导出 6 参数符号；默认实参不会生成独立函数。已在
+`pointcloud_colorizer/include/pointcloud_colorizer/colorizer_pipeline.hpp`
+和 `src/colorizer_pipeline.cpp` 增加显式 6 参数重载并转发
+`use_provided_image_only=false`，7 参数版本不再在声明上保留默认 bool。
+数学未变。当前 A 使用 `/home/ywj/git/Super-LIVO/install/super_lio` 的
+新 LIO 库和 `/home/ywj/git/Super-LIVO/install/pointcloud_colorizer`，
+不再使用 `/tmp/a_navigation_lio_compat_r1` 旧库。
+
+运行脚本：
+`/home/ywj/slam_data/output/a_navigation_20261214/run_four_products.sh`。
+其域冲突检查只拒绝同一 `ROS_DOMAIN_ID` 的节点/播放进程；本次曾发现 domain 67
+的其他代理 NTU bag，未终止、未干扰。
+
+### 56 2026-12-16：03 VIO 彩色点云“浆糊”根因与 exposure 等待修复
+
+**结论。** §55 的 `products_full435_s0_vio_v2` 不作为最终 03 合格品。主要可复现
+问题不是 PCD 损坏、外参或同 stamp 多条相机位姿，而是视觉帧在曝光时刻尚未被
+后续 LIO odom 覆盖时，直接 `clamp` 到最新的旧 LIO 样本；随后该样本被当作
+`T_wl_base/T_wl_solve/T_wl_out`，并以精确曝光 stamp 写入 `cam_poses`。着色查询
+再按同一曝光 stamp 精确取出这个旧位姿，造成相机投影系统性滞后和跨帧彩色重影。
+
+**证据。** 临时 `VIO_COLOR_POSE_DIAG` 显示首 12 个着色查询均为
+`exact_n=1`，排除同 stamp 多样本和 `lookupExactColorPose` 取旧第一条。诊断初期
+出现的约 1.1° 是在参照 `T_lio_cam` 查询失败、矩阵保持单位阵时算出的假象，
+不得引用为 VIO 相对 LIO 的真实转角。改用保存的 raw LIO TUM 对 `pose_stamp`
+独立插值并逐帧匹配：v2 的 1,345/1,345 个 `T_base` 都精确等于某一条 raw LIO
+采样，1,260 帧滞后约 100–108 ms（其余主要为序列首部已覆盖帧）；`T_out` 相对
+`T_base` 的单帧 dx 旋转中位约 0.0207°、最大 0.1717°，并非每帧视觉修正直接
+转飞。另用 `VIO_CORRECTION_DIAG` 验证 `T_solve=Δ(t_capture)·T_base` 的矩阵
+合成误差为 0；修正历史按时间戳替换/排序，未发现重复乘法。
+
+**修复。** `visual_pipeline.hpp` 新增默认关闭的
+`visual.require_exact_exposure_pose`，`visual_pipeline_options.hpp` 接入该参数与
+此前未从 ROS 读取的 `visual.wait_future_pose_s`。开启后：
+
+1. 图像先进入 pending 队列，等待 `last_odom_stamp >= exposure_stamp`；
+2. `poseAtFromCache(..., clamp_future=false)`，并拒绝早于首个 LIO 样本的查询；
+3. 仍使用原有 `wait_future_pose_s=0.25 s` 和 pending 上限；超时或队列强制出队后
+   若无真实覆盖，`future_pose_gap` 使该次视觉更新失败，不再伪造曝光位姿；
+4. IMU propagation 不绕过该开关；sync worker 路径不变；
+5. 默认 `require_exact_exposure_pose=false`，因此 02、04 和其他实验保持旧行为。
+
+`run_four_products.sh` 只在 `MODE=vio_color` 中设置
+`require_exact_exposure_pose=true`、`wait_future_pose_s=0.25`。未改 VIO 因子、
+`reinject` 数学、ESKF 注入、外参、图像时间偏移或 PCD 后处理。
+
+**短跑验证。** `vio_pose_exact_v1`（START=0、20 s）308 个视觉帧全部 accepted；
+`T_base` 与独立 raw LIO 曝光插值的位置差 <0.001 mm、旋转差 <0.00003°，
+旧 LIO 精确匹配数从几乎全部降为 0。合并 6,399,163 点（未采样/未去重），
+同视角 YZ 渲染中招牌和文字较 v2 清晰。该短跑只用于机制验证，不用于全序列
+算法精度比较。
+
+**完整重跑。** `products_full435_s0_vio_v3`：START=0、DURATION=136、RATE=1、
+DOMAIN=230，同一 bag 和公共 LIO/输出配置。1,347 个实际着色帧，视觉 accepted
+1,085；仅 1 帧等位姿超时。独立 raw LIO 插值对照 1,347/1,347 匹配，`T_base`
+最大位置差约 0.000837 mm、最大旋转差约 0.0000216°。`T_out` 相对 raw LIO 的
+累积差中位约 141.8 mm / 0.832°、最大约 300.5 mm / 2.309°，是 `reinject`
+历史轨迹与 raw LIO 的差异，不是单帧 dx；没有独立真值，不据此声称绝对精度或
+“修正量越大越好”。raw LIO 几何不变的 03 定义仍保持：VIO 位姿只用于取色，
+不写 ESKF，也不把累积修正补到点云世界坐标。
+
+最终合并 PCD：
+`/home/ywj/slam_data/output/a_navigation_20261214/runs/products_full435_s0_vio_v3/vio_pose_full_rgb.pcd`，
+由 18,220,561 个彩色点和 10,858,404 个未染色点直接顺序拼接，共
+**29,078,965 点**；灰色 `(128,128,128)` 为 10,858,463，全黑 RGB 为 0。
+payload 校验 declared=read、XYZ 非有限=0、expected 16 字节步长、
+`payload_complete=true`，文件 465,263,628 字节。`split.rgb_voxel_size=0`、
+`map_dedup_voxel=0`，无体素降采样、空间合并或去重。
+
+交付 `deliverables_four_products/03_vio_optimized_pose_rgb.pcd` 已替换为指向
+v3 文件的硬链接，manifest 已更新点数、字节数、运行目录和验证指标；旧 v2
+目录及原始 03 渲染保留为失败证据，不删除、不冒充最终结果。最终二进制：
+
+- `build/super_livo_visual_a/visual_a_app`
+  SHA-256 `7efb1fd2979a19f4d08ff5136bbcff32153f240eefa1368a32399d4bce8d1f59`；
+- `build/super_livo_visual_a/libsuper_livo_visual_a_pipeline.so`
+  SHA-256 `114d2f9d3b89c45e18174809ed319ff089a787988760ed83e27adf2de9ce7a60`；
+- `install/super_lio/lib/liblio.so`
+  SHA-256 `a5f12d406dec7e7dcb30742cef80d10ad84886fdd52b306d0b4e1998923db983`；
+- `install/pointcloud_colorizer/lib/libpointcloud_colorizer.so`
+  SHA-256 `265c3946df19e77813214176a4634f7992d7afa4b4c2b9258d0d40c4168685d6`。
+
+### 57 2026-12-16：03 近景双影主要不是 KLT 跟踪失败，而是几何/取色轨迹不同源
+
+**新增观察。** 用户提供的 03 近景截图中，招牌文字存在多套彩色边缘。对 v3 全量
+PCD 只做只读世界坐标 ROI 正交渲染（不体素化、不去重、不改 PCD；像素 z-buffer
+仅用于诊断图），范围 `Y[-12,12] Z[-1,6] X[5,14]`、分辨率 0.01 m：
+
+- 02 `products_full435_s0_lio_v2`：同一招牌文字基本成形；
+- 03 `products_full435_s0_vio_v3`：同一位置出现明显双影/彩色虚边；
+- 04 `products_full435_s0_eskf_apply_v3`：招牌较清晰。
+
+对照图保存在
+`runs/products_full435_s0_vio_v3/projection_semantics_check/02_vs_03.png`
+和同目录 `04.png`。四路点集和调度并不完全相同，因此这些图只用于机制归因，
+不是严格同点集指标或 ATE 证据。
+
+**代码机制。** `colorizeFrame` 中 `T_wc_img=T_wl_img*T_lc_` 来自 VIO factor
+相机位姿；但 `pipeline.process(... color_poses=snap.poses)` 先把 LiDAR 点按
+**raw LIO** 的 `T_wl(t_cloud)` 变到世界系，再用上述 `T_wc_img` 投影。
+`accumulateColoredMap` 也用 `snap.poses` 的 raw LIO 位姿保存世界坐标。
+因此 03 的实际模型是：
+
+```text
+p_w_raw = T_wl_lio(t_cloud) * p_L
+p_c     = T_c_lc * T_wl_vio(t_img)^-1 * p_w_raw
+```
+
+当 `T_wl_vio != T_wl_lio` 时，即使 KLT 像素跟踪完全正确，同一物理点在不同
+帧/视角被涂上的颜色仍会系统性错开。v3 的 `T_out` 相对 raw LIO 累积差中位约
+141.8 mm / 0.832°、最大约 300.5 mm / 2.309°，该不同源误差不能忽略。
+02 的几何与相机均来自 LIO；04 的 ESKF 注入后几何与取色轨迹同源，所以它们
+没有这一特定的产品定义不一致。
+
+**光流状态。** v3 多数帧仍有约 100–150 个 tracked 特征，初始视觉 RMSE 约
+1.4–2.0 px；但日志同时存在 `features not spatially distributed`、
+`visual jacobian ill-conditioned` 和很大的 condition number。因此不能据此
+宣称“光流没问题”或 VIO 修正已被独立验证；只能说，03 相对 02 特有的双影
+不需要 KLT 失败来解释，首要可证实原因是 raw 几何与 VIO 相机轨迹不同源。
+本轮未调整 `max_features`、`min_distance`、LK 窗口或任何 VIO 门限。
+
+**产物状态。** manifest 保留 v3 的完整 PCD 校验与 SHA-256，但将 03 标为
+`diagnostic_only_pending_projection_trajectory_consistency`。若产品目标是
+评估“VIO 优化轨迹的彩色地图”，后续应让点云世界变换/累积和相机投影共用同一
+VIO 轨迹；若必须保留 raw LIO 几何不变，则 03 只能命名为“VIO 相机重投影
+实验”，不能把其彩色清晰度当作 VIO 精度或光流优劣的独立证据。该语义修改
+留待用户确认产品口径后单独实施，本轮未改变算法。
+
+### 58 2026-12-16：四路 v4 全部在线重跑；02/03 几何与相机统一到 LIO+VIO 轨迹
+
+**用户口径。** 所有彩色产品都应在线使用 LIO+VIO，而不是保存轨迹后离线投影。
+确认后的四路定义为：01 纯 LIO XYZI 参考；02/03 使用同一在线 `reinject`
+修正轨迹生成点云世界几何与地图累积，02 用曝光时刻融合轨迹取色，03 用每帧
+精确 factor `T_wl_out` 曝光节点取色；04 使用实际写入 ESKF 后的轨迹。
+不是离线重放 TUM，也不是仅替换相机而保留 raw LIO 几何。
+
+**代码修改。** 新增 `color.geometry_use_own_odom`，默认 false，仅选择彩色
+点云几何/累积轨迹，不改变 VIO 求解基准、ESKF 注入或其他实验。开启后：
+
+- `colorizeFrame` 的 `T_wl_cloud` 使用 `snap.own_poses`；
+- 传给 Colorizer 的 `color_poses` 使用 `snap.own_poses`，因此内部
+  `p_w=T_wl_own(t_cloud)p_L` 与相机投影同源；
+- `accumulateColoredMap`、`appendUncolored` 和 highlight 累积均使用
+  `snap.own_poses`；
+- own-trajectory 镜像推送不再由 `color.use_own_odom` 单独门控；
+- `updateColorOwnPoseBack` 改为按 `pose_stamp` 查找并替换/插入曝光节点，
+  不再只改“最后一条 raw LIO 时间戳样本”的矩阵；接受和拒绝的视觉帧都发布
+  `T_wl_out` 节点，避免拒绝帧缺少曝光几何；
+- 保留 §56 的 `require_exact_exposure_pose` 等待/禁止 clamp 逻辑。
+
+`run_four_products.sh` 的 02 改为 `visual-debug + update/reinject=true +
+color.use_own_odom=true + geometry_use_own_odom=true`；03 为
+`color.use_own_odom=false + geometry_use_own_odom=true +
+color.use_factor_pose=true`。01/04 显式关闭该几何开关；04 的 ESKF 输出仍是
+宿主实际 LIO 轨迹，不叠加本地 reinject 偏移。
+
+**构建。** `visual_a_app` SHA-256
+`063c83a2e521a90cca3eb8c6b71f4b08257f0f5779835289665669eef1e56cf8`，
+pipeline SHA-256
+`b6bd5195d4363b59296ba1f4d743667ac8fc2209593a6c26c06073aaf5db170e`；
+`liblio.so` 与 colorizer 哈希同 §56。所有四次正式运行一致。
+
+**清理。** `cleanup_manifest_20261216.json` 记录首轮清理 92 个旧 PCD/日志及
+旧交付硬链接，释放 12.305 GiB；后续又清理失败/被取代烟测和 01 v1 的大文件。
+只删除 `products_full435*`、明确的 pose-diagnostic 与 fusion-smoke 目录中的
+`.pcd/.log` 和交付 `0[1-4]_*.pcd`，保留参数、TUM、pose/injection trace、
+source sweep、二进制哈希、清理清单及诊断图；未触碰 bag、源码或其他实验目录。
+`products_v4_s0_lio_v1` 因 lio 分支当时未开 `lio.map.save_map`，缺少 pure
+LIO dense，标为无效并由 v2 取代；脚本已补上保存参数。
+
+**正式运行与点数。** 均从 START=0、DURATION=136、RATE=1、DOMAIN=230 串行，
+同一 bag 与公共参数。完整结果：
+
+| 产品/运行 | 合并或 dense 点数 | 校验 |
+|---|---:|---|
+| 01 `products_v4_s0_lio_v2/lio_dense/pure_lio_xyzi.pcd` | 28,920,701 | XYZI 16B，payload 完整，bad_xyz=0 |
+| 02 `products_v4_s0_lio_color_v1/lio_vio_full_rgb.pcd` | 28,791,882 | XYZRGB 16B，bad_xyz=0，black=0 |
+| 03 `products_v4_s0_vio_v1/vio_factor_full_rgb.pcd` | 28,416,973 | XYZRGB 16B，bad_xyz=0，black=0 |
+| 04 `products_v4_s0_eskf_v1/eskf_inject_full_rgb.pcd` | 28,756,095 | XYZRGB 16B，bad_xyz=0，black=0 |
+| 04 dense `products_v4_s0_eskf_v1/lio_dense/eskf_inject_xyzi.pcd` | 28,928,618 | XYZI 16B，payload 完整，bad_xyz=0 |
+
+02/03 各 sweep 的 `source_sweep_index` 与融合曝光轨迹插值的平移差中位分别
+约 2.84/2.85 mm、P90 约 6.63/6.43 mm、最大约 20.71/24.48 mm；不再是此前
+约 140 mm 的 raw/VIO 轨迹差。差异来自 raw odom 节点与视觉曝光节点的时间
+插值及缓存采样，不是逐点 ID 对应误差。
+
+04 injection trace 1,304 条，视觉 accepted=1,050、policy allowed=422、
+**ESKF applied=422**。四路仍有不同的队列超时和处理负载，不能声称严格同点集
+或逐点一一对应；所有彩色合并均为 colored + uncolored 顺序拼接，未做体素、
+空间合并、去重、中位色替换或空洞填补。
+
+**观感与限制。** 同一墙面 ROI（Y[-12,12]、Z[-1,6]、X[5,14]、0.01 m 诊断
+像素）的 02/03/04 对照保存在
+`runs/products_v4_s0_vio_v1/wall_compare/02_03_04.png`。统一轨迹后 03 的
+招牌文字较 §57 明显恢复，支持“几何/相机不同源是此前主要彩色重影原因”。
+这只是同一数据上的一致性/观感证据，不是独立真值 ATE，也不证明 VIO 修正
+绝对正确；前端特征分布和可观性问题仍需单独评估。
+
+新交付文件名：`01_pure_lio_xyzi.pcd`、`02_lio_vio_fused_rgb.pcd`、
+`03_vio_optimized_pose_rgb.pcd`、`04_vio_eskf_injected_rgb.pcd`。
+`deliverables_four_products/manifest.json` schema v4 记录运行目录、点数、
+字节数、字段、payload、SHA-256 和 04 注入统计。
+
+### 59 2026-12-16：staged ESKF 回灌设为默认；Bright 四路完整重跑
+
+**默认方式。** 按用户要求，将 `vio_eskf_injected` 对应路径设为默认：
+`visual_a_app.cpp` 与 `visual_pipeline_options.hpp` 的 `inject` 默认值由
+false 改 true，未显式给 `inject.mode` 时默认 `staged`；
+`visual_a_params.yaml` 同步为 `inject: true`、`inject.mode: staged`。
+`run_four_products.sh` 的 `MODE` 缺省也改为 `eskf_inject`。纯 LIO、
+reinject-only 和其他诊断入口仍显式 `inject:=false`，不会被默认值误导。
+默认策略的门限没有放宽；本记录中的 04 仍显式使用与 Retail v4 相同的
+`require_navigation_apply=false`、`require_lidar_degraded=false`、
+`require_eskf_converged=false`、`independent_holdout=true` 等实验参数。
+
+**Bright 配置。** 新增 `SEQ=bright` 运行分支，输出到
+`/home/ywj/slam_data/output/a_bright_20261216/`。bag 为
+`/home/ywj/slam_data/livo_bag/Bright_Screen_Wall`，时长 66.6815 s，
+START=0、DURATION=67、RATE=0.5、DOMAIN=230；降速只为适应 1280×1024
+全分辨率处理，bag 时间戳未改。使用与 Retail 相同的 r3live +
+`best_original_gap_response` + 全量 dense/无去重公共配置，以及 Bright
+标定 `1280x1024, fx=1293.56944, fy=1293.3155, cx=626.91359,
+cy=522.799224`；Rcl/Pcl 与 Retail 相同。前约 6 s IMU 平均角速度接近零，
+从 0 开始初始化。
+
+**dense 保存修复。** 烟测发现 `save_interval=500` 时，短序列在
+`/map_save` 时 `point_map_` 可能为空，而 ProcessCaceMap 只合并已写出的
+`scans_*.pcd`，导致服务返回 success 却没有最终地图。四路脚本改为
+`lio.map.save_interval=1`（每帧一个未滤波分片，最终流式拼接，不是输出
+降采样），停 bag 后等待 5 s，并检查 `/map_save` 的 `success=True`。
+`bright_lio_smoke_v2` 及正式 01/04 均成功生成 dense。
+
+**正式结果。** 四次运行串行完成，二进制一致；app SHA-256
+`aab8e2853eb13622d0010f5c2bd036a70ef652649dc1ed8c7cb4d69c8dfacef9`，
+pipeline SHA-256 与 §58 相同。所有彩色合并均为 colored+uncolored 直接
+拼接，不去重、不体素化，payload 完整、XYZ 有限、无全黑 RGB。
+
+| 产品/运行 | 点数 | 说明 |
+|---|---:|---|
+| 01 `bright_v4_s0_lio_v1/lio_dense/pure_lio_xyzi.pcd` | 14,943,425 | XYZI，16B，bad_xyz=0 |
+| 02 `bright_v4_s0_lio_color_v1/lio_vio_full_rgb.pcd` | 14,871,629 | 融合 reinject 几何与曝光取色 |
+| 03 `bright_v4_s0_vio_v1/vio_factor_full_rgb.pcd` | 14,811,965 | 同一融合几何，factor 曝光相机节点 |
+| 04 `bright_v4_s0_eskf_v1/eskf_inject_full_rgb.pcd` | 14,961,010 | ESKF 实际回灌后轨迹 |
+| 04 dense `.../lio_dense/eskf_inject_xyzi.pcd` | 14,961,010 | XYZI，16B，bad_xyz=0 |
+
+02/03 的 sweep 位姿与融合轨迹插值差中位约 0.41/0.37 mm，最大约
+5.72/4.91 mm。04 injection trace 588 条，accepted=317、allowed=153、
+**ESKF applied=153**。
+
+**4 mm 墙面诊断。** 使用同一 `bright_wall_render_rgb.py --res 0.004`、
+相同相机模型和 ROI；结果在
+`a_bright_20261216/wall_metrics/bright_v4_metrics.json`，联系图为
+同目录 `bright_v4_contact.png`。文字覆盖率：02=0.988559、
+03=0.987584、04=0.988355；strong-edge fraction 分别为 0.712849、
+0.735010、**0.765973**。三组覆盖率几乎相同，因此 edge 数值可作为同口径
+比较；但它不是独立真值 ATE，也不能单独证明 ESKF 绝对精度更高。
+
+交付目录：
+`/home/ywj/slam_data/output/a_bright_20261216/deliverables_four_products/`，
+文件名沿用 01–04，其中 02 为 `02_lio_vio_fused_rgb.pcd`。
+`manifest.json` 记录 SHA-256、点数、运行目录、相机、指标和注入统计。
+
+### 60 2026-12-16：README/复现入口整理与 A 提交边界
+
+**默认配置补全。** §59 起初只把 `inject` 默认改为 true；整理文档时核对到
+`visual_a_params.yaml` 仍是 `runtime.mode=production`、`update.enable=false`，
+这会使“默认 ESKF”在未显式覆盖时被强制关闭。现已把默认改为
+`runtime.mode=visual-debug`、`update.enable=true`、`update.reinject=false`、
+`inject=true/mode=staged`，并把 `require_exact_exposure_pose=true`、
+`wait_future_pose_s=0.25` 同步为代码/YAML 默认。四路脚本仍对每种模式显式覆盖，
+所以 §58/§59 的正式运行参数不被这次默认值整理改变；其他数据集 YAML 若显式写了
+production/update=false，仍以参数加载顺序和实际 overrides 为准。
+
+**文档与入口。** 根 README 新增“A：四路在线 LIVO 产品”，A README 新增 §11，
+说明在线 own trajectory、factor 仅选相机、曝光等待、PCD 不去重、Retail/Bright
+点数、Bright 4 mm 指标和无真值边界。`experiments/README.md` 的过期 §1–§43
+索引更新为当前 §60，并保留其他论文方法文档索引。
+
+仓库内新增：
+
+- `solution_a_lightweight/super_livo_visual_a/scripts/run_four_products.sh`；
+- `scripts/merge_full_rgb.py`；
+- `config/four_products_common.yaml`；
+- `config/best_original_gap_response.yaml`。
+
+脚本支持 `SEQ=retail|bright`、`MODE=lio|lio_color|vio_color|eskf_inject`、
+`OUT_ROOT`、`BAG`、`START`、`DURATION`、`RATE`、`DOMAIN`，默认 MODE 为
+`eskf_inject`。默认路径仍指向本机已有 bag/工作区，换机时必须覆盖 ROOT/BAG/OUT_ROOT。
+
+**提交边界。** 外层从 `origin/a-regression-20261212` 建独立分支
+`a-livo-products-20261216`，不把当前 `b-freeze-20261214` 上的 B/C/D 删除、
+B-Lite、paper ports、tools 或其他未提交改动带入。完整 `exp_records.md` 作为
+共享 append-only 日志保留历史章节，不删除其他方案记录。
+
+Super-LIO 子模块使用独立分支 `a-livo-products-20261216`：先推送外层 A 已固定的
+`0a32508`，再提交 `64f3a27`。后者只筛选 A 所需的固定初始化窗口、Lidar-IMU
+变换/去畸变开关、dense 精确位姿钩子、同步 odom 时间戳、ESKF 官方雅可比/观测
+更新和 Rollback gravity；不带 B-Lite 的 map epoch、Lidar information snapshot、
+PostDeltaExternalObserve、offline drain 或一次性环境变量诊断。该筛选版本已在
+独立 worktree 以 Release 编译 `super_lio` 通过；外层 `pointcloud_colorizer` 与
+`super_livo_visual_a` 也以 Release 独立构建通过，A 的 10 个 CTest 全部通过
+（factor snapshot、color lookup、correction history、future pose、visual update、
+ESKF observation/policy、persistent anchor、navigation safety、window multiview）。
+外层固定到新的子模块 SHA，避免只推外层导致别人无法复现。此次提交后未再重跑四路
+完整序列；§58/§59 的结果对应脚本中显式模式参数，默认值整理不改变那些正式运行。
+

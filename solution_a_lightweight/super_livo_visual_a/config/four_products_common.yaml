@@ -1,0 +1,40 @@
+/**:
+  ros__parameters:
+    # Preserve every finite dense point; no voxel sampling, spatial dedup,
+    # median color replacement or outlier removal for the four map products.
+    super_livo_visual.pcd.save_uncolored: true
+    super_livo_visual.pcd.max_points: 0
+    super_livo_visual.pcd.median_voxel_size: 0.0
+    super_livo_visual.pcd.map_dedup_voxel: 0.0
+    super_livo_visual.pcd.online_map_reproject_max_points: 0
+    super_livo_visual.pcd.save_source_sweep_index: true
+    super_livo_visual.color.voxel_outlier_filter: false
+    super_livo_visual.pcd.adaptive_color_fusion: false
+    super_livo_visual.pcd.merge_highlight_into_colored: true
+    split.rgb_voxel_size: 0.0
+    lio.output.map: true
+    lio.output.map_body: true
+    lio.output.dense: true
+    lio.output.dense_body: true
+    lio.output.pub_step: 1
+    lio.map.save_map: false
+    lio.observe.delta_correction_en: false
+    lio.kf.init_imu_samples: 56
+    lio.kf.init_motion_zero_bg_en: false
+    lio.sensor.enable_filter_offset: false
+    lio.extrinsic.apply_lidar_imu: true
+    lio.observe.deskew_slerp_en: true
+    lio.observe.deskew_keep_uncovered: true
+    lio.observe.huber_delta_base: 1000000.0
+    lio.observe.huber_delta_scale: 0.0
+    lio.observe.plane_fit_threshold: 0.10
+    lio.observe.normal_weight_en: false
+    lio.observe.obs_dist_k: 0.0
+    lio.observe.beam_err: 0.0
+    lio.observe.ground_weight: 0.0
+    lio.observe.thresh_motion_k: 0.0
+    lio.hash_map.plane_knn_k: 5
+    lio.observe.frame_gap_guard_en: false
+    lio.observe.trust_guard_en: false
+    lio.observe.max_imu_dt: 1.0
+    lio.ros.max_lidar_backlog: 0
