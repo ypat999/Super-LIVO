@@ -49,6 +49,16 @@
 - 下一步优先追溯 `ntu_eee03_superlio_off_r1.tum` 的实际生成命令、配置和状态时间，并对照原始 scan header/end time、IMU 覆盖与 Super-LIO `current_time_`。在获得跨窗口一致的独立时间证据前，官方零偏移与 −0.08 s 敏感性结果必须分开报告。
 - **Status remains [OPEN]; R3 blocked.**
 
+## r459–r470 Additional Verification
+
+- r460：原始 IMU 与两路 Ouster IMU 的角速率范数最佳同步差约数毫秒，不支持固定 80 ms 传感器时钟偏差；`−0.08 s` 仍仅为 GT 查询敏感性。官方评价公式、GT 时间/坐标和姿态杆臂未发现足以解释 BA 恶化的错误。
+- r462–r465：off_r1 轨迹很可能是 LiDAR 原点，使用 `--tum-lidar-origin` 后 eee03 五窗初始 RMSE 在零偏移下四优一劣，在 `−0.08 s` 下全部改善；eee01 原点仍未证实。历史源码/run 目录未完整归档，因此该结论保留版本限制。
+- r463/r466/r467：相同原点转换和连续 LiDAR BA 下，五窗 optimized−initial 平均为 **+1.13 mm（官方零偏移）**、**+1.49 mm（−0.08 s 敏感性）**，均只有 100–108 窗口改善。r468 的 GT 方向点积不一致，不能据此认定符号反了。
+- r469：`readTum` 仅在输入声明为 LiDAR 原点时右乘 `T_il^-1`；`initial_dense.tum`/`optimized_dense.tum` 由默认 `writeTum(..., false, ...)` 写为 IMU 原点，`initial_lidar.tum`/`optimized_lidar.tum` 才右乘 `T_il`。评价路径没有二次转换。
+- r470：受保护复核后实际删除 330 个旧 PCD、231 个普通日志，释放 21,854,650,442 B；r457 35 项资产和三个关键交付仍在。被删 PCD 对应的历史数值报告保留，但原始 payload 需重跑恢复；r463/r466 新 PCD 的完整 source-order 审计仍待完成。
+- 下一步不再无目标扫权重：在实际位姿和 `q_a0/q_b0` 上做残差/有限差分与写出轨迹一致性检查，核查 `WorldPoseParameterization`、冻结平面坐标及当前扫描是否污染参考地图，并隔离单 KF 与连续 blend。
+- **Status remains [OPEN]; R3 blocked.**
+
 ## Final Evidence Gate
 - **Evidence Sources**: r382–r422 run JSON/CSV/TUM/PCD、r423 汇总与哈希、外部临时 Python 诊断脚本、CTest 15/15。
 - **progress_status**: analyzed
