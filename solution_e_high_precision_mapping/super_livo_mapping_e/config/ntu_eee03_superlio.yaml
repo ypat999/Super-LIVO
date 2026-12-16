@@ -1,0 +1,53 @@
+# NTU eee_03 validation configuration (r375/r455-compatible).
+# Paths describe the current workstation dataset layout; override with
+# --config and explicit CLI inputs when reproducing elsewhere.
+# NTU /imu/imu linear_acceleration is already in m/s^2 (raw norm ~9.67).
+# Initial trajectory: same-bag Super-LIO/B-Lite ntu_off_r1 IMU-origin TUM.
+# An optimized trajectory is therefore NOT an independent from-scratch estimate.
+mapping_e:
+  profile: ntu_viral_node1_left
+  calibration_yaml: /home/ywj/slam_data/output/e_20261214/ntu/reference/ntu_eee03_calibration_r347.yaml
+  extrinsic_format: fl2
+  undistort_images: true
+  topics:
+    lidar: /os1_cloud_node1/points
+    imu: /imu/imu
+    camera: /left/image_raw
+    lidar_type: pointcloud2
+  time:
+    # Keep zero until the Super-LIO TUM and raw scan time audit proves a shift.
+    lidar_offset_s: 0.0
+    imu_offset_s: 0.0
+    image_offset_s: 0.0
+    imu_acc_scale: 1.0
+    point_time_is_absolute: false
+    lidar_header_is_first_point: true
+    max_imu_gap_s: 0.25
+  reconstruction:
+    # Delivery PCD invariants are enforced by loadConfig.
+    min_range_m: 0.0
+    max_range_m: 1000.0
+    rgb_voxel_size: 0.0
+    voxel_downsample: 0.0
+    spatial_dedup: false
+  optimization:
+    use_imu: false
+    use_lidar: true
+    use_visual: true
+    use_photometric: false
+    fix_first_pose: true
+    max_iterations: 20
+    num_threads: 1
+    window_keyframes: 9
+    max_keyframe_interval_s: 1.0
+    plane_min_points: 12
+    # Effective only when plane_neighborhood_voxels > 0; default neighborhood 0.
+    plane_neighbors: 20
+    plane_neighborhood_voxels: 0
+    plane_min_range_m: 0.5
+    lidar_train_scan_parity: -1
+    lidar_point_stride: 2
+    plane_max_distance_m: 0.15
+    lidar_sigma_scale: 1.0
+    continuous_lidar_correction: false
+    initial_pose_prior_sigma_m: 0.0

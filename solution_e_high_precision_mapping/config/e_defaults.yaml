@@ -1,0 +1,66 @@
+mapping_e:
+  profile: defaults
+  # Required for real bags. Example:
+  # calibration_yaml: /home/ywj/slam_data/livo_bag/Bright_Screen_Wall/calibration.yaml
+  extrinsic_format: fl2_rcl_pcl
+  # Raw FL2 camera streams require one cv::remap using cam_d0..d3. Disable only
+  # when the input images are already rectified with this exact camera model.
+  undistort_images: true
+  topics:
+    lidar: /livox/lidar
+    imu: /livox/imu
+    camera: /left_camera/image
+    lidar_type: livox_custom
+  time:
+    lidar_offset_s: 0.0
+    imu_offset_s: 0.0
+    # Set 9.8066 for Bright bags whose sensor_msgs/Imu acceleration is recorded in g.
+    imu_acc_scale: 1.0
+    # FL2 semantics: image measurement time = raw header + image_offset_s.
+    # Bright/Retail historical FL2 config uses +0.1 s; verify before a new run.
+    image_offset_s: 0.0
+    use_exposure_midpoint: false
+    default_exposure_s: 0.0
+    exposure_known: false
+    lidar_header_is_first_point: true
+    point_time_is_absolute: false
+    max_imu_gap_s: 0.05
+  optimization:
+    max_iterations: 30
+    num_threads: 1
+    use_imu: true
+    use_lidar: true
+    use_visual: true
+    use_photometric: false
+    fix_first_pose: true
+    optimize_visual_landmarks: true
+    optimize_plane_landmarks: false
+    window_keyframes: 15
+    max_keyframe_interval_s: 1.0
+    keyframe_distance_m: 0.2
+    keyframe_rotation_deg: 5.0
+    plane_min_points: 12
+    plane_neighbors: 20
+    plane_max_distance_m: 0.15
+    # Dimensionless multiplier for adaptive plane sigma; lidar_sigma_m is deprecated/unused.
+    lidar_sigma_scale: 1.0
+    reprojection_sigma_px: 1.0
+    huber_lidar_sigma: 0.05
+    huber_reprojection_px: 3.0
+    # E07: every calibration degree of freedom is fixed by default.
+    refine_camera_imu_extrinsic: false
+    refine_lidar_imu_extrinsic: false
+    refine_image_time: false
+    refine_lidar_time: false
+  output:
+    # Hard invariants: no voxel sampling, spatial merging or deduplication.
+    rgb_voxel_size: 0.0
+    voxel_downsample: 0.0
+    spatial_dedup: false
+    keep_duplicate_source_points: true
+    color: true
+    color_max_views: 12
+    color_max_depth_m: 80.0
+    color_occlusion_check: true
+    enable_surfel: false
+    enable_mesh: false

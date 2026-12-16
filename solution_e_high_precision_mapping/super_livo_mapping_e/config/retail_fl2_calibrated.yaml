@@ -1,0 +1,28 @@
+# Reproducible Retail FL2 E configuration. Paths are the current workstation
+# dataset layout; override with --config for another root.
+mapping_e:
+  calibration_yaml: /home/ywj/slam_data/output/e_20261214/retail/reference/retail_calibration_640x512.yaml
+  extrinsic_yaml: /home/ywj/slam_data/output/e_20261214/retail/reference/retail_imu_lidar_extrinsic_r310.yaml
+  time:
+    image_offset_s: 0.1
+    imu_acc_scale: 9.8066
+  reconstruction:
+    min_range_m: 0.8
+    max_range_m: 100.0
+    rgb_voxel_size: 0.0
+    voxel_downsample: 0.0
+    spatial_dedup: false
+  optimization:
+    use_imu: false
+    use_lidar: true
+    use_visual: false
+    use_photometric: false
+    fix_first_pose: true
+    max_iterations: 20
+    num_threads: 1
+    window_keyframes: 9
+    max_keyframe_interval_s: 1.0
+    plane_min_points: 12
+    plane_neighbors: 20
+    plane_max_distance_m: 0.15
+    lidar_sigma_scale: 1.0

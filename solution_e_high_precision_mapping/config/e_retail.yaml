@@ -1,0 +1,23 @@
+mapping_e:
+  profile: retail
+  calibration_yaml: /home/ywj/slam_data/livo_bag/Retail_Street/avia.yaml
+  extrinsic_yaml: /home/ywj/slam_data/livo_bag/Retail_Street/avia.yaml
+  intrinsics_yaml: /home/ywj/slam_data/livo_bag/Retail_Street/camera_pinhole.yaml
+  topics:
+    lidar: /livox/lidar
+    imu: /livox/imu
+    camera: /left_camera/image
+    lidar_type: livox_custom
+  time:
+    image_offset_s: 0.1
+  optimization:
+    use_imu: false
+    use_lidar: true
+    use_visual: false
+    use_photometric: false
+    window_keyframes: 12
+    plane_max_distance_m: 0.20
+  output:
+    rgb_voxel_size: 0.0
+    voxel_downsample: 0.0
+    spatial_dedup: false

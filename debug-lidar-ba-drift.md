@@ -1,0 +1,61 @@
+# Debug Session: lidar-ba-drift
+- **Status**: [OPEN]
+- **progress_status**: analyzed
+- **Issue**: NTU eee_03 60–68 s 上 BA 降低 cost/部分局部残差后，独立 Leica prism RMSE 始终差于 5.5951 cm 初值；需要定位可证伪的实现/模型根因并验证最小修复。
+- **Evidence Source**: existing run JSON/CSV/log + targeted existing structured diagnostics; HTTP probe pending
+- **Project Root**: /home/ywj/git/Super-LIVO
+- **Evidence Directory**: /mnt/c/Users/ypat/AppData/Local/Temp/trae-debug-lidar-ba-drift (Windows: C:\Users\ypat\AppData\Local\Temp\trae-debug-lidar-ba-drift)
+- **Debug Server**: pending bounded probe
+- **Log File**: if HTTP available, /mnt/c/Users/ypat/AppData/Local/Temp/trae-debug-lidar-ba-drift/trae-debug-log-lidar-ba-drift.ndjson
+
+## Reproduction Steps
+1. 使用 `ntu/reference/ntu_eee03_superlio_off_r1.tum` 与 `ntu_eee03_superlio_imu_r375.yaml`。
+2. `e_mapping optimize --bag .../eee_03 --start 60 --duration 8 --max-scans 0 --keyframes 9`，分别运行 LVI/LiDAR-only/LiDAR+IMU。
+3. `evaluate_ntu_prism.py` 对 GT `ground_truth.csv` 做严格时间关联、prism 杆臂和 SE3 对齐。
+4. 当前 pre-fix：initial 5.5951 cm；r377 6.3637 cm；r378 5.7959 cm；r379 6.1299 cm。
+
+## Hypotheses & Verification
+| ID | Hypothesis | Likelihood | Effort | Evidence |
+|----|------------|------------|--------|----------|
+| A | 优化位姿参数化/SE3 更新与 TUM 回写或重建查询约定不一致，导致求解器内 cost 下降但输出轨迹被错误解释 | High | Low | INCONCLUSIVE→未发现错误：四元数确为 xyzw，WorldPoseParameterization 与因子一致；KF/dense 同时刻待最终断言 |
+| B | LiDAR 点的参考时刻、外参或 `p_i_reference` 与逐点去畸变/因子残差使用不一致，使状态被错误运动补偿拉偏 | High | Med | CONFIRMED（模型不一致）：点残差绑定最近 KF，最终 dense 按时间插值修正；889 点 dt 中位 0.246 s、max 0.540 s，绑定/连续预测点差 mean 5.96 mm、P95 26.8 mm、max 58.9 mm |
+| C | 局部平面地图由初始轨迹冻结且包含当前扫描自身/不一致平面，导致局部残差下降但全局形状和独立轨迹恶化 | High | Med | OPEN：地图冻结已由代码确认；留出扫描泛化尚未量化 |
+| D | 视觉观测的像素时刻、相机外参或 landmark/深度初始化存在系统性偏差，视觉 BA 尺度/形状收缩 | Med | Med | OPEN：r377 Sim3 约 0.86% 收缩；与 r378/r379 无视觉退化独立 |
+| E | 独立 prism 评价的时间、杆臂、坐标或对齐口径放大/制造了优化后误差 | Low | Low | REJECTED（主要口径）：官方教程核对 T_B_prism、xyzw、GT 两侧 0.1 s 插值、scale=1 SE3；GT time_ns/header 差仅约 0.4 ms。局部 −0.1 s 更优不能单独证明时钟偏移，未据此调参 |
+
+## Log Evidence
+- r378 H≈full rank，active 特征值约 416…1.09e7，condition≈2.6e4；不是简单零空间漂移。
+- r378 独立 Leica 5.5951→5.7959 cm；r379→6.1299 cm；r377→6.3637 cm。
+- r378 点面均值 18.971→18.217 mm，但 dense 连续修正下为 18.382 mm。
+- 原始 Ouster `t` 字段 0–99.8 ms，不支持“header 为扫描尾”；B-Lite ESKF 状态在 scan end，TUM 行约 header+0.096 s，时间戳语义未发现整体错位。
+- 证据脚本（外部临时目录）：`r381_kf_vs_dense.py`、`r381_origin_time_check.py`、`r381_observability.py`、`r381_continuous_mismatch.py`。
+
+## Verification Conclusion
+连续时间修正修复了已确认的 KF 绑定不一致，并在六组 paired 初值比较中全部小幅改善（平均 −2.75 mm）；但 scan 奇偶留出 4.920/7.644 cm、第三轮地图重迭代 5.754 cm，未达到稳定泛化。视觉恶化定位到三角化/初始轨迹图像不一致，而非简单 KLT 缺图、landmark 自由度或短轨道；IMU 初始化修复后仍恶化。R3 未解除，调试会话保持 OPEN。
+
+## r429–r451 Additional Verification
+
+- 多体素平面邻域/KNN、最小量程和严格扫描隔离已实现；r433 未见扫描点面残差小幅下降，但零偏移 Leica 未改善，r430 大邻域反而严重漂移。
+- 连续因子真实残差已按时间 bracket 复核：r430 的 Huber cost 下降与中位数下降一致，旧“优化后均值变差”来自错误的最近 KF 诊断口径，不再据此判断求解器异常。
+- 六窗口 IMU 时间扫描均为负偏移（约 −0.07…−0.15 s），固定 −0.08 s 的**仅 GT 查询敏感性**使六组连续 LiDAR 的 independent/shared RMSE 全部改善；官方协议仍为 0，物理时钟归属未证实。直接修改 TUM 时间或姿态的 r439/r448/r449 未复现稳定优化收益。
+- 视觉 +0.10 s、手眼修正、IMU 继续禁用；末 KF 固定与初值先验没有给出更优 Leica。
+- CTest 17/17；r447 与 r382 轨迹完全一致；12 个 fresh run PCD 全量审计通过。详细证据与限制见 `.trae/specs/e-full-mapping-20261214/review.md` 的 r429–r451 段。
+- **Status remains [OPEN]; R3 blocked.**
+
+## r458 Archival Checkpoint
+
+- 本轮只做 E 方案文档/源码选择性提交与旧可再生成产物清理，没有新的精度声明。r457 冻结证据清单不被改写；文档更新后的哈希由后续新清单记录。
+- 清理保护：r164/r271/r272、历史清单点名资产、冻结 BA 输入、所有 TUM/JSON/CSV/provenance，以及 r453–r456 最新 PCD。删除旧 PCD 不等于重新重建，也不撤销对应历史数值报告中的限制。
+- 下一步优先追溯 `ntu_eee03_superlio_off_r1.tum` 的实际生成命令、配置和状态时间，并对照原始 scan header/end time、IMU 覆盖与 Super-LIO `current_time_`。在获得跨窗口一致的独立时间证据前，官方零偏移与 −0.08 s 敏感性结果必须分开报告。
+- **Status remains [OPEN]; R3 blocked.**
+
+## Final Evidence Gate
+- **Evidence Sources**: r382–r422 run JSON/CSV/TUM/PCD、r423 汇总与哈希、外部临时 Python 诊断脚本、CTest 15/15。
+- **progress_status**: analyzed
+- **Hypothesis Conclusions**:
+  - A: REJECTED（主要参数化/顺序错误；投影与 dense/KF 同时刻复核一致）。
+  - B: CONFIRMED（最近 KF 绑定与连续 dense 修正不一致；实验性修复有效但未完全泛化）。
+  - C: CONFIRMED AS LIMITATION（冻结/自建地图重迭代不稳定，scan 留出结果分裂）。
+  - D: CONFIRMED INPUT INCONSISTENCY（多窗口三角化失败/视觉轨迹恶化；具体时间、姿态或外参贡献仍 INCONCLUSIVE）。
+  - E: REJECTED（官方评价协议核对一致；GT 时间列差约 0.4 ms）。
+  - IMU: 首速度为 0 与运动段重力误用 CONFIRMED AND FIXED；修复后精度仍未通过，IMU 模型整体验证 INCONCLUSIVE。

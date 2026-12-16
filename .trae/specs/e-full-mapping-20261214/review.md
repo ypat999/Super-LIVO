@@ -1,0 +1,126 @@
+# Super-LIVO 方案 E 全路线建设 - Independent Review
+
+## Review R1
+
+- **Result**: `fail`
+- **Evidence**: 独立只读审查发现 FL2 嵌套外参未加载、光度目标相机旋转错误；同时指出关键帧请求数与实际数不一致、Livox 时基未证实、留出样本过少。
+- **Actionable findings**:
+  - I-1: `extrinsic_yaml` 未解析 `laserMapping.ros__parameters.extrin_calib`，Bright 实际使用单位 `T_il`。已修复为递归选择该节点，缺失/非法外参直接报错，并增加真实配置回归。
+  - I-2: `worldPointToTargetCamera` 的手写四元数逆旋转与 `T_ic` 方向不一致。已改用 Eigen 归一化四元数旋转和 `T_ci=T_ic^-1`，但仍需独立复核。
+  - I-3: 关键帧因轨迹缺口被静默跳过。已输出 requested/accepted/skipped 计数；真实 run `geom12_fixed_r9` 为 6/6，无跳过。
+  - I-4: 留出视觉观测虽未进入三角化/BA，但只有 1 个观测，不能称为独立改善证据。交付报告已明确限制。
+  - I-5: 旧真实结果使用错误外参，已标记无效并用 `geom12_fixed_r9`/`color12_fixed_r9` 重跑。
+- **Advisory**: PCD 记录布局、点数和默认不去重通过；留一扫描与 `p_i_reference` 的 kf 归属通过；校正插值方向正确但区间边界需继续验证。
+
+## Review R2
+
+- **Result**: `blocked`
+- **Evidence**: 修复后 Release 构建成功，28 tests 全过；Bright 正确外参几何窗口与彩色 PCD 已重新生成。全路线中的真实光度、E07 标定精化、真实回环/全局 BA、完整遮挡与网格、RTK/NTU/多数据集重复性尚未达到可独立验收状态，且部分数据缺失。
+- **Blocked By**: 全路线验收需要额外真实数据、独立参考、更多视觉/回环序列与多轮实验；这些不是本轮代码单元测试可以替代的证据。
+- **Resume When**: 提供 RTK/NTU/自采数据和独立几何参考，并完成真实视觉留出集、光度、标定、回环与全局重建实验后，开启新的独立审查。
+
+## Review R3 — 2026-12-16 阶段一工程收口 / 阶段二门禁
+
+- **Result**: `blocked`（不是最终 R3 验收；阶段一接口与自动测试通过，阶段二真实数据收益未证实）。
+- **阶段一证据**：`--optimized-pcd` 已进入正式 E 源码，完整 `(scan_id,point_id,timestamp)` 匹配、全量校验后提交、显式 scan 映射和审计字段齐备。Release 构建及 CTest 8/8 通过；真实 80 scans / 1,746,485 点窗口两种 ID 模式逐 float 一致。Retail FL2 工作真值、同源 provenance、ATE/RPE、地图 NN 和重复运行汇总工具已固化；关键交付 SHA-256 复核未变。
+- **阶段二证据**：IMU 初始化/bias 诊断、首速度、显式 KF 图像吸附和 holdout 选择缺陷已修复。r279 四个冻结消融变体共享 3,388 训练与 5,635 holdout 观测，8/8 IMU 区间成功；但 LiDAR holdout 平均略恶化，联合方案 RMSE 尾部恶化，IMU 与无 IMU 差异很小，视觉位姿/地标耦合异常仍显著。只有一个真实窗口，尚无跨窗口/重复运行稳定性证据。
+- **阻塞项**：不得把训练 cost 下降、v2 同源轨迹差或单个窗口中位改善写成联合几何/视觉/IMU 的稳定精度收益；E01–E03 全套合成恢复、真实多窗口泛化、完整 PCD 精度评价和跨数据集重复性尚未完成。
+- **恢复条件**：在 88–96、96–104 s 及重复运行中复用同一冻结观测集，完成共同 holdout、跨节点几何、轨迹与异常轨道归因；达到预设稳定改善后再开启光度 BA/标定精化阶段。归档清理仍需逐项资产清单与授权，本轮未删除旧实验。
+- **详细记录**：`tasks.md` 的 `r276 阶段一` 与 `r276–r279 阶段二` 段落。
+
+## Review R3 Update — r280–r338 全路线工程推进与最终门禁
+
+- **Result**: `blocked`。不能写成“六阶段全部完成/验收通过”。已完成可复现冻结输入、正确 Retail `T_il`、三窗口共同 holdout、LiDAR 深度因子、光度合成验证、真实回环验证/PGO、颜色逐点溯源、可选表面和 Bright 短窗重复；真实精度与若干全段验收项仍未通过或未执行。
+- **标定纠错**：r280–r309 的 `T_il=0` 是 E 配置漏给 `extrinsic_yaml`，官方值为 `[0.04165,0.02326,-0.0284]`。r313–r315 已用正确外参重跑；旧 IMU/视觉绝对指标仅保留为错误配置对照。后续所有结论必须引用正确标定的新运行。
+- **阶段二**：全量原始几何证实错误单目深度是异常尾部的重要来源，但加入一维 LiDAR 深度先验后，三窗口 LV RMSE 相对普通 LV 为 `3.8905/3.1777/1.2713`，差值 `+0.0174/−0.0131/−0.0170 px`，`gate_passed=false`。证据：`e04_geometry_ba/r320_stage2_paired_summary.json`。
+- **阶段三**：光度因子通过多 patch 位姿、gain/bias、遮挡零信息量测试；r324 有 1904 个真实 residual blocks，但初始灰度误差大且优化后 holdout 恶化，未采用。数值外参求解具备信息/步长审计，时间精化和独立时间戳 holdout 未完成，故禁止自动回写。
+- **阶段四**：r329 接受 2 个真实 ICP 回环并完成 1351 状态 PGO；相对 v2 最大位移 25 mm。由于输入和参考同源，自参考 ATE 15.91 mm 不是精度提升；PGO 后全量重去畸变和长序列独立评价仍缺失。
+- **阶段五**：r332 的 440,085 点/347,564 有色点全部具备一致的 selected camera/stamp/UV/depth 溯源；r335 生成带色 mesh/surfels。旧 r272 无逐点 view ID，不能补造。表面仅是派生结果，不替代无降采样源 PCD。
+- **阶段六**：Bright 两次独立读包的 6 个位姿逐值一致；只有兼容性/重复性意义。最终 CTest **12/12 通过**。r164/r271/r272 关键 SHA-256 均未变化，见 `retail/evaluation/r338_critical_assets_sha256.json`。未删除实验、未提交 git、未重跑全段着色。
+- **解除阻塞所需最小证据**：① 正确外参下，共同 holdout、跨窗口、重复运行和独立几何指标一致改善；② 光度/外参/时间优化通过独立 holdout 与可观测性门禁；③ 更多经过几何验证的回环及 PGO 后全量重去畸变/一致性评价；④ 多数据集、多轮重复及真正独立参考；⑤ 完整交付哈希、PCD 源键/溯源和表面质量报告。当前不得宣称优于既有 LIO/v2 或达到生产级精度。
+
+## Review R3 Update — r339–r357 全段工程闭环与 NTU 独立参考负结果
+
+- **Result**: `blocked`。工程证据进一步补全，但真实精度与全局一致性仍未通过；不得将“所有可执行阶段已推进”写成“六阶段验收完成”。
+- **PGO 全段重去畸变**：r340 输出 initial/optimized 各 29,400,720 点，完整 136 s bag、未着色；source/位移/覆盖全量审计结果以 run 内 `r346_full_row_audit.json` 为准。r339 只是 20 s 误标截断，已显式标记。r340 与 r272 总点数差 8,064，不能宣称跨版本 source 集合完全一致。
+- **回环泛化**：r343 证明两条训练 ICP 边在 PGO 后残差接近零；r344 leave-one-loop-out 中，未参与优化的一边仍有约 2.8–3.1 cm、0.41–0.43° 误差，无实质改善。只有两条局部边且缺少独立轨迹/几何真值，不能声称全局回环精度提升。
+- **合成链**：r345 三档均通过 truth TUM + source-exact 无降采样 PCD 端到端审计；这只验证管线和可观测合成子集，不是真实数据验收。
+- **NTU 独立 Leica**：修复相对窗口 origin 的跨 topic 错误后，r350 确认位于 60–68 s。72 个共同 GT 关联样本上，initial/optimized 独立 SE3 对齐 RMSE 分别为 **5.595/9.068 cm（LVI）**、**5.595/12.394 cm（visual-only）**、**5.595/5.927 cm（LiDAR-only）**；共用 initial 对齐时 LVI 为 **13.332 cm**。stride=1 与 `lidar_offset_s=-0.1` 消融也未转正。GT 独立于传感器，但初值是同次 Super-LIO，且使用局部 SE3 对齐，因此不是 origin-independent/E-from-scratch ATE。
+- **新发现的实现口径**：`plane_neighbors` 从未生效，实际仅单 voxel；`point_stride=2` 曾硬编码。r357 起实际参数写入诊断，`lidar_point_stride` 可配置，旧 `plane_neighbors` 明确标为 ignored。窗口起点和绝对时间也写入 manifest/run_context，并有首帧一致性断言。
+- **仍需解除阻塞**：视觉跨帧尺度/深度、时间与相机–IMU/LiDAR–IMU 外参需要独立 holdout 和可观测性验证；需要更多真正独立轨迹/姿态/几何参考、更多回环及跨窗口重复。eee_01 仍缺同次初值；RTK 仅 16 个控制点且需 ENU/base 转换和 compressed-image 支持，不能替代 dense ATE。
+- **PCD 合同**：所有本轮 NTU 窗口均保留 1,310,720 行及 source key，轨迹覆盖 100%，无体素/空间去重；r340 全段审计不改写、不采样交付 PCD。未删除旧实验、未覆盖 r164/r271/r272、未重跑全段着色。
+- **最终跨窗口补充**：r362 的 60–68、80–88、100–108 s 三窗口 Leica independent RMSE 全部恶化（增量 +3.47/+1.25/+2.20 cm），60–68 s 重复逐值一致。固定位姿 r359 仅使 holdout 从 8.181 降至 8.144 px，说明联合优化主要靠移动位姿吸收不一致。r363 IMU 预积分 8/8 区间可积但优化发散至约 80 m paired RMSE，已标禁止采用，原始 IMU 单位正常。
+- **最终工程状态**：Release 构建及 CTest 12/12 通过；GetDiagnostics 为 0。r340 全量 29,400,720 点 source exact、全有限、覆盖 100%，位移中位 11.59 mm/P95 29.22 mm/max 310.81 mm。r358 资产哈希和非破坏性归档清单已生成；没有删除文件或提交 Git。
+
+## Review R3 Update — r365–r366 在线深度先验接线与最终状态
+
+- **Result**: `blocked`。本轮关闭的是“在线深度开关无真实关联”的工程缺口，不是精度验收。
+- **实现有效性**：fresh bag 现在从本次源扫描、初始逐点轨迹和训练关键帧生成深度先验；holdout 不参与、地标坐标不移动、拒绝原因逐地标可追溯。冻结重放只使用快照内已有先验。新增 4 个关联测试和 1 个优化器因子接线测试，最终 Release **CTest 13/13 通过**、诊断 0。
+- **真实门禁**：r365 实际有 **385 个深度残差**，排除了“0 因子”假启用；但共同 holdout RMSE 相对 r350 **4.3973→4.5303 px**，Leica independent **9.0675→11.2367 cm**，求解未收敛。相对 initial 5.5951 cm 也明显恶化，因此不采用、不扫参、不回写标定。PCD 仍为 1,310,720 行 source exact、覆盖 100%。
+- **资产边界**：r366 已重算并确认 r164/r271/r272 SHA-256 不变，15 项最终证据存在；未删除/移动实验，未提交 Git，未重跑全段着色。
+- **结论不变**：六阶段中的可执行工程项已有大量实现和负结果证据，但 AC-6 稳定真实改善、独立时间/外参 holdout、IMU 可用初始化、更多回环泛化、多数据集独立参考及表面/地图独立质量验收仍未满足。不能声称“所有阶段验收完成”或“达到高精度生产可用”。
+
+## Review R3 Update — r367–r370 第二序列与 RTK 离散参考
+
+- **Result**: `blocked`，且新增证据进一步否定“当前 BA 修正可直接采用”。这不是“未运行数据集”的缺失，而是已运行后未通过门禁。
+- **NTU eee_01**：从同次 Super-LIO 新生成初值（非 GT），r369 正常收敛并输出 1,212,576 个完整源点；68 对 Leica 样本的 independent RMSE **5.5989→6.3942 cm**、shared 7.5386 cm。holdout RMSE 3.4307→3.4861 px，且有 263 次查询失败，因此只能报告有效子集。
+- **RTK seq2**：官方外参/杆臂/坐标路径经 Super-LIO 全 16 点回归核验；r368 LiDAR-only 窗口保留 8,932,896 个源点。14 个窗口外控制点完全未变，不能计入改善；仅 MS0010/MS0011 有轨迹修正，两点 RMSE **0.448019→0.448579 m**，均轻微恶化。16 点是离散参考而非 dense ATE，未用于 SE3 拟合。
+- **可复现性**：新增 RTK 评价器及时间排序/杆臂/坐标变化测试，最终 **14/14 CTest 通过**。`r370_cross_dataset_summary.json` 明确列出各序列/窗口初值、优化、shared、holdout、求解和 PCD 字段。
+- **阶段判定**：AC-14 的“至少一个真实窗口”早已满足，现还增加第二 NTU 序列与 RTK LiDAR-only；但 AC-6/AC-7 的真实稳定改善仍失败。压缩图像解码、连续时间偏移精化、可用 IMU 初始化、独立外参 holdout、更多回环与表面独立评价仍未闭环，不能标记六阶段全部通过。
+
+## Review R3 Update — r371–r374 可复现性收尾
+
+- **AC-2 工程证据通过**：Bright 全 bag **667/667 scans** 两次读取的四个核心审计文件逐字节一致；早期 15/200 帧报告已明确降格为窗口证据，不能误称全量。
+- **AC-13 工程证据补齐**：新 run manifest 保存 argv、实际配置/标定/输入快照与哈希、可执行文件 SHA-256、Git HEAD/branch 和限定范围状态；新增 `validity.json`。历史 run 不回写。FR-7 增加小窗口位姿协方差状态，固定/跳过/秩亏均显式标记，不能把它当独立精度。
+- **最终验证**：Release CTest **15/15**、GetDiagnostics 0。上述工作不解除 R3 `blocked`，因为真实独立精度、IMU、时间/外参 holdout、回环泛化和表面质量门禁仍未通过。
+
+## Review R3 Update — r376–r380 LiDAR Huber 单位修复与受控消融
+
+- **Result**: `blocked`。本轮修复了真实的鲁棒核单位 bug 并补齐受控消融/PCD 审计，但所有 tested NTU 独立 Leica RMSE 仍差于初值，R3 未解除。
+- **Huber 单位修复**：`local_bundle_adjuster.cpp` 与 `calibration_refiner.cpp` 原先把按 `sigma` 归一化后的 LiDAR 残差直接配 `HuberLoss(0.05)`，等价约毫米级阈值，严重削弱 LiDAR 约束；现改为 per-observation `delta = huber_lidar_sigma / sigma_eff`（米制残差单位），写入 run_context 语义并新增 `LidarHuberDeltaUsesMetricResidualUnits` 回归测试。
+- **r376 → r377（LVI+IMU，IMU scale=1.0）**：r377 独立 Leica **5.5951→6.3637 cm**（r376 为 10.012 cm），训练/留出重投影 **0.738→0.840 px / 4.128→4.655 px**；仍差于初值 5.5951 cm，LiDAR 平均点面残差初始→优化 **0.01897→0.03522 m** 恶化。修复有效但不足。
+- **r378（LiDAR-only，新 Huber）**：收敛 5 次，cost **40.3367→37.7344**，889 LiDAR、0 visual/IMU；平均点面残差 **0.01897→0.018217 m** 下降，但独立 Leica **5.5951→5.7959 cm**（+0.2008 cm），shared **5.8103 cm**。全量 PCD **1,310,720** 点全部有限、source exact、轨迹覆盖 100%。证明局部点面残差下降不等价于独立轨迹改善。
+- **r379（LiDAR+IMU，新 Huber）**：收敛 7 次，cost **528.1867→191.7063**，889 LiDAR + 8 IMU 区间全部成功，保存 `ntu/frozen/r379_frozen_ba`；平均点面残差 **0.01897→0.02261 m** 恶化，独立 Leica **5.5951→6.1299 cm**（+0.5348 cm），shared **6.5914 cm**；PCD 1,310,720 全有限/source exact/覆盖 100%，`validity.json` 正常写出且 `accuracy_acceptance_passed=false`。
+- **r377 诊断**：全局相机时间偏移拟合约 +0.07 ms 可忽略；训练残差存在逐 KF 竖直偏置但半径/深度/视角分箱无显著畸变主导；初始→优化位姿变化均值约 6.6 cm（z≈-3.3 cm），Sim(3) 拟合约 0.86% 尺度收缩与约 4.07° 旋转，残余形状漂移约 3.48 cm，提示视觉 BA 存在尺度/形状拉偏而 LiDAR 约束不足。
+- **结构限制**：`buildBaInput` 使用初始位姿与初始 dense 轨迹构建并冻结世界系局部平面地图与 `p_i_reference`；当前 LiDAR BA 实质向冻结初值地图配准，r378 说明其局部残差改善不能纠正独立轨迹误差。要解除 R3 需改变该冻结结构/增加真正独立约束并以独立参考验证，而不是采用当前修正或事后调参。
+- **工程修复与验证**：修复 `e_mapping.cpp` 写 validity 时对 `reprojection_metrics.json` 中 null/missing `optimized` 的访问（`--no-visual` 原在输出完成后抛 `json.exception.type_error.305` 并返回非零）；r379 正常退出。Release 重建后 **CTest 15/15** 通过。证据：`ntu/evaluation/r380_ntu_huberfix_ablation_summary.json`、`retail/evaluation/r380_final_evidence_sha256.json`（43 项，0 缺失，旧交付哈希未变）、`retail/evaluation/r380_non_destructive_inventory.json`（r376–r379 新资产约 347.9 MB）。
+
+## Review R3 Update — r381–r423 连续时间 LiDAR 改进、视觉输入不一致与 IMU 初始化修复
+
+- **Result**: `blocked`，但出现首个跨多窗口的小幅正向 LiDAR 信号；尚不能宣称精度通过、稳定泛化或默认采用。汇总 `ntu/evaluation/r423_r381_r423_evidence_summary.json`（18 组）与 `r395_continuous_lidar_multi_window_summary.json`（6 组），证据清单 `retail/evaluation/r423_final_evidence_sha256.json`（62 项，旧交付哈希未变）。
+- **已证实的模型不一致**：LiDAR 点面因子把扫描分配给最近 KF，并用该 KF 单一位姿修正全部点；最终 dense 轨迹却按点时刻插值相邻 KF 修正。r379 的 889 点 dt 中位 **0.246 s**、最大 **0.540 s**，两种预测点位置差 mean **5.96 mm**、P95 **26.8 mm**、max **58.9 mm**。新增默认关闭的 `continuous_lidar_correction` / `--continuous-lidar`，按点时刻对相邻 KF 的 world-left 修正做线性混合；端点严格退化为原因子，不是完整 SE3 样条。新增 `ContinuousLidarPlaneFactor` 端点/插值与双 KF 优化回归，CTest **15/15**。
+- **正向结果**：同一 r379 冻结集、同一评价窗口，最近 KF r386 为 **5.7959 cm**，连续 r382 为 **5.5393 cm**。eee_03 的 40–48/60–68/80–88/100–108/120–128 与 eee_01 60–68 共六组，初值→连续 LiDAR-only independent RMSE 全部下降，平均约 **−2.75 mm**，shared-initial 也全部下降；r382/r390 四条轨迹 SHA-256 完全一致。PCD 均全量 source exact、轨迹覆盖 100%，点数分别为 1,327,104/1,310,720/1,310,720/1,294,336/1,212,576 等。
+- **不能解除阻塞的反证**：scan 奇偶训练留出中，even 改善至 **4.920 cm**，odd 恶化至 **7.644 cm**；地图重关联第 2 轮 **5.510 cm**、第 3 轮恶化至 **5.754 cm**（累计 shared 5.852 cm）；官方 NTU `lidar_offset=-0.1` 与连续因子组合为 **5.766 cm**（初值 5.474 cm）。因此不默认开启、不继续迭代自建地图、不采用 −0.1 s。
+- **视觉根因证据**：60–68/80–88/100–108 的连续 LVI 分别恶化至 **7.481/6.800/5.249 cm**。min-train=3/4、freeze-landmarks、`--min-visual-kf-obs 30` 均未解决（7.297/6.857/7.169 cm 等），纯视觉为 **12.394 cm**。新增 per-KF 诊断：60–68 后段 KF6/7/8 仅 13/13/9 个 accepted 训练观测，三角化拒绝 **517/531/435** 个观测，reference-error 拒绝为 0；每 KF 实际约 600 tracks，不是缺图/KLT 断开。独立 DLT 初值误差 KF0–1 中位 **0.95 px**、KF5–6 **2.93 px**，KF6–7 **357/401** 个负深度，KF7–8 中位 **6.52 px**。这支持“初始轨迹与图像几何在部分路段不一致”，而非单纯 landmark 自由度或 BA 权重；尚不能唯一区分时间、姿态和标定误差。
+- **IMU 修复与结果**：运动段 0.5 s 比力均值曾被用于重力对齐（r379 水平分量约 0.156 m/s²）；现增加加速度/角速度 std 与比力模长门控，非静止时回退 `(0,0,-9.81)`。同时修复 `--no-visual` 时首速度固定为 0，现 fresh/frozen 都由 KF 轨迹差分初始化。r419 仍为 **6.253 cm**，IMU 继续禁用；这不等于预积分、噪声和零偏已验收。
+- **其他修复**：fresh-bag 的 `--min-train-observations` 原来只在 frozen replay 生效，r391/r392 是无效对照；现已在共同路径过滤并记录排除数量，r393/r394 实际 visual residuals 从 1585 降至 963/288。`evaluate_ntu_prism.py` 增加 frozen replay 所需的显式 `--t0/--t1`，默认 fresh-run 行为不变。
+- **r424–r427 追加**：全段约 0.5 s 区间 IMU 相对旋转扫描显示宽缓时间最优区（约 −0.05…−0.08 s），且不同 20 s 时间段不一致，不能据此认定固定时钟偏移，未改配置。scan 留出漂移集中在低覆盖后段 KF：新增 `--min-lidar-kf-obs`，将低于计数阈值的 KF pose 直接固定（不删除因子观测或 PCD）。阈值 25 时 even/odd 为 **5.441/6.884 cm**；阈值 30 固定 even KF7/8、odd KF0/5/7/8 后为 **5.363/5.800 cm**（shared 5.369/5.865）。odd 仍差于初值 5.595 cm，因此覆盖门禁只抑制部分不稳定，**未通过 scan 留出泛化**，不默认启用。
+- **下一步解除 R3 的必要条件**：独立于 Leica 选择的相机/LiDAR/IMU 时间与外参核验（需跨窗口一致证据）、真正未见扫描泛化、视觉三角化失败段的输入修复，以及 IMU 预积分/零偏独立验证。当前不得宣称六阶段精度验收通过、稳定超越初值或达到生产可用。
+
+## Review R3 Update — r429–r451 严格扫描隔离、时间敏感性与边界正则
+
+- **Result**: `blocked`。本轮没有得到可替代官方零偏移协议的稳定精度验收；但补齐了严格未见扫描、真实连续残差诊断和固定时间敏感性分析，不能再用“观测数不足”或“评价器时间列错误”简单解释全部失败。
+- **实现与测试**：新增默认关闭的 `plane_neighborhood_voxels`、多体素 KNN `plane_neighbors` 和独立 `plane_min_range_m`；修正 `po.voxel_size` 未显式传递。`lidar_train_scan_parity=0/1` 时参考地图只含训练扫描， held-out 扫描保留为 `train=false` 评价，不参与平面构建或 Ceres。连续诊断按真实时间 bracket 输出 mean-abs/RMS 和 scan parity。新增 `test_local_plane_map.cpp`、`test_ntu_prism.py`，最终 **CTest 17/17**、Diagnostics 0。r447/r382 四条 KF/dense TUM SHA-256 完全一致。
+- **LiDAR 结果**：全 27 邻域无 KNN 的 r430 达 115,020 残差，但跨表面混合导致末段大漂移和 8.185 cm，已否定。KNN20 的 r433 两组训练/未见扫描残差均略降；零偏移 Leica 为 5.735/5.921 cm，仍未通过。20 s/21 KF r434 为 6.415→6.607 cm。末 KF 固定与 0.10/0.02 m 初值先验只能抑制漂移，−0.08 s 下分别约 3.434/3.436/3.470 cm，不优于无先验 3.428 cm，均不默认采用。
+- **时间证据**：六窗口 IMU 旋转扫描一致为负偏移（中位约 −0.08 s），全段 Leica 曲线也在 −0.13 s 附近最低；但官方 NTU 教程/viral_eval 没有额外时移，论文只报告时间同步误差界。`--gt-time-shift-s` 默认 0，非零结果明确为非官方敏感性。固定 −0.08 s 只改 GT 查询时，六组连续 LiDAR 的 independent/shared RMSE 全部改善；这不能冒充官方 ATE，也不能证明时钟物理归属。r439/r440 整体移动时间戳、r448/r449 姿态滞后/提前改写均未得到同样稳定的 BA 改善，因此没有回写时间标定。
+- **视觉/IMU 反证**：Essential 时间最优随图像对变化，前半段手眼修正对后半段泛化有限；`image_offset_s=+0.10` 在 60–68/80–88 分别恶化至 6.454/7.569 cm，且 80–88 留出重投影变差。固定 −0.08 s 后 LVI 三窗口仍为 6.106/4.026/4.739 cm，纯视觉 11.632 cm，IMU 4.173 cm。继续禁用。
+- **PCD**：r450 对 12 个 fresh run 全量审计通过，1,212,560–1,327,104 点，source order/ID/timestamp exact、轨迹覆盖 100%、无体素/空间去重/删除点。r442/r447 是冻结数值回放，没有新原始 PCD，不纳入重建通过数。
+- **下一步**：若继续解除 R3，优先核实 NTU Leica/onboard 时间同步的物理证据并预先锁定评价协议；在未改协议的前提下，需要跨窗口重复、严格未见扫描 Leica 配对改善和可复现默认候选。不得因 −0.08 s 敏感性结果宣称“已达 3 cm”“独立 ATE 通过”或超越 FAST-LIVO2。
+
+### r453–r456 追加：时基校正后的先验复验仍不稳定
+
+- 在整体时间戳 −0.08 s 的同一 TUM 上，r439 原无先验优化出现末 KF 16.8 cm 漂移；末 KF 固定/0.10 m/0.02 m 先验分别为 4.300/3.771/3.493 cm。新增默认关闭的 `initial_pose_prior_sigma_m` 与 CLI，冻结序列化和配置回归通过，CTest 17/17。
+- 固定 0.02 m、不逐窗调参，六窗结果 4 优 2 劣，平均 independent 增量 −0.0091 cm、shared −0.0003 cm；40–48 与 80–88 仍恶化。故先验只限制漂移，不证明精度改善，不默认启用。六窗 PCD 全部通过全量 source/覆盖/零降采样审计。
+- 源码核查未支持“TUM 一律错标 scan-start”的简单解释：Super-LIO `GetNavState()` 使用 `current_time_`，`Propagation_Undistort` 将观测时间设为 `lidar.end_time`。−0.08 s 仍只能作为经验证的敏感性偏移，不能写成已确认硬件时钟误差。**R3 继续 blocked。**
+
+### r458 归档检查点
+
+- 仅更新交付状态与选择性 Git 归档范围，没有新的算法或精度结论。提交范围限定为 `solution_e_high_precision_mapping/` 的可复现源码/配置/脚本/测试、本规格目录和 `debug-lidar-ba-drift.md`；不包含其他方案改动、构建产物、备份源码或子模块指针。
+- r457 清单是历史时刻证据，不回写其中的文档哈希。当前结论仍为：**CTest 17/17、默认数值路径确定性通过、近期 fresh PCD 合同通过，但官方 NTU Leica 独立精度与跨窗口泛化未通过，R3 blocked。**
+- 后续清理只释放未被证据清单或明确交付保护的旧 PCD/日志空间；保留目录、结构化结果、轨迹、provenance、冻结输入和受保护交付。释放空间后继续追查 Super-LIO TUM 的真实时间来源，不以 −0.08 s 非官方敏感性结果替代正式验收。
+
+## Checkpoint Status
+
+- AC-1/2/3/4/5/11/13: 构建、单元测试或真实运行证据已具备；AC-2 全 bag 确定性比对和 AC-13 新 run provenance 已于 r371–r374 补齐。AC-6 不在此列：多窗口稳定真实改善未证明，且新增独立参考结果均为负。
+- AC-7/8/9/10/12: 代码/合成测试部分完成，真实验收证据不足，不标记为通过。
+- AC-14: Bright 审计和真实窗口/PCD 已完成；Retail FL2 已由用户指定为工作真值，但缺失数据集、多轮重复和 E10 superiority 未完成。

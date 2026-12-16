@@ -1,0 +1,36 @@
+mapping_e:
+  profile: bright
+  calibration_yaml: /home/ywj/slam_data/livo_bag/Bright_Screen_Wall/calibration.yaml
+  calibration_group: first
+  extrinsic_yaml: /home/ywj/git/Super-LIVO/config/bright_fl2.yaml
+  topics:
+    lidar: /livox/lidar
+    imu: /livox/imu
+    camera: /left_camera/image
+    lidar_type: livox_custom
+  time:
+    lidar_offset_s: 0.0
+    imu_offset_s: 0.0
+    # Bright /livox/imu linear_acceleration is recorded in g (~1 at rest).
+    # Explicitly convert to m/s^2 before any IMU preintegration.
+    imu_acc_scale: 9.8066
+    # Historical FL2 Bright config. The exposure/header semantics must be
+    # checked against the selected initial trajectory before optimization.
+    image_offset_s: 0.1
+    use_exposure_midpoint: false
+  optimization:
+    use_imu: false
+    use_lidar: true
+    # Opt in with --visual; avoids decoding every image for geometry-only runs.
+    use_visual: false
+    use_photometric: false
+    window_keyframes: 12
+    plane_max_distance_m: 0.12
+    refine_camera_imu_extrinsic: false
+    refine_lidar_imu_extrinsic: false
+    refine_image_time: false
+    refine_lidar_time: false
+  output:
+    rgb_voxel_size: 0.0
+    voxel_downsample: 0.0
+    spatial_dedup: false
