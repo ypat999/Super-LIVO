@@ -1,0 +1,48 @@
+{
+  "schema": "bright_body_evidence_equivalence_v1",
+  "body_run": "/mnt/c/Users/ypat/bma_workspaces/b_lite_full_validation_20261215/history_patch_20261216/bright_body_evidence_v1/bright_photo_body_r1",
+  "reference_color_run": "/mnt/c/Users/ypat/bma_workspaces/b_lite_full_validation_20261215/color_full_20261216/bright_photo_color_full_r1",
+  "tum_byte_equal": true,
+  "pcd_counts": [
+    14665863,
+    14665863
+  ],
+  "pcd_count_equal": true,
+  "xyz_exact_equal": true,
+  "rgba_exact_equal": true,
+  "body_scans": 660,
+  "body_offsets_match_pcd": true,
+  "cache_samples": {
+    "0": {
+      "points": 17422,
+      "exact_equal": true,
+      "max_abs_diff": 0.0
+    },
+    "1": {
+      "points": 17404,
+      "exact_equal": true,
+      "max_abs_diff": 0.0
+    },
+    "330": {
+      "points": 23957,
+      "exact_equal": true,
+      "max_abs_diff": 0.0
+    },
+    "650": {
+      "points": 17748,
+      "exact_equal": true,
+      "max_abs_diff": 0.0
+    },
+    "659": {
+      "points": 17106,
+      "exact_equal": true,
+      "max_abs_diff": 0.0
+    }
+  },
+  "recording_complete": true,
+  "dense_points": 14665863,
+  "colored_points": 8878493,
+  "body_points": 14665863,
+  "body_xyz_sha256_sample_only": "not a full dataset hash; samples above",
+  "valid_for_scan_level_attribution": true
+}

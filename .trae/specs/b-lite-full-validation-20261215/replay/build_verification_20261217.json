@@ -1,0 +1,70 @@
+{
+  "schema": "b_lite_isolated_build_verification_v1",
+  "recorded_at": "2026-12-17",
+  "purpose": "Verify that the archived B-Lite source can be built with the committed Super-LIO dependency. This is not a new dataset replay and does not replace formal run binary evidence.",
+  "outer_base": "963bd568a5e0590a0d5f08c560ba3a53b3659a63",
+  "super_lio_base": "0a325085a4809d7addebeed44d93ffee6e1ece87",
+  "super_lio_b_commit": "adb7aff01d61baa0a32099e6e4eb755302a8f548",
+  "super_lio_b_branch": "b-lite-progress-20261217",
+  "source_patch": "version/final_source_snapshot/super_lio_worktree.diff from the retained experiment root, applied to 0a32508",
+  "environment": {
+    "ros": "/opt/ros/humble/setup.bash",
+    "livox_workspace": "/home/ywj/git/3d_dog_navi_ros2/install/setup.bash",
+    "build_type": "Release",
+    "livox_support": true,
+    "note": "Loading livox_ros_driver2 is required. A first attempt without it correctly exposed missing offlineFeedLivoxCustom because LIVOX_SUPPORT was disabled; no B source change was made to work around that environment error."
+  },
+  "source_sha256": {
+    "solution_b_lite/super_livo_visual_b_lite/src/app/visual_b_lite_app.cpp": "2ceec195b321d79d9da01a8426e05bd3e02a6d593e0ba32e895f344db0ae585d",
+    "third_party/Super-LIO/src/super_lio/src/lio/super_lio.cpp": "1a15d8548e418aa71cc8f159be202de7141d0324f3ff87ffba2b6313bad61d2a",
+    "third_party/Super-LIO/src/super_lio/include/lio/super_lio.h": "6eb2360821b30ce052007d74a4b0ab8c68df299f",
+    "third_party/Super-LIO/src/super_lio/src/lio/ESKF.cpp": "7e45464ad542e425deec9994df352fd78b3cf47b"
+  },
+  "isolated_build_sha256": {
+    "visual_b_lite_app": "c2beb16b6994d676a1430d4e2ec9918fb12674995703e6869b1e8b231cecc9cd",
+    "libsuper_livo_visual_b_lite_core.so": "01d0cea8d79b55092349324cdc0120aeaa30f9e525a8682b7513e844f3e696b4",
+    "liblio.so": "ae21f0d71b8ce867ad4979325f39519c15a0983115f4e64da56ef955c670a3d2"
+  },
+  "tests": {
+    "b_lite_ctest": {
+      "passed": 10,
+      "failed": 0,
+      "total": 10,
+      "tests": [
+        "projection",
+        "eskf_update",
+        "diagnostics",
+        "perturbation_recovery",
+        "color_sampling",
+        "photometric",
+        "colored_map_store",
+        "information_modalities",
+        "mapping_coordinate_contract",
+        "export_rgb255_view"
+      ]
+    },
+    "tools/test_odom_vs_gt.py": {
+      "passed": 11,
+      "failed": 0
+    },
+    "tools/test_visualize_b_lite_patches.py": {
+      "passed": 14,
+      "failed": 0,
+      "note": "Some end-to-end cases intentionally report partial_exact_projection_blocked for synthetic incomplete records; all assertions passed."
+    },
+    "tools/test_export_rgb255_view.py": {
+      "passed": 7,
+      "failed": 0
+    },
+    "archived_history_scripts": {
+      "python_compile": "passed",
+      "json_parse": "16 files passed",
+      "shell_syntax": "3 replay scripts passed bash -n"
+    }
+  },
+  "limitations": [
+    "No Bright, Retail or NTU SLAM replay was run by this isolated build verification.",
+    "The new liblio.so hash differs from the frozen formal liblio.so; formal evidence remains tied to the original runs and binaries.",
+    "Passing unit tests does not validate historical BA, pose repair, absolute accuracy or color-map improvement."
+  ]
+}

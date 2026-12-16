@@ -1,0 +1,44 @@
+{
+  "schema": "pose_revision_audit_v1",
+  "run": "/mnt/c/Users/ypat/bma_workspaces/b_lite_full_validation_20261215/evidence_replay_20261216/body/retail_photo_body_full_r1",
+  "scans": 1348,
+  "runtime_applied": 940,
+  "runtime_accepted": 940,
+  "visual_before_after_matched": 965,
+  "applied_missing_visual_audit": 0,
+  "old_host_vs_same_stamp_tum_translation_m": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "old_host_vs_same_stamp_tum_rotation_deg": [
+    4.70382406285955e-08,
+    0.0008714408083535551,
+    0.0023179746390217773,
+    0.0026566826737337277,
+    0.00337180139693886,
+    0.003793942253307522
+  ],
+  "visual_before_after_translation_m": [
+    0.0,
+    0.0022959618117046787,
+    0.005365662794087952,
+    0.006608070078601306,
+    0.008796318476335148,
+    0.01242827044878115
+  ],
+  "visual_before_after_rotation_deg": [
+    0.0,
+    0.0915372629594753,
+    0.17163580857213925,
+    0.19446806866078922,
+    0.2415476743866006,
+    0.4257718470695
+  ],
+  "lio_pred_to_before_translation_m": null,
+  "lio_pred_to_before_rotation_deg": null,
+  "note": "old_host is the T_corrected passed to dense output. If it equals same-stamp TUM, TUM is post-visual; PCD world must be interpreted through the dense delta formula, not assumed to equal TUM pose."
+}

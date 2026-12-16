@@ -1,0 +1,130 @@
+{
+  "schema": "cell_color_geometry_consistency_v1",
+  "pcd": "/mnt/c/Users/ypat/bma_workspaces/b_lite_full_validation_20261215/color_full_20261216/retail_photo_color_full_r1/lio_dense_world.pcd",
+  "colored_points": 18219111,
+  "cell_m_for_evaluation_only": 0.05,
+  "cells": 847133,
+  "points_per_cell_percentiles": [
+    1.0,
+    5.0,
+    62.0,
+    219.0
+  ],
+  "within_cell_rgb_channel_std_p50_p90_p99": [
+    0.0,
+    5.65685424949238,
+    23.17644610439419,
+    49.51927741290379
+  ],
+  "point_rgb_mean_abs_deviation_p10_p50_p90_p99": [
+    1.476190476190477,
+    6.874458874458877,
+    25.456140350877195,
+    73.48205128205129
+  ],
+  "point_fraction_color_dev_gt20": 0.14646790394986892,
+  "point_fraction_color_dev_gt40": 0.04458779574919984,
+  "groups": {
+    "cell_count_2_4": {
+      "points": 547097,
+      "rgb_std_p50_p90_p99": [
+        1.0,
+        4.828794442411798,
+        21.28888961983678,
+        52.39269315228396
+      ],
+      "point_color_dev_p50_p90_p99": [
+        0.7777777777777773,
+        4.0,
+        19.833333333333332,
+        55.583333333333336
+      ],
+      "color_dev_gt40_fraction": 0.02606301990323471,
+      "xyz_axis_std_m_p50_p90": [
+        0.008542560991665851,
+        0.01275139053662618
+      ]
+    },
+    "cell_count_5_15": {
+      "points": 1698604,
+      "rgb_std_p50_p90_p99": [
+        3.0396268234801886,
+        9.094501236814546,
+        28.127441730302156,
+        52.427439369013825
+      ],
+      "point_color_dev_p50_p90_p99": [
+        1.3666666666666647,
+        6.066666666666667,
+        24.916666666666668,
+        66.19983333333316
+      ],
+      "color_dev_gt40_fraction": 0.03999342989890522,
+      "xyz_axis_std_m_p50_p90": [
+        0.011559721317435446,
+        0.013943407787393267
+      ]
+    },
+    "cell_count_16_50": {
+      "points": 3791788,
+      "rgb_std_p50_p90_p99": [
+        4.745294258241898,
+        11.64903069522208,
+        29.014701537290268,
+        51.06283787994314
+      ],
+      "point_color_dev_p50_p90_p99": [
+        1.7600000000000005,
+        7.48387096774194,
+        26.666666666666668,
+        68.0
+      ],
+      "color_dev_gt40_fraction": 0.0437930601605364,
+      "xyz_axis_std_m_p50_p90": [
+        0.012336663349396836,
+        0.013969727271723945
+      ]
+    },
+    "cell_count_51plus": {
+      "points": 11964844,
+      "rgb_std_p50_p90_p99": [
+        5.518998950582542,
+        11.101311094922062,
+        28.820144875127074,
+        70.37129086340212
+      ],
+      "point_color_dev_p50_p90_p99": [
+        1.6455938697318022,
+        7.098908544030499,
+        25.628244147157258,
+        77.67957530864227
+      ],
+      "color_dev_gt40_fraction": 0.04714679104884276,
+      "xyz_axis_std_m_p50_p90": [
+        0.013041952202365795,
+        0.013862945914969107
+      ]
+    },
+    "xyz_std_low": {
+      "points": 1559587,
+      "rgb_std_p50_p90_p99": [
+        0.0,
+        7.149472992873561,
+        22.13417981914779,
+        51.47675166833469
+      ],
+      "point_color_dev_p50_p90_p99": [
+        0.0,
+        4.295358649789033,
+        19.333333333333332,
+        58.333333333333336
+      ],
+      "color_dev_gt40_fraction": 0.02583760957227779,
+      "xyz_axis_std_m_p50_p90": [
+        0.008707031235530575,
+        0.009836960351090036
+      ]
+    }
+  },
+  "note": "RGB dispersion mixes exposure, specularity, real texture and misprojection; it is not pure pose error. Geometry std is XYZ-axis spread, not plane-normal residual. No output filtering."
+}

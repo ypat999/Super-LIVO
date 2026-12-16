@@ -1,0 +1,8 @@
+
+ identity roi 390470 white 162771
+all cells 25850 n/cell med 14.0 depth std cm p50/p90 [0.013, 0.033] depth p10-90 range cm p50/p90 [2.79, 7.99] RGB channel std p50/p90 [43.83, 82.16]
+white cells 9992 n/cell med 12.0 depth std cm p50/p90 [0.01, 0.023] depth p10-90 range cm p50/p90 [2.23, 4.64] RGB channel std p50/p90 [13.09, 23.9]
+
+ ba_trackholdout roi 390655 white 162909
+all cells 25723 n/cell med 14.0 depth std cm p50/p90 [0.018, 0.035] depth p10-90 range cm p50/p90 [4.14, 8.63] RGB channel std p50/p90 [39.67, 79.98]
+white cells 9958 n/cell med 13.0 depth std cm p50/p90 [0.015, 0.024] depth p10-90 range cm p50/p90 [3.47, 5.45] RGB channel std p50/p90 [12.33, 23.71]
