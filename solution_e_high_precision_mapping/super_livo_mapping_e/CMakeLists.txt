@@ -114,6 +114,11 @@ if(BUILD_TESTING)
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_evaluation_regression_gates.py)
     set_tests_properties(test_evaluation_regression_gates_py PROPERTIES
       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/scripts")
+    add_test(NAME test_map_layer_diagnostics_py
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_map_layer_diagnostics.py)
+    set_tests_properties(test_map_layer_diagnostics_py PROPERTIES
+      ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/scripts")
   endif()
 endif()
 
@@ -135,6 +140,7 @@ install(PROGRAMS
   scripts/trajectory_metrics.py
   scripts/aggregate_evaluation.py
   scripts/audit_colored_pcd.py
+  scripts/diagnose_map_layers.py
   scripts/evaluate_ntu_prism.py
   scripts/evaluate_rtk_control_points.py
   scripts/verify_loop_candidates.py

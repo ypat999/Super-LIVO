@@ -87,6 +87,8 @@
 - r523：FL2 参考对照旋转口径 r518 optimized **0.2928°/0.6237°/0.9670°**（位置 5.8273 cm）、r520 **0.2809°/0.6246°/0.9872°**（位置 6.7530 cm）。旋转指标量级接近，不能替代位置评价或形成采用依据。
 - r523：`aggregate_evaluation.py` 强制 dataset/algorithm_id/config sha/bag/window/protocol/GT shift/paired timestamps 一致才聚合，缺失 algorithm_id 单独隔离、缺关键 provenance 标 `comparable_group=false`；rotation 与位置按 arm 分开聚合。四份报告聚合为 4 组、每组 run_count=1，未伪造重复分布。12 个 Python 回归测试、Release CTest 18/18、`py_compile` 通过。地图 `hf_theta`/`sep_cm` 分层、跨数据集矩阵、RSS/延迟/落盘门禁尚未接入，当前无真实测量，不得标记通过；R3 仍 blocked。
 
+- r524：新增只读采样诊断 `diagnose_map_layers.py`（kNN 厚度、RANSAC 平面带 1 cm 直方图 `sep_cm`、轨迹 3-tap `hf_theta`），不改写输入、禁止输出覆盖输入，仅作几何/运动一致性诊断。真实 r520 60–68 窗口（PCD 1,310,720 行、150k 采样 seed 524；轨迹按 `run_context` 窗口过滤为 72 状态）：局部厚度 initial p50/p90/p95 **23.11/133.44/205.75 mm**、>5cm 30.85%，optimized **25.43/139.25/208.68 mm**、>5cm 33.13%（略恶化）；RANSAC 平面 4（3 多峰、`sep_cm` 4–22 cm）→2（1 多峰、4–12 cm），杂物/平行面可产生峰，不能当作改善；`hf_theta` initial **0.1913°/1.0094°/0.5644°/1.7912°**（median/P90/RMS/max）→optimized **0.1920°/1.0168°/0.5652°/1.7983°**（略增）；全段 dense TUM 1,653 状态不能当窗口结果。新增 5 tests，CTest **19/19**。大扰动/多圈重访偏移、benchmark 矩阵、RSS/延迟/落盘门禁仍未接入；R3 仍 blocked。
+
 ## Final Evidence Gate
 - **Evidence Sources**: r382–r422 run JSON/CSV/TUM/PCD、r423 汇总与哈希、外部临时 Python 诊断脚本、CTest 15/15。
 - **progress_status**: analyzed
