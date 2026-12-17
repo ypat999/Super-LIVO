@@ -219,6 +219,10 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.visual_decimate = getOrDeclare<int>(node, visualParam("visual.decimate"), 1);
   // 输入排队时延上限（秒）：超过则丢弃图像/点云事件，防止队列无限积压。
   opt.max_queue_latency = getOrDeclare<double>(node, visualParam("visual.max_queue_latency"), 0.5);
+  // Offline/full-archive runs may retain stale body-cloud events instead of
+  // dropping their geometry. Live operation keeps the bounded-queue default.
+  opt.preserve_stale_cloud =
+      getOrDeclare<bool>(node, visualParam("color.preserve_stale_cloud"), false);
 
   // ---- 彩色点云 ----
   opt.color_use_own_odom = getOrDeclare<bool>(node, visualParam("color.use_own_odom"), false);
@@ -299,6 +303,8 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.use_exposure_pose = getOrDeclare<bool>(node, visualParam("visual.use_exposure_pose"), true);
   opt.require_exact_exposure_pose = getOrDeclare<bool>(
       node, visualParam("visual.require_exact_exposure_pose"), true);
+  opt.fallback_lio_on_pose_timeout = getOrDeclare<bool>(
+      node, visualParam("color.fallback_lio_on_pose_timeout"), false);
   opt.wait_future_pose_s = getOrDeclare<double>(
       node, visualParam("visual.wait_future_pose_s"), 0.25);
   opt.colorizer.sync.max_offset = getOrDeclare<double>(node, visualParam("color.sync_max_offset"), 0.02);
@@ -310,6 +316,8 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
       getOrDeclare<bool>(node, visualParam("color.check_depth_edges"), true);
   opt.colorizer.occlusion.edge_threshold =
       getOrDeclare<double>(node, visualParam("color.edge_threshold"), 0.5);
+  opt.colorizer.occlusion.edge_reject_far_only =
+      getOrDeclare<bool>(node, visualParam("color.edge_reject_far_only"), false);
   opt.colorizer.rgb.bilinear = getOrDeclare<bool>(node, visualParam("color.bilinear"), true);
   opt.colorizer.rgb.keep_best_quality =
       getOrDeclare<bool>(node, visualParam("color.keep_best_quality"), true);
@@ -474,6 +482,19 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
               opt.intrinsics.width, opt.intrinsics.height, opt.intrinsics.fx,
               opt.intrinsics.fy, opt.intrinsics.cx, opt.intrinsics.cy,
               opt.img_time_offset, opt.pcd_save_dir.c_str());
+  if (opt.Rcl.size() == 9 && opt.Pcl.size() == 3) {
+    RCLCPP_INFO(node.get_logger(),
+                "最终相机<-LiDAR Rcl=[%.9f %.9f %.9f; %.9f %.9f %.9f; "
+                "%.9f %.9f %.9f] Pcl=[%.9f %.9f %.9f]",
+                opt.Rcl[0], opt.Rcl[1], opt.Rcl[2],
+                opt.Rcl[3], opt.Rcl[4], opt.Rcl[5],
+                opt.Rcl[6], opt.Rcl[7], opt.Rcl[8],
+                opt.Pcl[0], opt.Pcl[1], opt.Pcl[2]);
+  } else {
+    RCLCPP_WARN(node.get_logger(),
+                "最终 Rcl/Pcl 不完整（R=%zu P=%zu）；投影将使用单位外参",
+                opt.Rcl.size(), opt.Pcl.size());
+  }
   return opt;
 }
 

@@ -3,6 +3,7 @@
     # Preserve every finite dense point; no voxel sampling, spatial dedup,
     # median color replacement or outlier removal for the four map products.
     super_livo_visual.pcd.save_uncolored: true
+    super_livo_visual.color.preserve_stale_cloud: true
     super_livo_visual.pcd.max_points: 0
     super_livo_visual.pcd.median_voxel_size: 0.0
     super_livo_visual.pcd.map_dedup_voxel: 0.0

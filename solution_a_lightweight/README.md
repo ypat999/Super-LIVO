@@ -459,7 +459,9 @@ SEQ=retail MODE=vio_color TAG=retail_v1 bash "$A/scripts/run_four_products.sh"
 `MODE` 可选 `lio`、`lio_color`、`vio_color`、`eskf_inject`，缺省为 `eskf_inject`。
 四种模式串行执行；脚本拒绝同一 `ROS_DOMAIN_ID` 上的活动节点或 bag，不终止其他代理。
 `MAP_SAVE=1` 时检查 `/map_save` 响应；`lio.map.save_interval=1` 让短序列也有可合并的
-未滤波扫描分片。`merge_full_rgb.py` 将 colored/uncolored 直接拼接，不采样、不去重。
+未滤波扫描分片。彩色与无色点云按**两个独立 PCD** 交付（`*_colored.pcd`、
+`*_uncolored.pcd`），不拼接、不采样、不去重；需要同一场景的联合视图时，评估脚本
+用 `a.pcd+b.pcd` 在内存中并联，不落盘生成合并文件（见 §11.3）。
 
 ### 11.1 位姿链与产品语义
 
@@ -499,3 +501,20 @@ Bright 4 mm 墙面文字覆盖率为 0.9886/0.9876/0.9884，strong-edge fraction
 0.7128/0.7350/0.7660（02/03/04）。覆盖率近似相同，因此 edge 可作同口径比较；但没有
 独立真值，不能据此声称绝对 ATE 或证明 VIO 修正必然正确。特征空间分布和 Jacobian
 可观性仍需独立评估。完整证据见 `experiments/exp_records.md` §55–§59。
+
+### 11.3 两文件点云交付（2026-12-17）
+
+节点原生落盘 `super_livo_visual_a_colored.pcd` 与
+`super_livo_visual_a_uncolored.pcd` 两个文件。交付不再把它们拼成一个
+`full_rgb.pcd`，也不生成 `full_rgba.pcd` 检查视图：
+
+- 每个文件独立校验 XYZRGB 16 字节布局、有限 XYZ、`POINTS×16 + header` 与文件字节数
+  精确相等，并记录 sha256；
+- 账务以 `archived_colored + archived_uncolored + archived_highlighted` 与 PCD 点数闭环，
+  `not_archived` 必须为 0；
+- 需要联合视图的诊断脚本（墙面渲染、跨视角自一致性）用 `a.pcd+b.pcd` 在内存并集，
+  不产生合并文件；
+- 无体素降采样、空间去重、跨帧去重或空洞填补。
+
+完整 Bright/Retail 重跑证据（Bright 14,925,927 点、Retail 29,041,315 点，两者账务
+全平衡）见 `experiments/exp_records.md` §63。

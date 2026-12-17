@@ -2527,3 +2527,234 @@ ESKF observation/policy、persistent anchor、navigation safety、window multivi
 外层固定到新的子模块 SHA，避免只推外层导致别人无法复现。此次提交后未再重跑四路
 完整序列；§58/§59 的结果对应脚本中显式模式参数，默认值整理不改变那些正式运行。
 
+### 62 2026-12-17：A 改进批次执行记录（收尾复核）
+
+**隔离与构建修复。** 本轮在 `build/a_improve_ws/outer` 的
+`a-improvements-20261217` 分支执行，输出
+`/home/ywj/slam_data/output/a_improvements_20261217/`。初次 colcon 并行构建让
+A 的 `super_lio_DIR` 解析到主 `/home/ywj/git/Super-LIVO/install/super_lio`，
+造成 `VisualASuperLIO::onDenseCloud` 处 SIGSEGV（node_exit=139）。删除 A 构建
+缓存、先安装隔离 Super-LIO，并显式指定隔离 `super_lio_DIR` 后重建，动态依赖
+确认指向 `build/a_improve_ws/install/super_lio/lib/liblio.so`，12 s/30 s 回放
+均正常完成。runner 新增 `BUILD_DIR/LIO_LIB_DIR/COLORIZER_LIB_DIR/SETUP_FILE/
+UNDERLAY_SETUP_FILE/EXTRA_PARAMS_FILE/REQUIRE_LIO_LIB` 覆盖，02/03 默认不再调用
+不适用的 `/map_save`；01/04 仍检查 LIO dense 保存。
+
+**已验证：标定解析安全。** `loadFastCalib` 原逻辑在只有 Rcl、缺少 Pcl 时仍设置
+`has_extrinsics=true`，可能让零平移半份外参覆盖 YAML。现要求 Rcl(9)+Pcl(3)
+完整、数值有限且 Rcl 为合法右手正交矩阵，失败时保留 YAML 并告警。新增
+`test_calibration_source` 覆盖完整、缺 Pcl、非法 R 和 merge 回退，现已通过。
+启动日志打印最终 Rcl/Pcl；`visual_a_params.yaml` 的方向注释改为与代码及官方
+Bright 配置一致的 `p_cam=Rcl p_lidar+Pcl`，内部再求逆为 T_lc。
+
+**已验证：重复全量保存。** 异步保存成功后未更新收尾去重依据，导致退出时把
+同一地图再完整写一次。现记录最近成功异步快照点数，`stopSaveThread()` 后若
+`colored_map_.size()` 未变化则跳过重复写；若 shutdown drain 新增点仍完整保存。
+`t09_savefix30` 最终 4,849,272 彩色 + 3,087,376 未染色 = 7,936,648 点，与基线
+总点数一致（基线 4,849,245 + 3,087,403），只有 27 点的彩色类别随回放变化；
+收尾不再重复写同一版本。所有 PCD 经 `merge_run.py` 校验并无采样/去重拼接，
+另生成 `full_rgba.pcd`（alpha=255 彩色、0 未染色）。
+
+**后续更正（§63）：** 上述“拼接为 `full_rgb.pcd` + `full_rgba.pcd`”的交付方式已废止，
+现按 colored/uncolored **两个独立 PCD** 交付；`merge_run.py` 只做校验不合并。
+
+
+**时基/去畸变审计。** v4 日志中 header−cloud 中位为 Bright −104.3 ms、
+Retail −97.3 ms；曝光残差 `t_img−t_cloud` 分别为 −4.3 ms（P05–P95
+−7.8～−0.7）和 +2.7 ms（0.4～4.9）。`cloud_body_dense` 已由
+`undistortCloud` 补偿到扫描末端，视觉侧统一使用 `t_cloud` 正确，不能再逐点
+重复补偿。Bright 30 s 窗口将 `img_time_offset` 从 0.100 改为 0.096 后，
+strong-edge 0.76438 vs 基线 0.78279、text coverage 0.87741 vs 0.87483；
+跨视角 RGB MAE 39.3735 vs 39.3766（差 0.003），无实质收益，不采纳。
+
+**染色单变量负结果（均未改默认）。** 固定 Bright 0–30 s、RATE=0.5、03 轨迹：
+最近邻 vs 双线性 edge=0.78249 vs 0.78279；`patch_radius=1` 保边邻域均值
+edge=0.78071、1 cm 色 std=15.22 vs 基线 15.74、平色体素增加。两组均不采纳。
+当前彩色/未染色数量在正常run中可对账，未发现此前怀疑的大规模静默几何丢失。
+
+**门控/前端。** 未开退化检测时 Bright 的 `deg` 恒为 0；仅开启检测后实际
+cond 约 6–12、axes=0、active=0，故该序列不能验证退化轴自适应。基线约 34%
+视觉帧因 RMSE>3 px 被拒，spread 中位约 0.205。`use_fast=false`（Shi-Tomasi）
+未改善 spread/RMSE，cond 与拒绝略差；`single_point_anchor=true` 使 RMSE>3
+帧比例升至 45%、接受数由 39 降至 32，均不采纳。`depth.search_radius=0.10`
+同样无改善（见后段）。上述 RMSE 是同投影/地图构造的诊断量，不是独立 ATE。
+
+**评价边界。** 新增 `cross_view_eval.py`，将最终地图用曝光轨迹投影到独立解码
+的后续图像；24 对、约 1,173 万点观测的基线 RGB MAE 约 39.38。它包含光照、
+遮挡和视角变化，只用于同口径相对比较，不是独立真值。墙面 4 mm 指标同样只作
+覆盖率接近时的一致性证据。
+
+**重复基线与其余负结果。** 未改算法的第二次 Bright 30 s 基线接受 38 帧、
+RMSE>3 px 占 37.1%，原基线为 39 帧、33.9%，说明前述 1–3 个百分点变化处于
+回放波动范围。`depth.search_radius=0.10` 的 RMSE 中位 2.82、拒绝率 38.7%，
+亦无改善，不采纳。没有放宽 RMSE 门限，也没有修改默认检测/深度参数。
+首帧提前判定实验因第二帧仍等待精确曝光节点至 1 s、无实际收益，已回退。
+
+**逐帧颜色对账。** 新增 `color_accounting.csv`，每帧记录输入、彩色、未染色、
+高光、完成标志及累计 colorizer 阶段计数；超时/溢出路径以 `completed=0` 记录
+整帧未染色。`s10_accounting12` 的 168 个成功处理扫描全部满足
+`input=colored+uncolored+highlight`。完整 Retail 的 1,266 行（含 1 行超时）
+合计 input=colored+uncolored=27,389,343，与最终 PCD **完全一致**。Bright 全量
+运行时超时行覆盖尚未加入，656 个成功行合计 14,908,339；与最终 PCD
+14,925,837 的差额 **17,498** 恰好是唯一首帧等待位姿超时的输入点数，该帧已在
+未染色 PCD 中，并非不明丢失。后续代码已补齐全超时记录。
+
+**队列计数修正与保留开关。** Retail 全量日志的“排队超时 81”来自 worker 图像
+和 color 点云共用的 `stat_drop_stale_`，原文案不能证明丢弃了 81 帧点云；
+现已拆成 `过期图像`/`过期点云` 计数。发现 color stale 分支会静默丢弃点云后，
+新增 `color.preserve_stale_cloud`：默认 false 保持实时保护，四路公共归档配置
+设 true，使过期点云继续进入配对或超时未染色流程并留下记录。该改动在两次全量
+之后编译；Retail 90–125 s 定向复验中过期图像/点云均为 0、3 次位姿超时已记录，
+因此 **stale 保留路径尚未在实际 stale 场景中复现验证**，不能宣称已解决高负载
+丢帧。11/11 CTest 通过。
+
+**完整序列复核。** Bright 0–67 s、RATE=0.5 的最终全量输出为 14,925,837 点
+（彩色 9,103,558 + 未染色 5,822,279），656 个成功着色帧，队列/保存失败为 0。
+同一 4 mm 墙面 ROI：v4 03 coverage=0.987584、edge=0.735010；本轮
+coverage=0.988552、edge=0.735359。edge 仅 +0.000349，判为持平，不是质量提升。
+Retail 0–136 s、RATE=1 输出 27,389,343 点（彩色 17,336,381 + 未染色
+10,052,962），1,265 个成功着色帧、1 次位姿超时，PCD payload/有限 XYZ 校验
+通过。所有合并均为 colored+uncolored 原序直接拼接，无采样、空间去重、中位色
+替换或空洞填补；另生成 alpha=255 彩色、alpha=0 未染色的 RGBA 派生视图。
+
+**补充 T06/T07 与 pose-fallback。** 新增 `color.edge_reject_far_only`（默认 false）：
+近侧前景保留，仅拒绝深度大于 3×3 最小深度加 `edge_threshold` 的远侧点；
+`test_occlusion_check` 覆盖近侧/远侧/平坦面并通过。Bright 30 s 首轮
+depth-edge 拒绝由约 8.5k 降至 3.5k，cross-view RGB MAE 39.178 vs 39.377，
+但第二次为 39.399；三次基线为 39.377/39.382/39.814，收益不稳定，不采纳。
+高光分流首轮漏设 `color.highlight_merge=false`，标为无效；修正后仅约 3.9k
+rgb_fail、highlight PCD 约 62 KB，占总输入约 0.05%，不构成主要改进。
+新增可选 `color.fallback_lio_on_pose_timeout`（默认 false），仅在等待超过
+0.75 s 后允许本次使用精确 LIO 曝光相机位姿，不 clamp、不覆盖正常 factor
+结果。实验组超时降为 0，cross-view RGB MAE 39.279（约 −0.25%），但墙面
+edge 0.76047 vs 0.78279、coverage 0.86891 vs 0.87483，证据不足以改变 03
+factor-only 语义，默认保持关闭。
+
+**交付与结论边界。** 最终文件在
+`/home/ywj/slam_data/output/a_improvements_20261217/deliverables_final/`，
+`summary.json` 记录 SHA-256、点数、对账和指标；运行目录保留参数、轨迹、日志、
+source sweep 和 integrity JSON。本轮明确有效的是：外参半份/非法旋转防护与
+来源日志、重复全量保存修复、逐帧颜色对账、图像/点云 stale 计数拆分和可选
+完整归档保留。**没有获得可重复的成图质量、轨迹精度或退化门控改善证据**；
+默认颜色/前端/门控算法未改。无独立真值，不作绝对 ATE 结论。
+
+**收尾复核推翻“账务平衡=PCD 完整”的假设（2026-12-17 12:30–13:00）。**
+旧 CSV 只记录分类数，未记录实际 append 到地图的数量。用最终代码补跑
+`full_retail_final_v2` 后，虽然每行仍满足
+`input=colored+uncolored+highlighted`，但总输入/分类为 28,984,460，最终 PCD
+只有 27,834,908，差额来自等图像/位姿队列溢出后只写账、未调用归档，以及
+部分超时帧在位姿缓存缺失时无法变换到世界系。该轮还证明第一版
+`preserve_stale_cloud=true` 的实现有反效果：192 个过期点云重新进入配对队列，
+引发 68 次无图像超时及大量等图像队列溢出；v2 实际着色帧为 1,272，旧版为
+1,265（两者回放负载不同，不能仅凭该帧数判断质量，但队列拥塞机制明确）。
+因此不能把“保留开关”本身称为修复。
+
+**已实施的定向修复。**
+1. stale 点云在 `preserve_stale_cloud=true` 时不再进入配对/重投影队列，
+   而是立即转未染色归档并写 `completed=0` 行；默认 false 的实时丢弃语义不变。
+2. 等图像、等位姿队列溢出及超时路径均实际调用未染色归档，不再只写分类账。
+3. shutdown 先正常 drain 一次，再以 `final_archive=true` 立即归档仍未配图或
+   未拿到曝光位姿的尾帧，不再让 color 线程在 pending 非空时直接退出。
+4. A app 覆写既有 `onDenseCloudPose`，把 `data.T_corrected` 精确扫描位姿随点云
+   传入；仅当正常轨迹插值不可用时作为灰色/高光归档的 world 变换兜底，
+   **不参与正常曝光染色选姿，也不使用最新位姿 clamp**。旧三参数接口保留给
+   B/D 适配器，共享 LIO 库未改。
+5. `color_accounting.csv` 追加
+   `archived_colored,archived_uncolored,archived_highlighted,not_archived`。
+   `colored/uncolored/highlighted` 仍是分类数，`archived_*` 是实际 append 数；
+   去重、容量截断、累积位姿失败会进入 `not_archived`。默认无去重/无容量截断
+   的四路配置要求该列为 0。高光并入主云时，分类也计入 colored，保持互斥。
+6. 删除 shutdown 在非分片模式下多余的一次异步全量投递：stop/save join 后只做
+   一次同步最终保存。周期保存中多个增量段合并后各写一次完整缓冲的旧行为未在
+   本轮扩大修改。
+
+**回归证据。** 新增 `test_color_archive`：8 帧无图像扫描触发 pending-cloud
+上限，以及 1 帧有图像但无 odom 的 pending-color 收尾；两例均验证 CSV、
+`not_archived=0` 和未染色 PCD 实际点数。A **12/12**、colorizer **1/1** CTest
+通过，`git diff --check` 通过。`v10_archivefix30` 为 7,919,063 点，
+archived colored 4,837,254 + uncolored 3,081,809，`not_archived=0`。
+
+**完整序列 v3。** Retail `full_retail_final_v3`：1,342 行、4 个未完成行，
+输入/PCD **28,962,489** = colored **18,301,423** + uncolored **10,661,066**，
+所有行 `not_archived=0`；过期图像 0、过期点云 3、无图像超时/队列溢出 0、
+位姿超时 1、保存失败 0。相较 v2 的 27,834,908 点，多保留 **1,127,581** 点，
+其中彩色多 914,658；这是归档路径与调度变化的结果，不能直接解释为轨迹变准。
+Bright `full_bright_final_v3`：657 行、1 个未完成行，输入/PCD **14,925,927**
+= colored **9,103,731** + uncolored **5,822,196**，`not_archived=0`，
+stale/溢出/保存失败均为 0。
+
+**最终 shutdown I/O 单独验证。** 上述完整 v3 使用“归档修复后、删除多余
+shutdown 异步投递前”的二进制；最后一处 I/O 修改后重新构建并再次通过全部
+CTest。`v11_shutdown12`（Bright 0–12 s、RATE=0.5）最终只出现一次全量彩色
+保存，PCD **3,624,879** = archived colored **2,228,949** + uncolored
+**1,395,930**，`not_archived=0`，node_exit=0。故最终交付选 v3 全量点云，
+其几何/账务已验证；最终二进制额外的停机写次数优化由 v11 验证，未混用为
+完整序列质量指标。
+
+**墙面指标仍无明确提升。** 同一 `/tmp/bright_wall_render.py --res 0.004`：
+v4 03 coverage=0.987584、edge=0.735010；Bright v2 coverage=0.988610、
+edge=0.738463；v3 coverage=0.988829、edge=**0.733191**。v3 edge 不升反降，
+v2/v3 差异与既有重复回放波动同量级，不能宣称纹理清晰度提高。最终可确认的
+改进是：**异常/尾帧几何不再静默丢失、归档数量可与 PCD 闭环、stale 保留不再
+放大配对拥塞、shutdown 少一次重复全量 I/O**。没有建立可重复的轨迹精度、
+退化轴门控或成图清晰度提升证据，也不作绝对 ATE 结论。
+
+### 63 2026-12-17：彩色/无色按两文件交付，Bright/Retail 全量重跑
+
+**需求。** 不把有色与无色点云拼成一个文件，按节点原生结果存成两个文件；用该口径
+重跑完整 Bright/Retail；更新文档并推送。仅动方案 A 的交付后处理与文档，节点着色、
+估计器与 B/C/D 均未改。
+
+**交付实现（全部在输出目录，不改节点行为）。**
+
+- `merge_run.py`：由“拼接生成 `full_rgb.pcd`/`full_rgba.pcd`”改为**只校验不合并**。
+  逐文件校验 FIELDS=x,y,z,rgb、SIZE=4、stride=16、有限 XYZ、
+  `POINTS×16+header` 与文件字节数精确相等，记录 sha256、black_rgb、gray_128，
+  写 `pcd_integrity.json`（`schema=2`、`merged=false`）。不再写任何合并 PCD。
+- `finalize_delivery.py`：直接硬链接交付 `{scene}_colored.pcd` /
+  `{scene}_uncolored.pcd` 与 `*_pcd_integrity.json`、`*_color_accounting.csv`，
+  并删除旧的 `*_full_rgb.pcd`、`*_full_rgba.pcd`；`summary.json` 的
+  `delivery_layout` 明确为两文件、`rgba_check_view` 记为 not generated。
+- 墙面指标改用 `wall_metrics_union.py`：口径与原 `/tmp/bright_wall_render.py
+  --res 0.004` 相同，新增 `pathA+pathB` **内存并集**，不为渲染落盘合并 PCD。
+  在 v3 上复算得 coverage=0.988829、edge=0.733191，与历史记录逐位一致，确认口径未变。
+- `cross_view_eval.py` 增加 `--pcd`（支持 `+` 内存并集），用于 v4 纹理一致性复核。
+
+**重跑（ROS_DOMAIN_ID=230，串行，隔离 `liblio.so` 校验通过，node_exit=0）。**
+
+| 序列 | PCD 总点数 | colored | uncolored | 账务行 | not_archived |
+| --- | --- | --- | --- | --- | --- |
+| Bright v4（67 s，0.5x） | 14,925,927 | 9,103,744 | 5,822,183 | 657 全平衡 | 0 |
+| Retail v4（136 s，1x） | 29,041,315 | 18,383,717 | 10,657,598 | 1,346 全平衡 | 0 |
+
+- Bright v4 与 v3 总点数**完全相同**（14,925,927），仅 13 点分类互换
+  （colored +13 / uncolored −13）；导出的 `lio_vio_color.tum` 逐位相同
+  （位置差 max 0.0000）。视觉接受 381（v3 397）、有效约束 71,340（v3 71,303）。
+- Retail v4 相对 v3 +78,826 点（+0.27%）；过期点云 3→1、排队超时 3→1、
+  着色帧 1,338→1,344、视觉接受 1,085（v3 1,060）。两轮均
+  `丢弃(无图像)=0`、`着色异常=0`、`保存失败=0`。
+- 每文件的 sha256、字节数与点数见 `deliverables_final/summary.json`；
+  `pcd_minus_actual_archive=0` 对两序列均成立。
+
+**质量结论（保守）。** 同一 4 mm 内存并集口径：
+
+| 变体 | coverage | edge | grad_p50 |
+| --- | --- | --- | --- |
+| Bright v3（并集） | 0.988829 | 0.733191 | 147.41 |
+| Bright v4（并集） | 0.988771 | 0.708515 | 145.67 |
+| 基线 v4 03 | 0.987584 | 0.735010 | 149.00 |
+
+v4 的 edge 低于 v3，但两轮几何与轨迹完全一致、彩色值仅在约 1/3 点起出现 ±1 LSB
+抖动（首处差异 idx≈321,398），说明该指标由斑点噪声主导、对亚像素取色抖动极敏感，
+不是交付格式变化引起（交付脚本不参与节点着色）。跨视角自一致性 MAE：v3 40.211、
+v4 40.232（+0.05%），纹理一致性没有变差也没有变好。因此本轮**不宣称**纹理清晰度或
+绝对精度提升；可确认的是：**两文件交付逐文件校验通过、账务与 PCD 完全闭环、
+重跑未引入新的丢弃或保存失败**。
+
+**交付目录。** `/home/ywj/slam_data/output/a_improvements_20261217/deliverables_final/`
+仅含 `bright_colored.pcd`、`bright_uncolored.pcd`、`retail_colored.pcd`、
+`retail_uncolored.pcd`、对应 integrity/accounting 及 `summary.json`；无合并文件。
+运行级证据在 `runs/full_bright_final_v4/`、`runs/full_retail_final_v4/`，
+墙面渲染在 `metrics_full/bright_v4_*`，跨视角在 `crossview/bright_v4_union_crossview.json`。
+
+

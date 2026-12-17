@@ -21,9 +21,10 @@ else
   BAG=${BAG:-/home/ywj/slam_data/output/a_navigation_20261214/bags/Retail_Street_repaired435}
 fi
 mkdir -p "$O/runs"
-BUILD_DIR=$ROOT/build/super_livo_visual_a
-LIO_LIB_DIR=$ROOT/install/super_lio/lib
-COLORIZER_LIB_DIR=$ROOT/install/pointcloud_colorizer/lib
+BUILD_DIR=${BUILD_DIR:-$ROOT/build/super_livo_visual_a}
+LIO_LIB_DIR=${LIO_LIB_DIR:-$ROOT/install/super_lio/lib}
+COLORIZER_LIB_DIR=${COLORIZER_LIB_DIR:-$ROOT/install/pointcloud_colorizer/lib}
+SETUP_FILE=${SETUP_FILE:-$ROOT/install/local_setup.bash}
 OUT=$O/runs/$TAG
 mkdir -p "$OUT"
 if [[ -e "$OUT/node.log" ]]; then echo "REFUSE_EXISTING $OUT"; exit 2; fi
@@ -46,16 +47,29 @@ for proc_dir in /proc/[0-9]*; do
   esac
 done
 source /opt/ros/humble/setup.bash
-source "$ROOT/install/local_setup.bash"
+if [[ -n "${UNDERLAY_SETUP_FILE:-}" ]]; then source "$UNDERLAY_SETUP_FILE"; fi
+source "$SETUP_FILE"
 export ROS_DOMAIN_ID=$DOMAIN ROS_LOCALHOST_ONLY=1 FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 export LD_LIBRARY_PATH="$LIO_LIB_DIR:$COLORIZER_LIB_DIR:$BUILD_DIR:${LD_LIBRARY_PATH:-}"
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 CV_NUM_THREADS=1
+
+if [[ -n "${REQUIRE_LIO_LIB:-}" ]]; then
+  actual_lio=$(LD_LIBRARY_PATH="$LIO_LIB_DIR:${LD_LIBRARY_PATH:-}" ldd "$BUILD_DIR/visual_a_app" | awk '/liblio.so/{print $3; exit}')
+  if [[ "$actual_lio" != "$REQUIRE_LIO_LIB" ]]; then
+    echo "REFUSE_LIO_LINK expected=$REQUIRE_LIO_LIB actual=${actual_lio:-missing}" | tee "$OUT/invalid_lio_link.txt"
+    exit 5
+  fi
+fi
 
 COMMON=(--ros-args
   --params-file "$ROOT/third_party/Super-LIO/src/super_lio/config/r3live.yaml"
   --params-file "$A_DIR/config/best_original_gap_response.yaml"
   --params-file "$A_DIR/config/visual_a_params.yaml"
-  --params-file "$A_DIR/config/four_products_common.yaml"
+  --params-file "$A_DIR/config/four_products_common.yaml")
+if [[ -n "${EXTRA_PARAMS_FILE:-}" ]]; then
+  COMMON+=(--params-file "$EXTRA_PARAMS_FILE")
+fi
+COMMON+=(
   -p super_livo_visual.clock_calib_en:=false
   -p super_livo_visual.image_topic:=/left_camera/image
   -p super_livo_visual.image.max_age_sec:=0.0
@@ -182,7 +196,9 @@ sleep "$WAIT_SEC"
 kill -INT "$PLAY" 2>/dev/null || true
 wait "$PLAY" 2>/dev/null || true
 sleep 5
-if [[ "${MAP_SAVE:-1}" == "1" ]]; then
+MAP_SAVE_DEFAULT=0
+if [[ "$MODE" == "lio" || "$MODE" == "eskf_inject" ]]; then MAP_SAVE_DEFAULT=1; fi
+if [[ "${MAP_SAVE:-$MAP_SAVE_DEFAULT}" == "1" ]]; then
   timeout 300 ros2 service call /map_save std_srvs/srv/Trigger '{}' \
     > "$OUT/map_save_service.log" 2>&1
   MAP_RC=$?

@@ -205,6 +205,7 @@ struct VisualPipelineOptions {
   /// Require LIO samples on both sides of the exposure stamp. When false, the
   /// legacy clamp-to-newest behavior remains unchanged for existing experiments.
   bool require_exact_exposure_pose{true};
+  bool fallback_lio_on_pose_timeout{false};
   /// Maximum image-time lead over the newest LIO sample when clamping.
   /// Defaults preserve the historical 0.15 s guard; 0 disables clamping.
   double max_future_pose_s{0.15};
@@ -284,6 +285,7 @@ struct VisualPipelineOptions {
   /// 在计算跟不上时把队列越积越长（实测会出现端到端 30 s 级的排队延迟）。
   /// <=0 表示关闭该保护。
   double max_queue_latency{0.5};
+  bool preserve_stale_cloud{false};
 
   // ---- 缓存规模 ----
   std::size_t max_image_cache{30};
@@ -456,7 +458,10 @@ class VisualPipeline {
   void submitLidarWorldPoints(const std::vector<LidarWorldPoint>& points_world);
   /// 机体系全量点云（原 lio/cloud_body_dense）：仅用于彩色点云。
   /// 直接进着色线程的 color_queue_（带排队时延保护），不占 worker 输入队列。
-  void submitBodyCloud(std::vector<Eigen::Vector3f> points_lidar, double stamp);
+  /// scan_T_wl 是 LIO 产出该 dense body cloud 时的精确 body->world 变换，
+  /// 仅在正常位姿缓存不可用时用于未染色/超时归档，不参与曝光染色选姿。
+  void submitBodyCloud(std::vector<Eigen::Vector3f> points_lidar, double stamp,
+                       const Eigen::Matrix4d* scan_T_wl = nullptr);
   /// 退化签名（原 lio/degeneracy；单体内由 SuperLIO 快照直供）。
   void submitDegeneracy(const superlivo_common::DegeneracySignature& sig);
 
@@ -502,12 +507,17 @@ class VisualPipeline {
     double t_pair{0.0};                         ///< 图像 header 时刻（配对用）
     double t_img{0.0};                          ///< 图像真实采集时刻（取位姿用）
     cv::Mat image;                              ///< 去畸变后的 BGR 图像
+    /// LIO dense 输出自带的扫描末位姿；仅作归档兜底。
+    bool has_scan_T_wl{false};
+    Eigen::Matrix4d scan_T_wl{Eigen::Matrix4d::Identity()};
     std::chrono::steady_clock::time_point queued_at;  ///< 入队时刻，用于超时丢弃
   };
   /// 一帧等待配图的点云。
   struct PendingCloud {
     std::vector<Eigen::Vector3f> points_lidar;
     double t_cloud{0.0};
+    bool has_scan_T_wl{false};
+    Eigen::Matrix4d scan_T_wl{Eigen::Matrix4d::Identity()};
     std::chrono::steady_clock::time_point queued_at;
   };
   /// 着色线程每轮处理前对镜像缓存取的一致性快照：持锁短暂拷贝后整轮无锁使用，
@@ -608,10 +618,14 @@ class VisualPipeline {
 
   // ---- 着色链路（仅着色线程执行；shutdown join 后由收尾线程调用 drain*） ----
   /// 一帧点云入待配对队列（含非有限点过滤与重复帧去重）。
-  void handleBodyCloudColor(const std::vector<Eigen::Vector3f>& points_lidar, double stamp);
-  void drainPendingClouds(const ColorSnapshot& snap);
-  void drainPendingColorization(const ColorSnapshot& snap);
-  bool colorizeFrame(const PendingColorFrame& frame, const ColorSnapshot& snap);
+  void handleBodyCloudColor(const std::vector<Eigen::Vector3f>& points_lidar, double stamp,
+                            const ColorSnapshot& snap, bool has_scan_T_wl = false,
+                            const Eigen::Matrix4d& scan_T_wl = Eigen::Matrix4d::Identity(),
+                            bool archive_only = false);
+  void drainPendingClouds(const ColorSnapshot& snap, bool final_archive = false);
+  void drainPendingColorization(const ColorSnapshot& snap, bool final_archive = false);
+  bool colorizeFrame(const PendingColorFrame& frame, const ColorSnapshot& snap,
+                     bool allow_pose_fallback = false);
 
   // ---- 帧间光度精修（姿态 3 DoF，仅着色线程使用） ----
   /// 用当前帧图像与上一帧图像做稀疏直接对齐，返回精修后的相机世界位姿 T_wc。
@@ -672,23 +686,27 @@ class VisualPipeline {
   bool degeneracySignature(double& severity, Eigen::Vector3d& dir_w) const;
   void decayPoseOffset(double dt, double severity, const Eigen::Vector3d& dir_w);
   /// 累积彩色地图（着色线程；位姿取快照的镜像 pose 缓存）。
-  void accumulateColoredMap(const std::vector<colorizer::ColoredPoint>& points, double stamp,
-                            const ColorSnapshot& snap, const cv::Mat& color_image,
-                            const Eigen::Matrix4d& T_wc_img,
-                            const Eigen::Matrix4d* T_wl_override = nullptr,
-                            const std::vector<colorizer::ColoredPoint>* extra_observations = nullptr);
+  /// 返回实际追加到 colored_map_ 的点数；去重/容量限制可能小于有效颜色观测数。
+  std::size_t accumulateColoredMap(
+      const std::vector<colorizer::ColoredPoint>& points, double stamp,
+      const ColorSnapshot& snap, const cv::Mat& color_image,
+      const Eigen::Matrix4d& T_wc_img,
+      const Eigen::Matrix4d* T_wl_override = nullptr,
+      const std::vector<colorizer::ColoredPoint>* extra_observations = nullptr);
   /// 旧地图代表点补充多视角颜色观测；返回实际送入着色器的机体系点数。
   std::vector<Eigen::Vector3f> selectMapReprojectionPoints(
       const Eigen::Matrix4d& T_wl, const std::vector<Eigen::Vector3f>& current_points);
   /// 累积未染色点（着色线程）：机体系点用 stamp 时刻位姿变换到世界系后追加，
-  /// 灰色 (128,128,128)。位姿插值失败或达到点数上限则跳过。
-  void appendUncolored(const std::vector<Eigen::Vector3f>& points_lidar, double stamp,
-                       const ColorSnapshot& snap);
+  /// 灰色 (128,128,128)。位姿缓存缺失时使用可选的扫描精确位姿；返回实际追加数。
+  std::size_t appendUncolored(const std::vector<Eigen::Vector3f>& points_lidar, double stamp,
+                              const ColorSnapshot& snap,
+                              const Eigen::Matrix4d* scan_T_wl = nullptr);
   /// 累积高光点（着色线程）：采样像素判为高光而未着色的点，写入其原始采样色
   /// （供后期在 CloudCompare 里按真实颜色人工分离墙面/灯具）。
-  void appendHighlight(const std::vector<Eigen::Vector3f>& points_lidar,
-                       const std::vector<Eigen::Vector3f>& colors, double stamp,
-                       const ColorSnapshot& snap);
+  std::size_t appendHighlight(const std::vector<Eigen::Vector3f>& points_lidar,
+                             const std::vector<Eigen::Vector3f>& colors, double stamp,
+                             const ColorSnapshot& snap,
+                             const Eigen::Matrix4d* scan_T_wl = nullptr);
   void saveColoredMap();
   void saveUncoloredMap();
   void saveHighlightMap();
@@ -746,6 +764,9 @@ class VisualPipeline {
     Kind kind{Kind::kQuit};
     std::vector<Eigen::Vector3f> points_body;
     double stamp{0.0};
+    bool has_scan_T_wl{false};
+    Eigen::Matrix4d scan_T_wl{Eigen::Matrix4d::Identity()};
+    bool stale_archive_only{false};
     std::shared_ptr<std::promise<void>> barrier;
     std::chrono::steady_clock::time_point enqueued{};
   };
@@ -774,6 +795,15 @@ class VisualPipeline {
   void pushColorOwnPose(const colorizer::PoseSample& sample);
   /// 回灌模式下 processVisualFrame 会改写 own_pose_cache_ 尾采样，同步镜像。
   void updateColorOwnPoseBack(const Eigen::Matrix4d& T_wl, double stamp);
+  /// Append one per-scan color accounting row. Color thread only.
+  void writeColorAccountingRow(double stamp, std::size_t input,
+                               std::size_t colored, std::size_t uncolored,
+                               std::size_t highlighted, bool completed,
+                               std::size_t archived_colored = 0,
+                               std::size_t archived_uncolored = 0,
+                               std::size_t archived_highlight = 0);
+  /// Flush and close the accounting CSV. Called by shutdownAndSave().
+  void closeColorAccounting();
   /// 每 60 s 打印一次延时窗口（timing_en 开启且有记录时），工作线程调用
   void maybePrintLatencyWindow();
 
@@ -845,6 +875,9 @@ class VisualPipeline {
   bool img_save_stop_{false};
   std::thread img_save_thread_;
   pcl::PointCloud<pcl::PointXYZRGB> save_buffer_;
+  /// Number of map points in the last successful non-shard async snapshot.
+  /// Save thread writes; shutdown reads only after stopSaveThread() joins it.
+  std::size_t async_saved_map_points_{0};
   std::shared_ptr<colorizer::VoxelColorMedian16> save_median_;
   /// 分片落盘（pcd_save_interval_frames > 0）：每片一个 colored_%05zu.pcd。
   std::size_t save_interval_frames_{0};
@@ -1024,6 +1057,8 @@ class VisualPipeline {
   std::ofstream pose_trace_file_;
   // Written only by the color thread after each append-only map update.
   std::ofstream source_sweep_index_file_;
+  std::ofstream color_accounting_file_;
+  std::size_t color_accounting_rows_{0};
   bool source_sweep_index_header_{false};
   std::size_t source_sweep_index_count_{0};
   bool source_sweep_index_invalid_{false};
@@ -1048,6 +1083,8 @@ class VisualPipeline {
   std::atomic<std::size_t> stat_visual_skipped_{0};
   /// 延时保护丢弃的输入事件数（排队超过 max_queue_latency；worker 与着色线程共用）。
   std::atomic<std::size_t> stat_drop_stale_{0};
+  std::atomic<std::size_t> stat_stale_image_{0};
+  std::atomic<std::size_t> stat_stale_cloud_{0};
   /// 已入队的图像计数（抽帧用）。
   std::atomic<std::size_t> img_seen_{0};
   std::atomic<std::size_t> stat_visual_frames_{0};

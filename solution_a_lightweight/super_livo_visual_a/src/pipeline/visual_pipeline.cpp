@@ -266,6 +266,24 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
       log(LogLevel::kWarn, "无法写入 source sweep index: " + index_path);
     }
   }
+  if (opt_.color_output_enabled) {
+    std::error_code ec;
+    std::filesystem::create_directories(opt_.pcd_save_dir, ec);
+    const std::string accounting_path =
+        (std::filesystem::path(opt_.pcd_save_dir) / "color_accounting.csv").string();
+    color_accounting_file_.open(accounting_path, std::ios::out | std::ios::trunc);
+    if (color_accounting_file_) {
+      color_accounting_file_ << std::setprecision(17)
+          << "t_cloud,input,colored,uncolored,highlighted,completed,"
+             "cum_stage_input,cum_pose_fail,cum_outside,cum_fov,cum_hits,"
+             "cum_depth_edge,cum_occlusion,cum_low_quality,cum_rgb_fail,"
+             "cum_assigned,cum_queue_dropped,cum_pose_timeouts,"
+             "archived_colored,archived_uncolored,archived_highlighted,"
+             "not_archived\n";
+    } else {
+      log(LogLevel::kWarn, "无法写入 color accounting CSV: " + accounting_path);
+    }
+  }
   if (!opt_.debug_pose_trace_csv.empty()) {
     pose_trace_file_.open(opt_.debug_pose_trace_csv, std::ios::out | std::ios::trunc);
     if (!pose_trace_file_.is_open()) {
@@ -604,7 +622,8 @@ void VisualPipeline::submitLidarWorldPoints(
 }
 
 void VisualPipeline::submitBodyCloud(std::vector<Eigen::Vector3f> points_lidar,
-                                     double stamp) {
+                                     double stamp,
+                                     const Eigen::Matrix4d* scan_T_wl) {
   if (!opt_.color_output_enabled) {
     return;
   }
@@ -615,6 +634,8 @@ void VisualPipeline::submitBodyCloud(std::vector<Eigen::Vector3f> points_lidar,
   ev.kind = ColorEvent::Kind::kBodyCloud;
   ev.points_body = std::move(points_lidar);
   ev.stamp = stamp;
+  ev.has_scan_T_wl = scan_T_wl != nullptr && scan_T_wl->allFinite();
+  if (ev.has_scan_T_wl) ev.scan_T_wl = *scan_T_wl;
   pushColorEvent(std::move(ev));
   if (color_submit_timing_file_.is_open()) {
     const double ms = std::chrono::duration<double, std::milli>(
@@ -675,7 +696,8 @@ std::string VisualPipeline::statsString() const {
                 "丢弃(累积无位姿)=%zu 跳过(重复帧)=%zu 延后等待次数=%zu 未完成=%zu "
                 "地图点数=%zu 输入丢弃=%zu 跳过(视觉抽帧)=%zu 丢弃(排队超时)=%zu "
                 "视觉帧=%zu 接受=%zu 有效约束=%zu 彩色位姿帧=%zu 接受=%zu 拒绝=%zu "
-                "故障注入=%zu 着色异常=%zu 保存失败=%zu 队列丢弃=%zu 等待超时=%zu",
+                "故障注入=%zu 着色异常=%zu 保存失败=%zu 队列丢弃=%zu 等待超时=%zu "
+                "过期图像=%zu 过期点云=%zu",
                 stat_colorizer_calls_.load(std::memory_order_relaxed),
                 stat_colored_frames_.load(std::memory_order_relaxed),
                 stat_drop_no_image_.load(std::memory_order_relaxed),
@@ -697,7 +719,9 @@ std::string VisualPipeline::statsString() const {
                 stat_color_process_exception_.load(std::memory_order_relaxed),
                 stat_color_save_fail_.load(std::memory_order_relaxed),
                 stat_color_queue_drop_.load(std::memory_order_relaxed),
-                stat_color_wait_timeout_.load(std::memory_order_relaxed));
+                stat_color_wait_timeout_.load(std::memory_order_relaxed),
+                stat_stale_image_.load(std::memory_order_relaxed),
+                stat_stale_cloud_.load(std::memory_order_relaxed));
   return std::string(buf);
 }
 
@@ -1012,6 +1036,7 @@ void VisualPipeline::workerLoop() {
       const double age =
           std::chrono::duration<double>(std::chrono::steady_clock::now() - ev.enqueued).count();
       if (age > max_queue_latency_) {
+        stat_stale_image_.fetch_add(1, std::memory_order_relaxed);
         const std::size_t n = stat_drop_stale_.fetch_add(1, std::memory_order_relaxed) + 1;
         char buf[192];
         std::snprintf(buf, sizeof(buf),
@@ -1095,13 +1120,19 @@ void VisualPipeline::colorLoop() {
       const double age =
           std::chrono::duration<double>(std::chrono::steady_clock::now() - ev.enqueued).count();
       if (age > max_queue_latency_) {
+        stat_stale_cloud_.fetch_add(1, std::memory_order_relaxed);
         const std::size_t n = stat_drop_stale_.fetch_add(1, std::memory_order_relaxed) + 1;
-        char buf[192];
+        char buf[224];
         std::snprintf(buf, sizeof(buf),
-                      "延时保护: 丢弃排队 %.2fs 的点云事件（阈值 %.2fs，累计 %zu 次）", age,
-                      max_queue_latency_, n);
+                      "延时保护: 排队 %.2fs 的点云事件（阈值 %.2fs，累计 %zu 次，%s）",
+                      age, max_queue_latency_, n,
+                      opt_.preserve_stale_cloud ? "转未染色归档" : "丢弃");
         logThrottled("stale_event", 2000, LogLevel::kWarn, buf);
-        have_event = false;
+        if (opt_.preserve_stale_cloud) {
+          ev.stale_archive_only = true;
+        } else {
+          have_event = false;
+        }
       }
     }
 
@@ -1119,7 +1150,8 @@ void VisualPipeline::colorLoop() {
     if (have_event) {
       switch (ev.kind) {
         case ColorEvent::Kind::kBodyCloud:
-          handleBodyCloudColor(ev.points_body, ev.stamp);
+          handleBodyCloudColor(ev.points_body, ev.stamp, snap, ev.has_scan_T_wl,
+                               ev.scan_T_wl, ev.stale_archive_only);
           break;
         case ColorEvent::Kind::kSaveSnapshot:
           requestColoredMapSave();
@@ -1392,6 +1424,7 @@ void VisualPipeline::writeColoredSnapshot(std::deque<ColorSegment> segments) {
   save_buffer_.height = 1;
   save_buffer_.is_dense = false;
   if (pcl::io::savePCDFileBinary(path, save_buffer_) == 0) {
+    async_saved_map_points_ = save_buffer_.size();
     log(LogLevel::kInfo, "彩色地图已保存: " + path + "（" +
                              std::to_string(save_buffer_.size()) + " 点，世界系" +
                              ((opt_.adaptive_color_fusion && median_map_.enabled())
@@ -1419,8 +1452,13 @@ void VisualPipeline::shutdownAndSave() {
     if (opt_.color_output_enabled) {
       // 收尾：bag 结束时可能还有等图像/等位姿的帧，尽量补完再落盘。
       const ColorSnapshot snap = takeColorSnapshot();
+      // 先正常配对/染色一次；仍失败的尾帧立即转未染色，不再等待超时。
       drainPendingClouds(snap);
       drainPendingColorization(snap);
+      drainPendingClouds(snap, /*final_archive=*/true);
+      drainPendingColorization(snap, /*final_archive=*/true);
+      // 非分片模式直接由下方同步 save* 写最终整图；这里若再投递一次异步
+      // 全量保存，会与同步保存重复写同一地图。分片模式仍需 flush 增量段。
       if (shard_mode_) {
         requestColoredMapSave();
         requestUncoloredMapSave();
@@ -1434,6 +1472,7 @@ void VisualPipeline::shutdownAndSave() {
       saveHighlightMap();
       saveNNColoredMap();
     }
+    closeColorAccounting();
     if (pose_file_.is_open()) {
       pose_file_.flush();
       pose_file_.close();
@@ -1721,7 +1760,10 @@ void VisualPipeline::handleWorldCloud(const std::vector<LidarWorldPoint>& points
 // ---- 着色线程：一帧机体系点云入待配对队列 ----
 
 void VisualPipeline::handleBodyCloudColor(const std::vector<Eigen::Vector3f>& points_lidar,
-                                          double stamp) {
+                                          double stamp, const ColorSnapshot& snap,
+                                          bool has_scan_T_wl,
+                                          const Eigen::Matrix4d& scan_T_wl,
+                                          bool archive_only) {
   stat_colorizer_calls_.fetch_add(1, std::memory_order_relaxed);
 
   std::vector<Eigen::Vector3f> pts;
@@ -1733,6 +1775,14 @@ void VisualPipeline::handleBodyCloudColor(const std::vector<Eigen::Vector3f>& po
     pts.push_back(p);
   }
   if (pts.empty()) {
+    return;
+  }
+
+  if (archive_only) {
+    const std::size_t archived = appendUncolored(
+        pts, stamp, snap, has_scan_T_wl ? &scan_T_wl : nullptr);
+    writeColorAccountingRow(stamp, pts.size(), 0, pts.size(), 0, false, 0,
+                            archived);
     return;
   }
 
@@ -1752,12 +1802,20 @@ void VisualPipeline::handleBodyCloudColor(const std::vector<Eigen::Vector3f>& po
     PendingCloud pc;
     pc.points_lidar = std::move(pts);
     pc.t_cloud = t_cloud;
+    pc.has_scan_T_wl = has_scan_T_wl;
+    if (has_scan_T_wl) pc.scan_T_wl = scan_T_wl;
     pc.queued_at = std::chrono::steady_clock::now();
     pending_clouds_.push_back(std::move(pc));
     while (pending_clouds_.size() > kMaxPendingClouds) {
+      PendingCloud oldest = std::move(pending_clouds_.front());
       pending_clouds_.pop_front();
+      const std::size_t archived = appendUncolored(
+          oldest.points_lidar, oldest.t_cloud, snap,
+          oldest.has_scan_T_wl ? &oldest.scan_T_wl : nullptr);
+      writeColorAccountingRow(oldest.t_cloud, oldest.points_lidar.size(), 0,
+                              oldest.points_lidar.size(), 0, false, 0, archived);
       stat_drop_no_image_.fetch_add(1, std::memory_order_relaxed);
-      log(LogLevel::kWarn, "彩色[丢弃] 等图像队列溢出，丢弃最早一帧");
+      log(LogLevel::kWarn, "彩色[溢出] 等图像队列溢出，最早一帧转未染色归档");
     }
   }
 }
@@ -3429,7 +3487,7 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
 // 彩色点云
 // ============================================================================
 
-void VisualPipeline::drainPendingClouds(const ColorSnapshot& snap) {
+void VisualPipeline::drainPendingClouds(const ColorSnapshot& snap, bool final_archive) {
   const auto now = std::chrono::steady_clock::now();
   for (auto it = pending_clouds_.begin(); it != pending_clouds_.end();) {
     // 官方口径配对：比较 |header + img_time_offset - t_cloud|。
@@ -3452,26 +3510,40 @@ void VisualPipeline::drainPendingClouds(const ColorSnapshot& snap) {
       frame.t_pair = chosen->arrival_stamp;
       frame.t_img = frame.t_pair + img_time_offset_.load();
       frame.image = chosen->image;
+      frame.has_scan_T_wl = it->has_scan_T_wl;
+      frame.scan_T_wl = it->scan_T_wl;
       frame.queued_at = now;
       pending_color_.push_back(std::move(frame));
       while (pending_color_.size() > kMaxPendingColorFrames) {
+        PendingColorFrame oldest = std::move(pending_color_.front());
         pending_color_.pop_front();
+        const std::size_t archived = appendUncolored(
+            oldest.points_lidar, oldest.t_cloud, snap,
+            oldest.has_scan_T_wl ? &oldest.scan_T_wl : nullptr);
+        writeColorAccountingRow(oldest.t_cloud, oldest.points_lidar.size(), 0,
+                                oldest.points_lidar.size(), 0, false, 0, archived);
         stat_drop_pose_.fetch_add(1, std::memory_order_relaxed);
-        log(LogLevel::kWarn, "彩色[丢弃] 待处理队列溢出，丢弃最早一帧");
+        log(LogLevel::kWarn, "彩色[溢出] 待处理队列溢出，最早一帧转未染色归档");
       }
       it = pending_clouds_.erase(it);
       continue;
     }
     // 图像还没到：等下一帧图像/云/里程计再试；等太久（例如相机断流）才真丢弃。
     const double waited = std::chrono::duration<double>(now - it->queued_at).count();
-    if (waited > kPendingCloudTimeoutSec) {
+    if (final_archive || waited > kPendingCloudTimeoutSec) {
       stat_drop_no_image_.fetch_add(1, std::memory_order_relaxed);
       char buf[256];
       std::snprintf(buf, sizeof(buf),
-                    "彩色[丢弃] 等待图像超时: t_cloud=%.4f 最近差=%.4f 阈值=%.4f 已等 %.2fs",
+                    "彩色[%s] 等待图像%s: t_cloud=%.4f 最近差=%.4f 阈值=%.4f 已等 %.2fs",
+                    final_archive ? "收尾归档" : "丢弃",
+                    final_archive ? "未配对" : "超时",
                     it->t_cloud, best_dt, colorizer_options_.sync.max_offset, waited);
       logThrottled("drop_no_image", 5000, LogLevel::kWarn, buf);
-      appendUncolored(it->points_lidar, it->t_cloud, snap);
+      const std::size_t archived = appendUncolored(
+          it->points_lidar, it->t_cloud, snap,
+          it->has_scan_T_wl ? &it->scan_T_wl : nullptr);
+      writeColorAccountingRow(it->t_cloud, it->points_lidar.size(), 0,
+                              it->points_lidar.size(), 0, false, 0, archived);
       it = pending_clouds_.erase(it);
       continue;
     }
@@ -3479,17 +3551,21 @@ void VisualPipeline::drainPendingClouds(const ColorSnapshot& snap) {
   }
 }
 
-void VisualPipeline::drainPendingColorization(const ColorSnapshot& snap) {
+void VisualPipeline::drainPendingColorization(const ColorSnapshot& snap,
+                                               bool final_archive) {
   const auto now = std::chrono::steady_clock::now();
   for (auto it = pending_color_.begin(); it != pending_color_.end();) {
-    if (colorizeFrame(*it, snap)) {
+    const double waited_for_pose =
+        std::chrono::duration<double>(now - it->queued_at).count();
+    const bool final_attempt = waited_for_pose > kPendingColorTimeoutSec * 0.75;
+    if (colorizeFrame(*it, snap, final_attempt)) {
       it = pending_color_.erase(it);
       continue;
     }
     // 位姿仍未到齐：等一会儿再来（新位姿镜像到后由唤醒/兜底超时重试）。
     // 超过上限说明确实等不到。
     const double waited = std::chrono::duration<double>(now - it->queued_at).count();
-    if (waited > kPendingColorTimeoutSec || opt_.color_fault_mode == 2) {
+    if (final_archive || waited > kPendingColorTimeoutSec || opt_.color_fault_mode == 2) {
       stat_drop_pose_.fetch_add(1, std::memory_order_relaxed);
       if (opt_.color_fault_mode == 2) {
         stat_color_wait_timeout_.fetch_add(1, std::memory_order_relaxed);
@@ -3497,10 +3573,16 @@ void VisualPipeline::drainPendingColorization(const ColorSnapshot& snap) {
       }
       char buf[256];
       std::snprintf(buf, sizeof(buf),
-                    "彩色[丢弃] 等待位姿超时: t_cloud=%.4f t_img=%.4f 已等 %.2fs",
+                    "彩色[%s] 等待位姿%s: t_cloud=%.4f t_img=%.4f 已等 %.2fs",
+                    final_archive ? "收尾归档" : "丢弃",
+                    final_archive ? "未完成" : "超时",
                     it->t_cloud, it->t_img, waited);
       logThrottled("drop_pose", 5000, LogLevel::kWarn, buf);
-      appendUncolored(it->points_lidar, it->t_cloud, snap);
+      const std::size_t archived = appendUncolored(
+          it->points_lidar, it->t_cloud, snap,
+          it->has_scan_T_wl ? &it->scan_T_wl : nullptr);
+      writeColorAccountingRow(it->t_cloud, it->points_lidar.size(), 0,
+                              it->points_lidar.size(), 0, false, 0, archived);
       it = pending_color_.erase(it);
       continue;
     }
@@ -4181,16 +4263,22 @@ void VisualPipeline::updatePhotoReference(const cv::Mat& gray_cur,
   photo_prev_valid_ = !gray_cur.empty();
 }
 
-bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSnapshot& snap) {
+bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSnapshot& snap,
+                                   bool allow_pose_fallback) {
   const double t_cloud = frame.t_cloud;
   const double t_img = frame.t_img;
 
   // 两个时刻的位姿都必须由缓存插值得到，任一失败就稍后重试。
   Eigen::Matrix4d T_wl_cloud = Eigen::Matrix4d::Identity();
   Eigen::Matrix4d T_wl_img = Eigen::Matrix4d::Identity();
-  if (!poseAtStampColor(snap, t_cloud, T_wl_cloud) ||
-      !camPoseAtStampColor(snap, t_img, T_wl_img)) {
-    return false;
+  if (!poseAtStampColor(snap, t_cloud, T_wl_cloud)) return false;
+  if (!camPoseAtStampColor(snap, t_img, T_wl_img)) {
+    if (!(allow_pose_fallback && opt_.fallback_lio_on_pose_timeout &&
+          poseAtStampColor(snap, t_img, T_wl_img, /*clamp_future=*/false))) {
+      return false;
+    }
+    logThrottled("color_pose_timeout_fallback", 5000, LogLevel::kWarn,
+                 "factor 曝光节点超时；本帧仅本次使用精确 LIO 曝光相机位姿");
   }
   // 统一时间基准：相机位姿取 t_img，点云世界系变换取 t_cloud。
   colorizer::ColorizerPipeline::Options options = colorizer_options_;
@@ -4391,6 +4479,14 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
     current_colored.assign(colored.begin(),
                            colored.begin() +
                                static_cast<std::ptrdiff_t>(frame.points_lidar.size()));
+  } else {
+    // Contract guard: early colorizer failure may return no per-point output.
+    // Preserve the missing geometry as uncolored instead of silently dropping it.
+    current_colored.resize(frame.points_lidar.size());
+    for (std::size_t i = 0; i < frame.points_lidar.size(); ++i) {
+      current_colored[i].xyz = frame.points_lidar[i];
+      if (i < colored.size()) current_colored[i] = colored[i];
+    }
   }
   std::size_t colored_count = 0;
   for (const auto& p : current_colored) {
@@ -4537,13 +4633,14 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
                                  static_cast<std::ptrdiff_t>(frame.points_lidar.size()),
                              colored.end());
   }
-  accumulateColoredMap(*map_points, t_cloud, snap, frame.image, T_wc_img,
-                       (opt_.photo_refine &&
-                        (opt_.photo_refine_geometry ||
-                         (opt_.photo_map_anchor && opt_.photo_map_geometry)))
-                           ? &T_wl_use
-                           : nullptr,
-                       extra_map_colored.empty() ? nullptr : &extra_map_colored);
+  const std::size_t archived_colored = accumulateColoredMap(
+      *map_points, t_cloud, snap, frame.image, T_wc_img,
+      (opt_.photo_refine &&
+       (opt_.photo_refine_geometry ||
+        (opt_.photo_map_anchor && opt_.photo_map_geometry)))
+          ? &T_wl_use
+          : nullptr,
+      extra_map_colored.empty() ? nullptr : &extra_map_colored);
   // #region debug-point D: per-frame acquisition order, point indices and poses
   if (!opt_.color_pose_diag_csv.empty()) {
     std::string trace_path = opt_.color_pose_diag_csv;
@@ -4598,30 +4695,52 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
   // #endregion debug-point D
   // 本帧没拿到颜色的点：因高光被拒的进高光地图，其余（视场外/遮挡/采样失败）
   // 进未染色地图。两批互斥，避免同一点在两份文件里重复。
+  std::size_t accounted_colored = 0;
+  for (const auto& p : current_colored) {
+    if (p.quality > 0.0F ||
+        (opt_.merge_highlight_into_colored && p.highlight)) {
+      ++accounted_colored;
+    }
+  }
+  std::size_t uncolored_count = 0;
+  std::size_t highlight_count = 0;
+  std::size_t archived_uncolored = 0;
+  std::size_t archived_highlight = 0;
   if (colored.empty() && color_process_failed) {
-    // A failed colorizer must not silently make the whole geometric scan
-    // disappear from the diagnostic uncolored map.
-    appendUncolored(frame.points_lidar, t_cloud, snap);
-  } else if (save_uncolored_ || save_highlight_) {
+    uncolored_count = frame.points_lidar.size();
+    archived_uncolored = appendUncolored(
+        frame.points_lidar, t_cloud, snap,
+        frame.has_scan_T_wl ? &frame.scan_T_wl : nullptr);
+  } else {
     std::vector<Eigen::Vector3f> rest;
     std::vector<Eigen::Vector3f> hl_points;
     std::vector<Eigen::Vector3f> hl_colors;
     for (const auto& p : current_colored) {
-      if (p.quality > 0.0F) {
+      const bool merged_highlight =
+          opt_.merge_highlight_into_colored && p.highlight;
+      if (p.quality > 0.0F || merged_highlight) {
         continue;
       }
       if (p.highlight) {
         hl_points.push_back(p.xyz);
-        hl_colors.push_back(p.rgb);  // 高光原色
+        hl_colors.push_back(p.rgb);
+        ++highlight_count;
       } else {
         rest.push_back(p.xyz);
+        ++uncolored_count;
       }
     }
-    appendUncolored(rest, t_cloud, snap);
+    archived_uncolored = appendUncolored(
+        rest, t_cloud, snap, frame.has_scan_T_wl ? &frame.scan_T_wl : nullptr);
     if (!opt_.merge_highlight_into_colored) {
-      appendHighlight(hl_points, hl_colors, t_cloud, snap);
+      archived_highlight = appendHighlight(
+          hl_points, hl_colors, t_cloud, snap,
+          frame.has_scan_T_wl ? &frame.scan_T_wl : nullptr);
     }
   }
+  writeColorAccountingRow(t_cloud, frame.points_lidar.size(), accounted_colored,
+                          uncolored_count, highlight_count, true,
+                          archived_colored, archived_uncolored, archived_highlight);
   const auto t_acc1 = std::chrono::steady_clock::now();
   publishColoredCloud(colored, t_cloud);
   const auto t_pub1 = std::chrono::steady_clock::now();
@@ -4637,6 +4756,41 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame, const ColorSn
     logThrottled("color_cost", 1000, LogLevel::kInfo, buf);
   }
   return true;
+}
+
+void VisualPipeline::writeColorAccountingRow(double stamp, std::size_t input,
+                                               std::size_t colored,
+                                               std::size_t uncolored,
+                                               std::size_t highlighted,
+                                               bool completed,
+                                               std::size_t archived_colored,
+                                               std::size_t archived_uncolored,
+                                               std::size_t archived_highlighted) {
+  if (!color_accounting_file_ || !color_accounting_file_.is_open()) return;
+  const auto& s = color_stage_total_;
+  color_accounting_file_
+      << std::setprecision(17) << stamp << ',' << input << ',' << colored << ','
+      << uncolored << ',' << highlighted << ',' << (completed ? 1 : 0) << ','
+      << s.input << ',' << s.pose_fail << ','
+      << s.behind_or_outside_frustum << ',' << s.fov_reject << ',' << s.hits << ','
+      << s.depth_edge_reject << ',' << s.occlusion_reject << ','
+      << s.low_quality_reject << ',' << s.rgb_assign_fail << ',' << s.assigned << ','
+      << stat_input_dropped_.load(std::memory_order_relaxed) << ','
+      << stat_drop_pose_.load(std::memory_order_relaxed) << ','
+      << archived_colored << ',' << archived_uncolored << ','
+      << archived_highlighted << ','
+      << (input >= archived_colored + archived_uncolored + archived_highlighted
+              ? input - archived_colored - archived_uncolored - archived_highlighted
+              : 0)
+      << '\n';
+  if ((++color_accounting_rows_ % 25) == 0) color_accounting_file_.flush();
+}
+
+void VisualPipeline::closeColorAccounting() {
+  if (color_accounting_file_.is_open()) {
+    color_accounting_file_.flush();
+    color_accounting_file_.close();
+  }
 }
 
 // ============================================================================
@@ -4857,13 +5011,13 @@ void VisualPipeline::publishColoredCloud(
   }
 }
 
-void VisualPipeline::accumulateColoredMap(
+std::size_t VisualPipeline::accumulateColoredMap(
     const std::vector<colorizer::ColoredPoint>& points, double stamp,
     const ColorSnapshot& snap, const cv::Mat& color_image,
     const Eigen::Matrix4d& T_wc_img, const Eigen::Matrix4d* T_wl_override,
     const std::vector<colorizer::ColoredPoint>* extra_observations) {
   if (points.empty()) {
-    return;
+    return 0;
   }
   // max_colored_map_points=0 表示无限（输出点云不截断；voxmap 上限是 Super-LIO
   // 自己的参数，与此无关）。
@@ -4875,7 +5029,7 @@ void VisualPipeline::accumulateColoredMap(
                                std::to_string(opt_.max_colored_map_points) +
                                "，后续帧不再累积");
     }
-    return;
+    return 0;
   }
 
   // 与彩色流水线保持一致：点已去畸变到扫描帧头，这里只需在 stamp 时刻取一次 T_wl。
@@ -4899,7 +5053,7 @@ void VisualPipeline::accumulateColoredMap(
       std::snprintf(buf, sizeof(buf), "彩色[丢弃] 累积位姿插值失败: stamp=%.4f 缓存=%zu",
                     stamp, snap.poses.size());
       logThrottled("drop_accum", 5000, LogLevel::kWarn, buf);
-      return;
+      return 0;
     }
   }
 
@@ -5100,6 +5254,7 @@ void VisualPipeline::accumulateColoredMap(
       requestUncoloredMapSave();
     }
   }
+  return added;
 }
 
 std::vector<Eigen::Vector3f> VisualPipeline::selectMapReprojectionPoints(
@@ -5178,10 +5333,11 @@ std::vector<Eigen::Vector3f> VisualPipeline::selectMapReprojectionPoints(
   return out;
 }
 
-void VisualPipeline::appendUncolored(const std::vector<Eigen::Vector3f>& points_lidar,
-                                     double stamp, const ColorSnapshot& snap) {
+std::size_t VisualPipeline::appendUncolored(
+    const std::vector<Eigen::Vector3f>& points_lidar, double stamp,
+    const ColorSnapshot& snap, const Eigen::Matrix4d* scan_T_wl) {
   if (!save_uncolored_ || points_lidar.empty()) {
-    return;
+    return 0;
   }
   const std::size_t cap = opt_.max_colored_map_points;
   if (cap > 0 && uncolored_map_.size() >= cap) {
@@ -5190,7 +5346,7 @@ void VisualPipeline::appendUncolored(const std::vector<Eigen::Vector3f>& points_
       log(LogLevel::kWarn, "未染色地图点数达到上限 " + std::to_string(cap) +
                                "，后续不再累积");
     }
-    return;
+    return 0;
   }
   // 与彩色地图同一位姿口径：stamp 时刻取一次 T_wl，取不到就整帧跳过
   // （不回退最新位姿，避免跨帧错位）。
@@ -5204,7 +5360,13 @@ void VisualPipeline::appendUncolored(const std::vector<Eigen::Vector3f>& points_
   }
   Eigen::Matrix4d T_wl = Eigen::Matrix4d::Identity();
   if (!interp.poseAt(stamp, T_wl)) {
-    return;
+    if (scan_T_wl != nullptr && scan_T_wl->allFinite()) {
+      T_wl = *scan_T_wl;  // 只用于本帧灰色归档，不用未来/最新位姿替代。
+    } else {
+      logThrottled("uncolored_pose_fail", 5000, LogLevel::kWarn,
+                   "未染色归档缺少扫描时刻位姿，且无 dense 扫描位姿兜底");
+      return 0;
+    }
   }
   const Eigen::Matrix3d R = T_wl.block<3, 3>(0, 0);
   const Eigen::Vector3d t = T_wl.block<3, 1>(0, 3);
@@ -5228,6 +5390,7 @@ void VisualPipeline::appendUncolored(const std::vector<Eigen::Vector3f>& points_
     uncolored_map_.push_back(q);
     ++added;
   }
+  return added;
 }
 
 void VisualPipeline::requestUncoloredMapSave() {
@@ -5283,11 +5446,12 @@ void VisualPipeline::saveUncoloredMap() {
   }
 }
 
-void VisualPipeline::appendHighlight(const std::vector<Eigen::Vector3f>& points_lidar,
-                                     const std::vector<Eigen::Vector3f>& colors,
-                                     double stamp, const ColorSnapshot& snap) {
+std::size_t VisualPipeline::appendHighlight(
+    const std::vector<Eigen::Vector3f>& points_lidar,
+    const std::vector<Eigen::Vector3f>& colors, double stamp,
+    const ColorSnapshot& snap, const Eigen::Matrix4d* scan_T_wl) {
   if (!save_highlight_ || points_lidar.empty()) {
-    return;
+    return 0;
   }
   const bool has_colors = colors.size() == points_lidar.size();
   const std::size_t cap = opt_.max_colored_map_points;
@@ -5297,7 +5461,7 @@ void VisualPipeline::appendHighlight(const std::vector<Eigen::Vector3f>& points_
       log(LogLevel::kWarn, "高光点云点数达到上限 " + std::to_string(cap) +
                                "，后续不再累积");
     }
-    return;
+    return 0;
   }
   colorizer::LidarPoseInterpolator interp(
       colorizer::LidarPoseInterpolator::Options{pose_history_max_gap_sec_});
@@ -5309,7 +5473,11 @@ void VisualPipeline::appendHighlight(const std::vector<Eigen::Vector3f>& points_
   }
   Eigen::Matrix4d T_wl = Eigen::Matrix4d::Identity();
   if (!interp.poseAt(stamp, T_wl)) {
-    return;
+    if (scan_T_wl != nullptr && scan_T_wl->allFinite()) {
+      T_wl = *scan_T_wl;
+    } else {
+      return 0;
+    }
   }
   const Eigen::Matrix3d R = T_wl.block<3, 3>(0, 0);
   const Eigen::Vector3d t = T_wl.block<3, 1>(0, 3);
@@ -5344,6 +5512,7 @@ void VisualPipeline::appendHighlight(const std::vector<Eigen::Vector3f>& points_
     highlight_map_.push_back(q);
     ++added;
   }
+  return added;
 }
 
 void VisualPipeline::requestHighlightMapSave() {
@@ -5542,7 +5711,8 @@ void VisualPipeline::saveColoredMap() {
         " map_reproj_candidates=" + std::to_string(stat_map_reproject_candidates_) +
         " map_reproj_colored=" + std::to_string(stat_map_reproject_colored_));
   }
-  if (colored_map_.empty() || colored_map_.size() == pcd_saved_points_) {
+  if (colored_map_.empty() || colored_map_.size() == pcd_saved_points_ ||
+      colored_map_.size() == async_saved_map_points_) {
     return;
   }
 

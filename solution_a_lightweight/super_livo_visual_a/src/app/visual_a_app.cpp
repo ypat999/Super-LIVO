@@ -941,6 +941,17 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
 
   void onDenseCloud(const BASIC::CloudPtr& cloud, double stamp,
                     double receive_time) override {
+    onDenseCloudWithPose(cloud, stamp, receive_time, nullptr);
+  }
+
+  void onDenseCloudPose(const BASIC::CloudPtr& cloud, double stamp,
+                        double receive_time, const BASIC::SE3& T_wb) override {
+    onDenseCloudWithPose(cloud, stamp, receive_time, &T_wb);
+  }
+
+ private:
+  void onDenseCloudWithPose(const BASIC::CloudPtr& cloud, double stamp,
+                            double receive_time, const BASIC::SE3* scan_T_wb) {
     auto* pipeline = pipeline_.load();
     if (pipeline == nullptr || !cloud) {
       return;
@@ -986,7 +997,10 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
       for (const auto& p : cloud->points) {
         points.emplace_back(p.x, p.y, p.z);
       }
-      pipeline->submitBodyCloud(std::move(points), stamp);
+      Eigen::Matrix4d scan_T_wl = Eigen::Matrix4d::Identity();
+      if (scan_T_wb != nullptr) scan_T_wl = scan_T_wb->T().cast<double>();
+      pipeline->submitBodyCloud(std::move(points), stamp,
+                                scan_T_wb != nullptr ? &scan_T_wl : nullptr);
     }
   }
 
