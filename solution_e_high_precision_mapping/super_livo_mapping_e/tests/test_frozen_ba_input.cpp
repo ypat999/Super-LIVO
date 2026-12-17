@@ -97,6 +97,10 @@ FrozenBaSnapshot makeSnapshot() {
   s.config.optimization.plane_neighborhood_voxels = 1;
   s.config.optimization.plane_min_range_m = 0.0;
   s.config.optimization.lidar_train_scan_parity = 1;
+  s.config.optimization.plane_exclude_same_kf_references = true;
+  s.config.optimization.lidar_translation_only = true;
+  s.config.optimization.lidar_train_only_keyframe_span = true;
+  s.config.optimization.lidar_reference_scan_parity = 0;
   s.config.optimization.initial_pose_prior_sigma_m = 0.02;
   s.config.time.imu_acc_scale = 9.8066;
   s.metadata["source"] = "unit_test";
@@ -138,6 +142,10 @@ TEST_F(FrozenSnapshotTest, ExactRoundTripAndImageRecovery) {
   EXPECT_EQ(actual.config.optimization.plane_neighborhood_voxels, 1);
   EXPECT_DOUBLE_EQ(actual.config.optimization.plane_min_range_m, 0.0);
   EXPECT_EQ(actual.config.optimization.lidar_train_scan_parity, 1);
+  EXPECT_TRUE(actual.config.optimization.plane_exclude_same_kf_references);
+  EXPECT_TRUE(actual.config.optimization.lidar_translation_only);
+  EXPECT_TRUE(actual.config.optimization.lidar_train_only_keyframe_span);
+  EXPECT_EQ(actual.config.optimization.lidar_reference_scan_parity, 0);
   EXPECT_DOUBLE_EQ(actual.config.optimization.initial_pose_prior_sigma_m, 0.02);
   EXPECT_DOUBLE_EQ(actual.config.time.imu_acc_scale, 9.8066);
   EXPECT_DOUBLE_EQ(actual.calibration.T_ic.translation().x(), 0.04);

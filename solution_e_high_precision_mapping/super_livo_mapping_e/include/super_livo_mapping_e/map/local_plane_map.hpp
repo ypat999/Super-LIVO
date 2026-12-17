@@ -13,6 +13,10 @@ namespace super_livo_mapping_e {
 struct PlaneAssociationOptions {
   double voxel_size{0.20};
   int min_reference_points{12};
+  // Experimental independence control: when true, references assigned to the
+  // query keyframe are excluded in addition to the query scan itself. Disabled
+  // by default for historical reproducibility.
+  bool exclude_same_keyframe_references{false};
   int neighborhood_voxels{0};  // query voxel only; plane fit is cached per scan
   // For multi-voxel neighborhood>0, retain this many nearest reference points
   // around each query before fitting. <=0 uses every point in the neighborhood.
@@ -46,9 +50,10 @@ class LocalPlaneMap {
   void clear();
   void setVoxelSize(double size) { voxel_size_ = std::max(0.05, size); }
   double voxelSize() const { return voxel_size_; }
-  void addScan(const RawScan& scan, const Pose3d& T_wi, const Pose3d& T_il);
+  void addScan(const RawScan& scan, const Pose3d& T_wi, const Pose3d& T_il,
+               KfId reference_kf = -1);
   void addScan(const RawScan& scan, const TrajectoryEvaluator& trajectory,
-               const Pose3d& T_il, const TimeConfig& time);
+               const Pose3d& T_il, const TimeConfig& time, KfId reference_kf = -1);
 
   std::vector<LidarObservation> associate(const std::vector<RawScan>& scans,
                                           const TrajectoryEvaluator& trajectory,
@@ -77,6 +82,7 @@ class LocalPlaneMap {
   struct RefPoint {
     Vector3d p_w;
     std::uint64_t scan_id;
+    KfId kf{-1};
   };
   struct Plane {
     Vector3d normal{Vector3d::UnitZ()};

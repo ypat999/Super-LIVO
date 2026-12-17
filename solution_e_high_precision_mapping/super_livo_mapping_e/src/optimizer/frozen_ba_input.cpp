@@ -352,6 +352,8 @@ json configJson(const MappingConfig& c) {
           {"plane_neighbors_effective", o.plane_neighborhood_voxels},
           {"plane_neighbors_implemented", o.plane_neighborhood_voxels > 0},
           {"plane_min_range_m", o.plane_min_range_m},
+          {"plane_exclude_same_kf_references", o.plane_exclude_same_kf_references},
+          {"lidar_translation_only", o.lidar_translation_only},
           {"lidar_point_stride", o.lidar_point_stride},
           {"plane_max_normal_sigma", o.plane_max_normal_sigma},
           {"plane_max_distance_m", o.plane_max_distance_m},
@@ -362,6 +364,8 @@ json configJson(const MappingConfig& c) {
           {"min_visual_kf_observations", o.min_visual_kf_observations},
           {"min_lidar_kf_observations", o.min_lidar_kf_observations},
           {"lidar_train_scan_parity", o.lidar_train_scan_parity},
+          {"lidar_reference_scan_parity", o.lidar_reference_scan_parity},
+          {"lidar_train_only_keyframe_span", o.lidar_train_only_keyframe_span},
           {"initial_pose_prior_sigma_m", o.initial_pose_prior_sigma_m},
           {"fix_keyframe_poses", o.fix_keyframe_poses},
           {"optimize_visual_landmarks", o.optimize_visual_landmarks},
@@ -445,6 +449,9 @@ MappingConfig configFromJson(const json& j) {
       std::max(0, o.value("plane_neighborhood_voxels", 0));
   c.optimization.plane_min_range_m =
       std::max(0.0, o.value("plane_min_range_m", 0.5));
+  c.optimization.plane_exclude_same_kf_references =
+      o.value("plane_exclude_same_kf_references", false);
+  c.optimization.lidar_translation_only = o.value("lidar_translation_only", false);
   c.optimization.lidar_point_stride = o.value("lidar_point_stride", 2);
   c.optimization.plane_max_normal_sigma = o.at("plane_max_normal_sigma").get<double>();
   c.optimization.plane_max_distance_m = o.at("plane_max_distance_m").get<double>();
@@ -461,6 +468,10 @@ MappingConfig configFromJson(const json& j) {
       std::max(0, o.value("min_lidar_kf_observations", 0));
   c.optimization.lidar_train_scan_parity =
       o.value("lidar_train_scan_parity", -1);
+  c.optimization.lidar_reference_scan_parity =
+      o.value("lidar_reference_scan_parity", -1);
+  c.optimization.lidar_train_only_keyframe_span =
+      o.value("lidar_train_only_keyframe_span", false);
   c.optimization.initial_pose_prior_sigma_m =
       std::max(0.0, o.value("initial_pose_prior_sigma_m", 0.0));
   c.optimization.fix_keyframe_poses = o.at("fix_keyframe_poses").get<bool>();

@@ -46,6 +46,27 @@ class WorldPoseParameterization : public ceres::LocalParameterization {
   int LocalSize() const override { return 6; }
 };
 
+// Translation-only control. The stored quaternion is exactly preserved while
+// Ceres optimizes three translational degrees of freedom.
+class TranslationOnlyPoseParameterization : public ceres::LocalParameterization {
+ public:
+  bool Plus(const double* x, const double* delta, double* x_plus_delta) const override {
+    for (int i = 0; i < 4; ++i) x_plus_delta[i] = x[i];
+    for (int i = 0; i < 3; ++i) x_plus_delta[4 + i] = x[4 + i] + delta[i];
+    return true;
+  }
+
+  bool ComputeJacobian(const double*, double* jacobian) const override {
+    Eigen::Map<Eigen::Matrix<double, 7, 3, Eigen::RowMajor>> J(jacobian);
+    J.setZero();
+    J.block<3, 3>(4, 0).setIdentity();
+    return true;
+  }
+
+  int GlobalSize() const override { return 7; }
+  int LocalSize() const override { return 3; }
+};
+
 inline Pose3d poseFromParameters(const double* x) {
   const Eigen::Quaterniond q(x[0], x[1], x[2], x[3]);
   return makePose(q.normalized().toRotationMatrix(), Vector3d(x[4], x[5], x[6]));

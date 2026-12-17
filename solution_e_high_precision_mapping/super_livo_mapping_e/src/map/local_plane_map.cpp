@@ -16,11 +16,15 @@ LocalPlaneMap::Key keyAt(const Vector3d& p, double size) {
 }
 
 bool fitPlane(const std::vector<LocalPlaneMap::RefPoint>& refs, std::uint64_t exclude_scan,
-              int min_points, LocalPlaneMap::Plane* plane) {
+              int exclude_kf, bool exclude_same_kf, int min_points,
+              LocalPlaneMap::Plane* plane) {
   Vector3d mean = Vector3d::Zero();
   int count = 0;
+  const auto included = [&](const LocalPlaneMap::RefPoint& ref) {
+    return ref.scan_id != exclude_scan && (!exclude_same_kf || ref.kf != exclude_kf);
+  };
   for (const auto& ref : refs) {
-    if (ref.scan_id == exclude_scan) continue;
+    if (!included(ref)) continue;
     mean += ref.p_w;
     ++count;
   }
@@ -28,7 +32,7 @@ bool fitPlane(const std::vector<LocalPlaneMap::RefPoint>& refs, std::uint64_t ex
   mean /= static_cast<double>(count);
   Matrix3d cov = Matrix3d::Zero();
   for (const auto& ref : refs) {
-    if (ref.scan_id == exclude_scan) continue;
+    if (!included(ref)) continue;
     const Vector3d d = ref.p_w - mean;
     cov += d * d.transpose();
   }
@@ -54,7 +58,7 @@ void LocalPlaneMap::clear() {
 }
 
 void LocalPlaneMap::addScan(const RawScan& scan, const Pose3d& T_wi,
-                            const Pose3d& T_il) {
+                            const Pose3d& T_il, KfId reference_kf) {
   for (const auto& point : scan.points) {
     if (!point.p_l.allFinite()) continue;
     const Vector3d p_w = T_wi * (T_il * point.p_l);
@@ -62,20 +66,20 @@ void LocalPlaneMap::addScan(const RawScan& scan, const Pose3d& T_wi,
     // A fixed 0.2 m map storage scale is only a spatial index. It is not a
     // point-cloud output voxel grid and does not merge or discard points.
     const Key key = keyAt(p_w, voxel_size_);
-    voxels_[key].push_back({p_w, scan.scan_id});
+    voxels_[key].push_back({p_w, scan.scan_id, reference_kf});
     ++point_count_;
   }
 }
 
 void LocalPlaneMap::addScan(const RawScan& scan, const TrajectoryEvaluator& trajectory,
-                            const Pose3d& T_il, const TimeConfig&) {
+                            const Pose3d& T_il, const TimeConfig&, KfId reference_kf) {
   for (const auto& point : scan.points) {
     Pose3d T_wi;
     if (trajectory.query(point.stamp, &T_wi) != TrajectoryQueryStatus::kOk) continue;
     const Vector3d p_w = T_wi * (T_il * point.p_l);
     if (!p_w.allFinite()) continue;
     const Key key = keyAt(p_w, voxel_size_);
-    voxels_[key].push_back({p_w, scan.scan_id});
+    voxels_[key].push_back({p_w, scan.scan_id, reference_kf});
     ++point_count_;
   }
 }
@@ -117,7 +121,9 @@ std::vector<LidarObservation> LocalPlaneMap::associate(
         auto cached = plane_cache.find(center);
         if (cached == plane_cache.end()) {
           if (const auto it = voxels_.find(center); it != voxels_.end()) {
-            fitted.valid = fitPlane(it->second, scan.scan_id, options.min_reference_points, &fitted) &&
+            fitted.valid = fitPlane(it->second, scan.scan_id, kf,
+                                    options.exclude_same_keyframe_references,
+                                    options.min_reference_points, &fitted) &&
                             fitted.curvature <= options.max_plane_curvature &&
                             fitted.ratio >= options.min_normal_eigen_ratio;
           }
@@ -154,7 +160,9 @@ std::vector<LidarObservation> LocalPlaneMap::associate(
           refs.resize(static_cast<std::size_t>(options.max_reference_points));
         }
         if (!refs.empty()) {
-          fitted.valid = fitPlane(refs, scan.scan_id, options.min_reference_points, &fitted) &&
+          fitted.valid = fitPlane(refs, scan.scan_id, kf,
+                                  options.exclude_same_keyframe_references,
+                                  options.min_reference_points, &fitted) &&
                           fitted.curvature <= options.max_plane_curvature &&
                           fitted.ratio >= options.min_normal_eigen_ratio;
         }

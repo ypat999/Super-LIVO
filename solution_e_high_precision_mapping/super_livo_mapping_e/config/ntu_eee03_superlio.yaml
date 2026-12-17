@@ -45,7 +45,11 @@ mapping_e:
     plane_neighbors: 20
     plane_neighborhood_voxels: 0
     plane_min_range_m: 0.5
+    plane_exclude_same_kf_references: false
+    lidar_translation_only: false
     lidar_train_scan_parity: -1
+    lidar_reference_scan_parity: -1
+    lidar_train_only_keyframe_span: false
     lidar_point_stride: 2
     plane_max_distance_m: 0.15
     lidar_sigma_scale: 1.0

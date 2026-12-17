@@ -181,6 +181,16 @@ MappingConfig loadConfig(const std::string& path) {
         0.0, get<double>(n, "plane_min_range_m", c.optimization.plane_min_range_m));
     c.optimization.lidar_train_scan_parity = get<int>(
         n, "lidar_train_scan_parity", c.optimization.lidar_train_scan_parity);
+    c.optimization.lidar_reference_scan_parity = get<int>(
+        n, "lidar_reference_scan_parity", c.optimization.lidar_reference_scan_parity);
+    c.optimization.lidar_train_only_keyframe_span = get<bool>(
+        n, "lidar_train_only_keyframe_span",
+        c.optimization.lidar_train_only_keyframe_span);
+    c.optimization.plane_exclude_same_kf_references = get<bool>(
+        n, "plane_exclude_same_kf_references",
+        c.optimization.plane_exclude_same_kf_references);
+    c.optimization.lidar_translation_only = get<bool>(
+        n, "lidar_translation_only", c.optimization.lidar_translation_only);
     c.optimization.initial_pose_prior_sigma_m = std::max(
         0.0, get<double>(n, "initial_pose_prior_sigma_m",
                           c.optimization.initial_pose_prior_sigma_m));

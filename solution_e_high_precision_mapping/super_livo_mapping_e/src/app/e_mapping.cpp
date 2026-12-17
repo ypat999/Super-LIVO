@@ -556,13 +556,25 @@ BaInput buildBaInput(const Dataset& dataset, const std::vector<KeyFrameState>& s
   // scan-level generalization split, only training scans enter the map; held-
   // out scans can then be evaluated without contributing planes either.
   const int train_parity = config.optimization.lidar_train_scan_parity;
+  const int reference_parity = config.optimization.lidar_reference_scan_parity;
+  const auto nearestKf = [&](const RawScan& scan) {
+    return std::min_element(states.begin(), states.end(),
+        [&](const KeyFrameState& a, const KeyFrameState& b) {
+          return std::abs(a.stamp - scan.header_stamp) < std::abs(b.stamp - scan.header_stamp);
+        });
+  };
   for (const RawScan& scan : dataset.scans) {
-    if (train_parity == 0 || train_parity == 1) {
-      if (static_cast<int>(scan.scan_id % 2) != train_parity) continue;
+    const int required_reference_parity =
+        reference_parity == 0 || reference_parity == 1 ? reference_parity : train_parity;
+    if (required_reference_parity == 0 || required_reference_parity == 1) {
+      if (static_cast<int>(scan.scan_id % 2) != required_reference_parity) continue;
     }
     Pose3d T_wi;
-    if (trajectory.query(scan.header_stamp, &T_wi) == TrajectoryQueryStatus::kOk)
-      map.addScan(scan, trajectory, cal.T_il, config.time);
+    if (trajectory.query(scan.header_stamp, &T_wi) == TrajectoryQueryStatus::kOk) {
+      const auto nearest = nearestKf(scan);
+      const KfId reference_kf = nearest == states.end() ? -1 : nearest->id;
+      map.addScan(scan, trajectory, cal.T_il, config.time, reference_kf);
+    }
   }
   PlaneAssociationOptions po;
   po.voxel_size = map.voxelSize();
@@ -575,19 +587,22 @@ BaInput buildBaInput(const Dataset& dataset, const std::vector<KeyFrameState>& s
                                  ? std::max(0, config.optimization.plane_neighbors)
                                  : 0;
   po.min_range_m = config.optimization.plane_min_range_m;
+  po.exclude_same_keyframe_references =
+      config.optimization.plane_exclude_same_kf_references;
   po.max_range_m = config.reconstruction.max_range_m;
   for (const RawScan& scan : dataset.scans) {
-    auto nearest = std::min_element(states.begin(), states.end(),
-        [&](const KeyFrameState& a, const KeyFrameState& b) {
-          return std::abs(a.stamp - scan.header_stamp) < std::abs(b.stamp - scan.header_stamp);
-        });
+    auto nearest = nearestKf(scan);
     if (nearest == states.end() || std::abs(nearest->stamp - scan.header_stamp) > 0.6) continue;
     PlaneAssociationStats stats;
     auto obs = map.associate({scan}, trajectory, cal.T_il, config.time, nearest->id,
                              po, &stats);
-    const bool train_scan = train_parity != 0 && train_parity != 1
-                                ? true
-                                : static_cast<int>(scan.scan_id % 2) == train_parity;
+    bool train_scan = train_parity != 0 && train_parity != 1
+                          ? true
+                          : static_cast<int>(scan.scan_id % 2) == train_parity;
+    if (config.optimization.lidar_train_only_keyframe_span && states.size() >= 2) {
+      train_scan = train_scan && scan.header_stamp >= states.front().stamp &&
+                   scan.header_stamp <= states.back().stamp;
+    }
     for (auto& o : obs) o.train = train_scan;
     const Pose3d T_wk = nearest->T_wi;
     for (auto& o : obs) {
@@ -624,6 +639,7 @@ BaInput buildBaInput(const Dataset& dataset, const std::vector<KeyFrameState>& s
             {"plane_neighbors_legacy_config_ignored", false},
             {"plane_min_range_m", po.min_range_m},
             {"min_reference_points", po.min_reference_points},
+            {"exclude_same_keyframe_references", po.exclude_same_keyframe_references},
             {"max_point_to_plane_m", po.max_point_to_plane_m},
             {"min_range_m", po.min_range_m},
             {"max_range_m", po.max_range_m},
@@ -637,7 +653,9 @@ BaInput buildBaInput(const Dataset& dataset, const std::vector<KeyFrameState>& s
     (*diagnostics)["reference_map_semantics"] =
         train_parity == 0 || train_parity == 1
             ? "only training-parity scans contribute reference points; held-out scans are train=false"
-            : "all scans contribute reference points; each query excludes only its own scan";
+            : po.exclude_same_keyframe_references
+                ? "all scans contribute; each query excludes its own scan and assigned KF"
+                : "all scans contribute reference points; each query excludes only its own scan";
   }
   return input;
 }
@@ -1978,9 +1996,13 @@ int runOptimize(const Cli& cli, const MappingConfig& initial_config) {
                                 {"continuous_lidar_correction", cfg.optimization.continuous_lidar_correction},
                                 {"plane_neighborhood_voxels", cfg.optimization.plane_neighborhood_voxels},
                                 {"plane_min_range_m", cfg.optimization.plane_min_range_m},
+                                {"plane_exclude_same_kf_references", cfg.optimization.plane_exclude_same_kf_references},
+                                {"lidar_translation_only", cfg.optimization.lidar_translation_only},
                                 {"min_visual_kf_observations", cfg.optimization.min_visual_kf_observations},
                                 {"min_lidar_kf_observations", cfg.optimization.min_lidar_kf_observations},
                                 {"lidar_train_scan_parity", cfg.optimization.lidar_train_scan_parity},
+                                {"lidar_reference_scan_parity", cfg.optimization.lidar_reference_scan_parity},
+                                {"lidar_train_only_keyframe_span", cfg.optimization.lidar_train_only_keyframe_span},
                                 {"initial_pose_prior_sigma_m", cfg.optimization.initial_pose_prior_sigma_m},
                                 {"min_train_observations", cli.min_train_observations},
                                 {"short_track_excluded_landmarks", short_track_excluded_landmarks},

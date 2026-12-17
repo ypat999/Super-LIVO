@@ -9,7 +9,7 @@ using namespace super_livo_mapping_e;
 namespace {
 
 void addPlaneScan(LocalPlaneMap* map, std::uint64_t scan_id, double y_offset,
-                  int count, double x0, double x1) {
+                  int count, double x0, double x1, KfId kf = -1) {
   RawScan scan;
   scan.scan_id = scan_id;
   scan.header_stamp = 100.0;
@@ -32,7 +32,7 @@ void addPlaneScan(LocalPlaneMap* map, std::uint64_t scan_id, double y_offset,
       ++index;
     }
   }
-  map->addScan(scan, Pose3d::Identity(), Pose3d::Identity());
+  map->addScan(scan, Pose3d::Identity(), Pose3d::Identity(), kf);
 }
 
 RawScan makeQueryScan() {
@@ -133,6 +133,41 @@ TEST(LocalPlaneMap, MinRangeOptionIsAppliedToAssociationOnly) {
   EXPECT_EQ(stats.candidate_points, 1u);
   EXPECT_TRUE(associated.size() == 1u || stats.rejected_neighbors == 1u ||
               stats.rejected_distance == 1u);
+}
+
+TEST(LocalPlaneMap, ExcludeSameKeyframeReferencesKeepsOtherKfsAndAllPoints) {
+  LocalPlaneMap map;
+  // Two parallel reference layers are only 2 cm apart, so their combined plane
+  // remains locally planar while the centroid identifies which scans were used.
+  addPlaneScan(&map, 1, 0.00, 36, -0.28, 0.48, 4);
+  addPlaneScan(&map, 2, 0.02, 36, -0.28, 0.48, 2);
+  const std::size_t original_points = map.pointCount();
+  const std::size_t original_voxels = map.voxelCount();
+
+  TrajectoryEvaluator trajectory;
+  KeyFrameState state;
+  state.id = 4;
+  state.stamp = 100.0;
+  state.T_wi = Pose3d::Identity();
+  trajectory.setStates({state});
+  RawScan query = makeQueryScan();
+  query.points[0].p_l = Vector3d(0.31, 0.01, 2.02);
+
+  auto options = makeOptions(1);
+  options.max_point_to_plane_m = 0.03;
+  const auto all = map.associate({query}, trajectory, Pose3d::Identity(), TimeConfig(),
+                                 4, options);
+  ASSERT_EQ(all.size(), 1u);
+  EXPECT_NEAR(all[0].plane_point.y(), 0.01, 2e-3);
+
+  options.exclude_same_keyframe_references = true;
+  const auto independent = map.associate({query}, trajectory, Pose3d::Identity(), TimeConfig(),
+                                         4, options);
+  ASSERT_EQ(independent.size(), 1u);
+  EXPECT_NEAR(independent[0].plane_point.y(), 0.02, 2e-3);
+  EXPECT_GT(independent[0].plane_point.y(), all[0].plane_point.y() + 0.005);
+  EXPECT_EQ(map.pointCount(), original_points);
+  EXPECT_EQ(map.voxelCount(), original_voxels);
 }
 
 }  // namespace

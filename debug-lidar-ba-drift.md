@@ -67,7 +67,13 @@
 - r488：SciPy 独立 SE3 对齐复现 r473 的 initial/optimized/shared RMSE 到 <2e-15，排除自有 Umeyama 实现或评价选择错误。
 - 外参调用链复核：E 直接保存 `T_il`；Super-LIO 同口径使用 `R_LI,p_LI`。FAST-LIVO2 的 `setImuToLidarExtrinsic` 虽在内部求逆转置，但 `LIVMapper` 传入的是同一 `extrinsic_R/T`，因此 E 不需要再求逆。未发现新的外参符号 bug，未修改外参。
 - r483 旧 B-Lite 回放因缺失 `currentLidarInformationEv` 符号失败，无有效轨迹，不能作为证据。
-- **Status remains [OPEN]; R3 blocked.** 下一步检查逐扫描/逐 KF 残差贡献和冻结参考地图的跨扫描系统偏差，而非继续扫 parity、时间、杆臂或权重。
+- r489–r491：同 KF 参考点平均占 32%；默认关闭的同 KF 排除后，零偏移为 6.3830/6.4617 cm（independent/shared），`−0.08 s` 为 2.5740/2.7705 cm，不是稳定修复。
+- r492–r503：KF2/KF7 的修正方向可与 Leica 所需方向相反；距离、入射角、初始残差分组和平面质心漂移均未给出单一主因。r502 SciPy 解析梯度与 Ceres 一致，r506 A/A 四条 TUM 和 cost 逐值相同。dense 写回与最近 KF 因子残差 RMS 差约 0.285 cm，不是全部矛盾来源。
+- r506：固定 KF 旋转、只优化平移仍为零偏移 6.5828/6.6180 cm，`−0.08 s` 2.6870/2.7751 cm。该开关禁止与 IMU/视觉/光度/深度因子组合。
+- r507/r508：58–70 s 上下文、原 60–68 s 评价分别为零偏移 6.2159/6.2240 和 6.3047/6.3101 cm；`−0.08 s` 2.3931/2.4167 和 2.4572/2.4729 cm。仅 r507 单窗约 1.7 mm 改善，未跨窗验证，不能采用。
+- r509：训练/参考 parity 完全交叉仍恶化到 7.7238–8.8756 cm（零偏移）和 5.2768–5.6661 cm（−0.08 s），排除“查询点直接参与自身平面”作为唯一原因。
+- r497/r510：5 个 fresh run PCD 全部通过全量 source-order/source-key、有限 XYZ、100% 覆盖和零删除审计；最终 CTest 17/17。所有新增实验开关默认 false。
+- **Status remains [OPEN]; R3 blocked.** 不再继续无新结构假设的 parity、时间、杆臂、邻域或权重扫描；需要独立几何参考或经过验证的相对运动/IMU 约束。
 
 ## Final Evidence Gate
 - **Evidence Sources**: r382–r422 run JSON/CSV/TUM/PCD、r423 汇总与哈希、外部临时 Python 诊断脚本、CTest 15/15。

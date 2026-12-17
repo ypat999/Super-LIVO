@@ -77,3 +77,22 @@ TEST(PoseParameterization, PlusMatchesWorldLeft) {
   const Pose3d expected = applyWorldPerturbation(T, Eigen::Map<Eigen::Matrix<double, 6, 1>>(delta));
   EXPECT_TRUE(actual.matrix().isApprox(expected.matrix(), 1e-10));
 }
+
+TEST(PoseParameterization, TranslationOnlyPreservesQuaternionAndUpdatesPosition) {
+  double x[7], xp[7];
+  const Pose3d T = makePose(expSO3(Vector3d(0.1, 0.2, -0.1)), Vector3d(1, 2, 3));
+  poseToParameters(T, x);
+  TranslationOnlyPoseParameterization param;
+  const double delta[3] = {0.4, 0.5, -0.2};
+  ASSERT_TRUE(param.Plus(x, delta, xp));
+  for (int i = 0; i < 4; ++i) EXPECT_EQ(xp[i], x[i]);
+  EXPECT_NEAR(xp[4], 1.4, 1e-12);
+  EXPECT_NEAR(xp[5], 2.5, 1e-12);
+  EXPECT_NEAR(xp[6], 2.8, 1e-12);
+  EXPECT_EQ(param.LocalSize(), 3);
+  Eigen::Matrix<double, 7, 3, Eigen::RowMajor> J;
+  ASSERT_TRUE(param.ComputeJacobian(x, J.data()));
+  const Eigen::Matrix3d expected = Eigen::Matrix3d::Identity();
+  EXPECT_TRUE((J.block<3, 3>(4, 0).isApprox(expected)));
+  EXPECT_EQ(J.topRows<4>().norm(), 0.0);
+}

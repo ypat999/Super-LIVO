@@ -118,6 +118,13 @@ struct OptimizationConfig {
   // Minimum source-point range for plane association. Kept separate from the
   // reconstruction/PCD range so historical BA behavior remains reproducible.
   double plane_min_range_m{0.5};
+  // Experimental: exclude all reference points assigned to the query KF from
+  // plane fitting. This tests same-KF correlated self-reference, not spatial
+  // filtering or PCD downsampling.
+  bool plane_exclude_same_kf_references{false};
+  // Experimental diagnostic: preserve supplied LIO rotations and optimize only
+  // world translations for non-fixed KFs. Disabled by default.
+  bool lidar_translation_only{false};
   int lidar_point_stride{2};
   double plane_max_normal_sigma{0.1};
   double plane_max_distance_m{0.15};
@@ -147,6 +154,15 @@ struct OptimizationConfig {
   // training to scan_id%2==parity; other scans remain train=false evaluation
   // observations and never contribute planes or pose gradients.
   int lidar_train_scan_parity{-1};
+  // Optional independent reference-map parity. -1 keeps the historical rule
+  // (reference parity follows training parity); 0/1 selects only that parity
+  // for map building without changing which queries produce training factors.
+  int lidar_reference_scan_parity{-1};
+  // With an extended scan context, only scans whose header lies between the
+  // first and last optimized KF stamps produce training factors. Scans outside
+  // that span still contribute reference-map points. Default false preserves
+  // all-scan behavior.
+  bool lidar_train_only_keyframe_span{false};
   // Hold every keyframe pose fixed, for example when using an externally
   // estimated trajectory and refining only landmarks/map points. This is
   // independent of fix_first_pose and defaults to the original BA behavior.

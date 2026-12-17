@@ -81,6 +81,14 @@ BaReport LocalBundleAdjuster::optimize(const MappingConfig& config,
     report.message = "At least two keyframe states are required";
     return report;
   }
+  if (config.optimization.lidar_translation_only &&
+      (config.optimization.use_imu || config.optimization.use_visual ||
+       config.optimization.use_photometric || config.optimization.use_metric_depth_prior)) {
+    report.message =
+        "lidar_translation_only is a pure geometric experiment and cannot be "
+        "combined with IMU/visual/photometric/metric-depth factors";
+    return report;
+  }
   if (!calibration.camera.valid() && config.optimization.use_visual) {
     // LiDAR-only optimization remains valid; visual factors are simply omitted.
     report.message = "Camera intrinsics unavailable; visual factors disabled for this run. ";
@@ -103,8 +111,12 @@ BaReport LocalBundleAdjuster::optimize(const MappingConfig& config,
   std::vector<KfId> coverage_fixed_kfs;
   for (std::size_t k = 0; k < input->states.size(); ++k) {
     poseToParameters(input->states[k].T_wi, pose_params[k].data());
-    auto* parameterization = new WorldPoseParameterization();
-    pose_params_impl.push_back(parameterization);
+    ceres::LocalParameterization* parameterization =
+        config.optimization.lidar_translation_only
+            ? static_cast<ceres::LocalParameterization*>(new TranslationOnlyPoseParameterization())
+            : static_cast<ceres::LocalParameterization*>(new WorldPoseParameterization());
+    if (auto* world = dynamic_cast<WorldPoseParameterization*>(parameterization))
+      pose_params_impl.push_back(world);
     problem.AddParameterBlock(pose_params[k].data(), 7, parameterization);
     const bool low_lidar_coverage =
         config.optimization.min_lidar_kf_observations > 0 &&
@@ -468,9 +480,11 @@ BaReport LocalBundleAdjuster::optimize(const MappingConfig& config,
                                    ? std::numeric_limits<double>::quiet_NaN()
                                    : summary.iterations.back().gradient_norm;
 
-  report.covariance["definition"] =
-      "Ceres marginal inverse of the normal matrix for six-dimensional pose "
-      "tangent blocks in local order [rotation, translation]; fixed blocks excluded";
+  report.covariance["definition"] = config.optimization.lidar_translation_only
+      ? "Translation-only experiment: rotation degrees of freedom are fixed; "
+        "six-dimensional covariance export is unavailable and not reported"
+      : "Ceres marginal inverse of the normal matrix for six-dimensional pose "
+        "tangent blocks in local order [rotation, translation]; fixed blocks excluded";
   report.covariance["accuracy_meaning"] =
       "Optimization uncertainty under modeled noise, not independent ATE or proof of correctness";
   constexpr std::size_t kMaxCovariancePoses = 12;
@@ -481,7 +495,10 @@ BaReport LocalBundleAdjuster::optimize(const MappingConfig& config,
     covariance_blocks.push_back({pose_params[k].data(), pose_params[k].data()});
     covariance_indices.push_back(k);
   }
-  if (covariance_indices.empty()) {
+  if (config.optimization.lidar_translation_only) {
+    report.covariance["computed"] = false;
+    report.covariance["status"] = "skipped_translation_only_fixed_rotation";
+  } else if (covariance_indices.empty()) {
     report.covariance["computed"] = false;
     report.covariance["status"] = "all_pose_blocks_fixed";
   } else if (covariance_indices.size() > kMaxCovariancePoses) {

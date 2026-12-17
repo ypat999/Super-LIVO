@@ -67,12 +67,20 @@ TEST(Calibration, PlaneAssociationNeighborhoodAndRangeYamlAreRead) {
     out << "mapping_e:\n  optimization:\n"
            "    plane_neighborhood_voxels: 2\n"
            "    plane_min_range_m: 0\n"
+           "    plane_exclude_same_kf_references: true\n"
+           "    lidar_translation_only: true\n"
+           "    lidar_train_only_keyframe_span: true\n"
+           "    lidar_reference_scan_parity: 1\n"
            "    initial_pose_prior_sigma_m: 0.02\n";
   }
   const MappingConfig c = loadConfig(path);
   std::remove(path.c_str());
   EXPECT_EQ(c.optimization.plane_neighborhood_voxels, 2);
   EXPECT_DOUBLE_EQ(c.optimization.plane_min_range_m, 0.0);
+  EXPECT_TRUE(c.optimization.plane_exclude_same_kf_references);
+  EXPECT_TRUE(c.optimization.lidar_translation_only);
+  EXPECT_TRUE(c.optimization.lidar_train_only_keyframe_span);
+  EXPECT_EQ(c.optimization.lidar_reference_scan_parity, 1);
   EXPECT_DOUBLE_EQ(c.optimization.initial_pose_prior_sigma_m, 0.02);
   EXPECT_EQ(c.optimization.plane_neighbors, 20);
   EXPECT_EQ(c.reconstruction.rgb_voxel_size, 0.0);
