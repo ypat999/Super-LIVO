@@ -176,6 +176,19 @@
 - **PCD**：r518/r520 各 **1,310,720** 点，initial/optimized source order 和 scan/point/timestamp 一致、XYZ 有限、轨迹覆盖 100%，无降采样/空间去重/删除。
 - **Decision**：R3 仍 `blocked`。独立算法轨迹并不自动等于适合局部 BA 的独立真值；在缺少可靠时间同步、共同坐标和局部精度证据时，不能继续用其扫窗口或时移。后续若回到运动约束，必须先明确协方差/噪声来源；不得把任意 sigma 的正则项宣称为 LIO 物理量测。
 
+### r521–r523 评估升级：旋转区间 RPE、数据链路审计与重复运行聚合防护
+
+- **r521 归档**：`r521_independent_reference_evidence_sha256.json` 固化 79 项资产，CTest 17/17。本段仅评价已有轨迹/报告，不产生新 PCD。
+- **r522 bag 链路审计**：`inspect_bag.py` 增加 metadata/可选消息解码、`header.stamp` 与 bag-time 间隙/逆序审计及 offered/requested QoS 兼容性检查。真实 `eee_03` 全 bag：`/imu/imu` 解码 **70,475** 条，header 逆序 0、bag-time 逆序 0、无效 stamp 0，header 间隔中位约 **5.06 ms**、最大 **16.77 ms**（阈值 50 ms，超限 0）；`/os1_cloud_node1/points` 解码 **1,814** 条，逆序 0、超限 0。QoS offered 为空且未提供 requested profile，记为 `not_checked`；该审计证明 metadata 与时间序列结构，不等价于完整 QoS 匹配验收。结果 `r522_eee03_bag_continuity_qos.json`（`ok=true, strict_warnings_pass=true`）。
+- **r523 旋转区间 RPE 接入**：`evaluate_ntu_prism.py` 输出窗口级旋转 RPE（主 baseline `0.1 s`，IMU 陀螺积分参考；任一内部 IMU 间隔超过 `max_gap_s=0.05 s` 时拒绝整个区间而非跳过空洞），包含 median/RMS/P90 以及参考系 z 分量 yaw 同项统计；同时写入 `dataset`、`algorithm_id`、`run_context_config_sha256`、`reference_provenance`、`rotation_protocol`。旋转使用窗口内全部 dense TUM 状态（72），有效 pair 数 64，与位置 GT 关联子集不同；`gt_time_shift_s` 仅作用于位置 GT 查询，不作用于旋转 RPE。
+- **r523 真实 60–68 窗口（官方零偏移）**：r473 initial 位置 `n=72` 的 independent paired RMSE **6.3863 cm**、median 5.0395 cm、P95 13.7615 cm，optimized independent **6.5994 cm**（median 4.9783、P95 14.0399）、shared 初始对齐 **6.6177 cm**；旋转 64 pairs initial median/RMS/P90 **0.2844°/0.6273°/0.9887°**，optimized **0.2842°/0.6263°/0.9922°**；yaw（参考系 z）initial **0.0429°/0.1352°/0.1940°**，optimized **0.0475°/0.1350°/0.2000°**；IMU 区间 `{ok:64}`。零偏移/`−0.08 s` 报告分别见 `r523_r473_initial_60_68_zero_prism.json`、`r523_r473_initial_60_68_m080_prism.json`。
+- **固定 `−0.08 s` GT 查询敏感性**：位置 `n=70`，initial **2.4485 cm**、optimized **2.6868 cm**（shared 2.7337）；旋转结果与零偏移完全相同，因为该评估不使用 GT 时移。这仍是官方协议外的敏感性口径，不是时钟修复；两类结果必须分开引用。`r522_r473_initial_rot01.json` 为全段 1,376 状态诊断，不是 60–68 窗口证据，不得当作窗口结果。
+- **独立 FL2 参考对照的旋转口径**：r518 optimized 零偏移位置 **5.8273 cm**（shared 6.0553），rotation optimized median/RMS/P90 **0.2928°/0.6237°/0.9670°**、yaw **0.0448°/0.1329°/0.2098°**；r520 全局时移 optimized **6.7530 cm**（shared 7.5141），rotation **0.2809°/0.6246°/0.9872°**、yaw **0.0470°/0.1384°/0.1943°**。四组结果的旋转指标量级接近，说明旋转 RPE 不能代替位置客观评价，也未提供新的采用依据。
+- **重复运行聚合防护**：`aggregate_evaluation.py` 仅在 dataset、algorithm_id、`run_context_config_sha256`、bag、窗口、评价协议、GT 查询偏移、paired timestamps 与对齐语义一致时合并；缺失 `algorithm_id` 时以 `unidentified:<run>:<path>` 隔离，缺失 bag 等关键 provenance 时标记 `comparable_group=false`。rotation 数值按独立 arm 聚合（median/RMS/P90/yaw 与 n_pairs），不与位置指标混合。r523 四份不同算法/协议报告聚合为 4 组，`run_count` 均为 1，未伪造重复分布。
+- **验证**：新增 `test_evaluation_regression_gates.py` 共 **12 tests**（旋转 gap 拒绝、yaw P90、QoS 与逆序、聚合 provenance/算法隔离/旋转分布、窗口旋转与 CLI provenance），Release CTest **18/18**，`py_compile` 通过；日志 `r523_ctest.log`、`r523_unit_tests.log`。
+- **尚未实现（用户方向仍开放）**：`hf_theta`、`sep_cm` 地图分层指标与大扰动/多圈重访偏移、多数据集/跨场景 benchmark 矩阵、长序列 RSS 峰值/单帧与端到端延迟分位数/退出同步写入磁盘完整性的自动门禁尚未接入 E；当前没有真实测量或阈值，不能标记通过。
+- **Decision**：R3 仍 `blocked`。本轮只升级评估、审计与聚合防护，不改变默认算法路径、不宣称精度通过或优于 FAST-LIVO2。
+
 ## Checkpoint Status
 
 - AC-1/2/3/4/5/11/13: 构建、单元测试或真实运行证据已具备；AC-2 全 bag 确定性比对和 AC-13 新 run provenance 已于 r371–r374 补齐。AC-6 不在此列：多窗口稳定真实改善未证明，且新增独立参考结果均为负。

@@ -11,6 +11,7 @@ associated timestamps and the alignment is fitted independently per arm unless
 ``--shared-alignment-from initial`` is requested. No time shift is estimated.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -90,6 +91,77 @@ def public_result(result):
             if k not in ("timestamps", "error_vectors_gt_frame")}
 
 
+def _rotation_stats_payload(entry):
+    stats = (entry.get("imu") or {}).get("stats")
+    reference = "imu_integrated_gyro"
+    if stats is None:
+        stats = (entry.get("gt") or {}).get("stats")
+        reference = "gt_attitude"
+    if stats is None:
+        return None
+    return {
+        "reference": reference,
+        "n_pairs": int(stats["n"]),
+        "stats_deg": {
+            "median_deg": stats["med"],
+            "rms_deg": stats["rms"],
+            "p90_deg": stats["p90"],
+            "yaw_median_deg": stats["yaw_med"],
+            "yaw_rms_deg": stats["yaw_rms"],
+            "yaw_p90_deg": stats["yaw_p90"],
+        },
+        "yaw_component": stats["yaw_component"],
+    }
+
+
+def evaluate_rotation(label, tum, gt, imu, t0, t1, dts):
+    """Window-level interval rotation RPE on all in-window dense TUM states."""
+    selected = tum[(tum[:, 0] >= t0) & (tum[:, 0] <= t1)].copy()
+    out = {
+        "available": False,
+        "state_count_in_window": int(len(selected)),
+        "requested_baselines_s": [float(x) for x in dts],
+        "same_evaluation_window_as_position": True,
+        "uses_gt_associated_position_timestamps": False,
+        "note": ("Rotation RPE uses all in-window dense TUM states directly and is not "
+                 "restricted to the GT-position-associated subset; its pair count can "
+                 "differ from the position associated_count."),
+    }
+    if len(selected) < 2:
+        out["reason"] = "too few trajectory states in window"
+        return out
+    if imu is None and not ntu.gt_has_attitude(gt):
+        out["reason"] = "imu_unavailable_and_no_gt_attitude"
+        return out
+    _, report = ntu.rotation_interval_rpe(
+        label, selected, gt, imu, dts, return_report=True)
+    out["available"] = True
+    out["report"] = report
+    primary = None
+    for entry in report.get("baselines", []):
+        if abs(float(entry.get("target_dt_s", -1.0)) - 0.1) < 1e-9:
+            primary = entry
+            break
+    if primary is None and report.get("baselines"):
+        primary = report["baselines"][0]
+    if primary is None:
+        out["primary"] = {"available": False, "reason": "no baseline pairs"}
+        return out
+    stats = _rotation_stats_payload(primary)
+    imu_entry = primary.get("imu") or {}
+    out["primary_baseline_s"] = float(primary.get("target_dt_s"))
+    out["primary"] = {
+        "target_dt_s": float(primary.get("target_dt_s")),
+        "available": stats is not None,
+        "fit_constant_rotation_angle_deg": imu_entry.get(
+            "fit_constant_rotation_angle_deg"),
+        "unfitted_rms_deg": imu_entry.get("unfitted_rms_deg"),
+        "imu_integration": primary.get("imu_integration"),
+        "stats": stats,
+    }
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-dir", required=True)
@@ -102,6 +174,16 @@ def main():
                         help="optional absolute evaluation start for frozen replay runs")
     parser.add_argument("--t1", type=float, default=None,
                         help="optional absolute evaluation end for frozen replay runs")
+    parser.add_argument("--imu-bag", default="",
+                        help="IMU bag path; defaults to run_context.json bag")
+    parser.add_argument("--imu-topic", default="/imu/imu")
+    parser.add_argument("--rot-dt", default="0.1",
+                        help="interval rotation RPE baselines in seconds (comma separated)")
+    parser.add_argument("--skip-rotation", action="store_true")
+    parser.add_argument("--dataset", default="",
+                        help="dataset id for repeat grouping; defaults to run_context dataset or GT parent")
+    parser.add_argument("--algorithm-id", default="",
+                        help="experiment/algorithm variant id for repeat grouping; defaults to run_context or run name")
     args = parser.parse_args()
     run = Path(args.run_dir)
     context = json.loads((run / "evaluation/run_context.json").read_text(encoding="utf-8"))
@@ -158,9 +240,106 @@ def main():
             "R_row_major": R.tolist(),
             "t_m": translation.tolist(),
         }
+    rotation_results = {}
+    rot_dts = [float(v) for v in args.rot_dt.split(",") if v.strip()]
+    imu_bag = args.imu_bag or context.get("bag") or ""
+    imu = None
+    imu_error = None
+    if not args.skip_rotation and imu_bag:
+        try:
+            imu = ntu.load_imu(imu_bag, args.imu_topic)
+        except Exception as exc:  # bag missing/unreadable is reported, not hidden
+            imu_error = f"{type(exc).__name__}: {exc}"
+    if not args.skip_rotation:
+        rotation_results["initial"] = evaluate_rotation(
+            f"{run.name} initial window rotation RPE",
+            initial, gt, imu, t0, t1, rot_dts)
+        rotation_results["optimized"] = evaluate_rotation(
+            f"{run.name} optimized window rotation RPE",
+            optimized, gt, imu, t0, t1, rot_dts)
+        for arm_name, arm_key in (("initial", "initial_independent_alignment"),
+                                  ("optimized", "optimized_independent_alignment")):
+            if arm_name in rotation_results:
+                rotation_results[arm_name]["position_associated_count_same_arm"] = (
+                    results[arm_key]["associated_count"])
+    primary_baseline = None
+    if rot_dts:
+        primary_baseline = 0.1 if any(abs(v - 0.1) < 1e-9 for v in rot_dts) else rot_dts[0]
+    rotation_protocol = {
+        "metric": "interval rotation RPE vs integrated gyro at fixed baselines",
+        "primary_baseline_s": primary_baseline,
+        "baselines_s": rot_dts,
+        "pair_selection": "pairs_at_dt relative tolerance 0.3*dt; same as tools/odom_vs_gt.py",
+        "imu_bag": imu_bag or None,
+        "imu_topic": args.imu_topic,
+        "imu_loaded": imu is not None,
+        "imu_load_error": imu_error,
+        "imu_sample_count": int(len(imu)) if imu is not None else None,
+        "imu_integrity": "reject the whole interval if any internal gyro gap exceeds 0.05 s",
+        "gt_attitude_available": bool(ntu.gt_has_attitude(gt)),
+        "gt_time_shift_applies_to_rotation": False,
+        "gt_time_shift_note": (
+            "gt_time_shift_s only shifts position GT lookup. NTU GT has no attitude; "
+            "rotation RPE does not use the shifted GT query."),
+        "required_statistics_deg": [
+            "median_deg", "rms_deg", "p90_deg",
+            "yaw_median_deg", "yaw_rms_deg", "yaw_p90_deg"],
+        "yaw_semantics": (
+            "absolute reference-frame z component of the fitted interval "
+            "rotation-error log; not world-frame heading"),
+        "window_s": {"t0": t0, "t1": t1},
+        "skipped": bool(args.skip_rotation),
+        "position_vs_rotation_note": (
+            "Position metrics use paired GT-associated timestamps; rotation metrics "
+            "use all in-window dense TUM states and do not require GT association."),
+    }
+    dataset = args.dataset or context.get("dataset") or ""
+    if dataset:
+        dataset_source = "cli" if args.dataset else "run_context"
+    else:
+        dataset = Path(args.gt).resolve().parent.name or "unspecified_dataset"
+        dataset_source = "gt_path_parent"
+    algorithm_id = (args.algorithm_id or context.get("algorithm_id")
+                    or context.get("variant_id") or run.name)
+    if args.algorithm_id:
+        algorithm_id_source = "cli"
+    elif context.get("algorithm_id"):
+        algorithm_id_source = "run_context_algorithm_id"
+    elif context.get("variant_id"):
+        algorithm_id_source = "run_context_variant_id"
+    else:
+        algorithm_id_source = "run_name"
+    config_payload = {key: context.get(key) for key in
+                      ("configuration", "factor_switches",
+                       "camera_preprocessing", "frozen_ablation")}
+    config_sha256 = hashlib.sha256(json.dumps(
+        config_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    reference = context.get("reference_trajectory")
+    if isinstance(reference, dict):
+        reference_provenance = {
+            "enabled": bool(reference.get("enabled", True)),
+            "source_path": reference.get("source_path"),
+            "mode": reference.get("mode"),
+        }
+    else:
+        reference_provenance = {
+            "enabled": bool(reference),
+            "source_path": reference if isinstance(reference, str) else None,
+            "mode": None,
+        }
     summary = {
         "schema": "e_ntu_local_paired_prism/v1",
         "run": run.name,
+        "dataset": dataset,
+        "dataset_source": dataset_source,
+        "algorithm_id": algorithm_id,
+        "algorithm_id_source": algorithm_id_source,
+        "run_context_config_sha256": config_sha256,
+        "reference_provenance": reference_provenance,
+        "bag": context.get("bag"),
+        "initial_tum": context.get("initial_tum"),
+        "reference_trajectory": reference,
         "gt_path": str(Path(args.gt).resolve()),
         "estimated_trajectory_source": "E initial/optimized dense TUM; initial is same-bag Super-LIO",
         "time_shift_applied_s": args.gt_time_shift_s,
@@ -177,6 +356,8 @@ def main():
         "window": {"t0": t0, "t1": t1, "padding_s": args.padding_s,
                     "source": window_source},
         "results": results,
+        "rotation_protocol": rotation_protocol,
+        "rotation_results": rotation_results,
         "delta_optimized_minus_initial_independent_alignment_rmse_m": (
             results["optimized_independent_alignment"]["rmse_m"] -
             results["initial_independent_alignment"]["rmse_m"]),

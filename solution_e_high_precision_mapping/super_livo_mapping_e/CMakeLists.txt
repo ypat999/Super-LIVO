@@ -109,6 +109,11 @@ if(BUILD_TESTING)
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ntu_prism.py)
     set_tests_properties(test_ntu_prism_py PROPERTIES
       ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/scripts")
+    add_test(NAME test_evaluation_regression_gates_py
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_evaluation_regression_gates.py)
+    set_tests_properties(test_evaluation_regression_gates_py PROPERTIES
+      ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/scripts")
   endif()
 endif()
 

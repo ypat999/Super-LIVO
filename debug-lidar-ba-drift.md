@@ -82,6 +82,11 @@
 - r519/r520：角速度估计没有跨窗一致时移；只应用全序列单一 +0.0265896 s 后，零偏移为 6.7530/7.5141 cm，−0.08 s 为 4.4936/5.6089 cm，停止该分支。r518/r520 全量 PCD 审计通过，最终 CTest 17/17。
 - **Status remains [OPEN]; R3 blocked.** 不再继续无新结构假设的 parity、时间、杆臂、邻域、上下文、参考轨迹时移或权重扫描；若加入相邻 KF 运动约束，必须先说明噪声/协方差来源并跨窗验证，不能把任意 sigma 当作物理 LIO 量测。
 
+- r522：`inspect_bag.py` 审计真实 eee_03 全 bag。`/imu/imu` 70,475 条解码、header 最大间隔 16.77 ms（阈值 50 ms，超限 0）、header/bag-time 逆序 0、无效 stamp 0；`/os1_cloud_node1/points` 1,814 条、逆序 0、超限 0。QoS offered 为空且未提供 requested profile，为 `not_checked`，不等价完整 QoS 验收。`r522_r473_initial_rot01.json` 是全段 1,376 状态诊断，不是 60–68 窗口结果。
+- r523：窗口级旋转区间 RPE 接入 `evaluate_ntu_prism.py`（0.1 s baseline、IMU 陀螺积分参考、gap >0.05 s 拒绝整段）。60–68 官方零偏移：位置 `n=72` initial **6.3863→optimized 6.5994 cm**（shared 6.6177）；旋转 64 pairs initial median/RMS/P90 **0.2844°/0.6273°/0.9887°**、optimized **0.2842°/0.6263°/0.9922°**；yaw initial **0.0429°/0.1352°/0.1940°**、optimized **0.0475°/0.1350°/0.2000°**；IMU 64/64 ok。固定 `−0.08 s` 敏感性位置 `n=70`、**2.4485→2.6868 cm**（shared 2.7337），旋转值相同（不使用 GT 时移）。
+- r523：FL2 参考对照旋转口径 r518 optimized **0.2928°/0.6237°/0.9670°**（位置 5.8273 cm）、r520 **0.2809°/0.6246°/0.9872°**（位置 6.7530 cm）。旋转指标量级接近，不能替代位置评价或形成采用依据。
+- r523：`aggregate_evaluation.py` 强制 dataset/algorithm_id/config sha/bag/window/protocol/GT shift/paired timestamps 一致才聚合，缺失 algorithm_id 单独隔离、缺关键 provenance 标 `comparable_group=false`；rotation 与位置按 arm 分开聚合。四份报告聚合为 4 组、每组 run_count=1，未伪造重复分布。12 个 Python 回归测试、Release CTest 18/18、`py_compile` 通过。地图 `hf_theta`/`sep_cm` 分层、跨数据集矩阵、RSS/延迟/落盘门禁尚未接入，当前无真实测量，不得标记通过；R3 仍 blocked。
+
 ## Final Evidence Gate
 - **Evidence Sources**: r382–r422 run JSON/CSV/TUM/PCD、r423 汇总与哈希、外部临时 Python 诊断脚本、CTest 15/15。
 - **progress_status**: analyzed

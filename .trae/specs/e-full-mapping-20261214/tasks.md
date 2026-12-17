@@ -2,7 +2,18 @@
 
 > 实施顺序遵循依赖关系。每个任务都必须带测试和证据；真实数据收益不作为代码任务完成的唯一前提，但不得把未运行标成通过。
 
-## 当前状态（r520，2026-12-17，最新；优先于以下历史摘要）
+## 当前状态（r523，2026-12-17，最新；优先于以下历史摘要）
+
+- **R3 仍 blocked（r521–r523 复核）。** 本轮只升级评估/审计/聚合防护，默认算法、外参、时间与因子配置均未改变；没有宣称精度通过或优于 FAST-LIVO2。仅评价已有轨迹与报告，不产生新 PCD。
+- **r522 bag 链路审计**：`inspect_bag.py` 增加 metadata/可选消息解码、`header.stamp` 与 bag-time 间隔/逆序、offered/requested QoS 兼容性审计。真实 `eee_03` 全 bag：`/imu/imu` 70,475 条解码、header 最大间隔 16.77 ms（阈值 50 ms，超限 0）、逆序 0、无效 stamp 0；`/os1_cloud_node1/points` 1,814 条、逆序 0、超限 0。QoS offered 为空且未提供 requested profile，记为 `not_checked`，不能当作完整 QoS 验收。结果 `ntu/evaluation/r522_eee03_bag_continuity_qos.json`（`ok=true`）。
+- **r523 旋转区间 RPE**：`evaluate_ntu_prism.py` 新增窗口级旋转 RPE（主 baseline `0.1 s`、IMU 陀螺积分参考、内部 gap >0.05 s 拒绝整段），输出 median/RMS/P90 与参考系 z 分量 yaw；并补充 dataset、algorithm_id、config sha、reference provenance、rotation protocol 字段。旋转使用窗口内全部 dense TUM 状态（72），有效 pair 64，与位置 GT 关联数不同；`gt_time_shift_s` 不作用于旋转。
+- **r523 真实 60–68 窗口**：r473 initial 位置 `n=72` independent RMSE **6.3863 cm**、optimized **6.5994 cm**、shared **6.6177 cm**（零偏移）；rotation initial median/RMS/P90 **0.2844°/0.6273°/0.9887°**、optimized **0.2842°/0.6263°/0.9922°**，yaw initial **0.0429°/0.1352°/0.1940°**、optimized **0.0475°/0.1350°/0.2000°**，IMU 64/64 ok。固定 `−0.08 s` GT 查询敏感性位置 `n=70`、**2.4485→2.6868 cm**（shared 2.7337），旋转数值与零偏移相同。`r522_r473_initial_rot01.json` 为全段 1,376 状态诊断，不能当窗口证据。
+- **r518/r520 FL2 参考旋转口径**：r518 optimized 零偏移位置 **5.8273 cm**（shared 6.0553）、rotation **0.2928°/0.6237°/0.9670°**；r520 optimized **6.7530 cm**（shared 7.5141）、rotation **0.2809°/0.6246°/0.9872°**。旋转指标量级相近，不能替代位置评价，也未带来采用依据。
+- **重复运行聚合防护**：`aggregate_evaluation.py` 要求 dataset/algorithm_id/config sha/bag/window/protocol/GT shift/paired timestamps/alignment 一致才合并，缺失 algorithm_id 以 `unidentified:<run>:<path>` 隔离，缺关键 provenance 时 `comparable_group=false`；rotation 指标按 arm 独立聚合。r523 四份报告聚合为 4 组、`run_count` 均为 1，未伪造重复分布。
+- **验证（r523）**：`test_evaluation_regression_gates.py` **12 tests** 通过，Release CTest **18/18**，`py_compile` 通过；日志 `ntu/evaluation/r523_ctest.log`、`r523_unit_tests.log`，聚合与报告 `r523_repeated_distributions.json` 及四份 `r523_*_prism.json`。
+- **尚未实现（用户方向仍开放）**：`hf_theta`/`sep_cm` 地图分层指标与大扰动/多圈重访偏移、多数据集/跨场景 benchmark 矩阵、长序列 RSS 峰值/单帧与端到端延迟分位数/退出同步写入磁盘完整性自动门禁尚未接入 E；当前无真实测量，不得标记通过。
+
+### r520 历史状态
 
 - **R3 仍 blocked。** r459–r468 没有找到可稳定采用的 BA 修复：原点转换只改善特定评价口径下的初始轨迹；开启连续 LiDAR BA 后五窗中四窗变差。官方零偏移与固定 `−0.08 s` GT 查询敏感性必须分开报告，不能宣称精度通过或超越 FAST-LIVO2。
 - **r460 时间/姿态/杆臂核查**：原始 `/imu/imu` 与 `/os1_cloud_node1/imu` 陀螺角速率范数最佳差约 `−0.004 s`，node1/node2 约 `+0.002 s`，不支持 80 ms 传感器间固定时钟偏差。`−0.08 s` 仍只是非官方敏感性查询偏移。全段自由时移+杆臂拟合可降到约 2.82 cm，但参数由 Leica 拟合且逐窗不稳定，只能作诊断，不能作为独立标定或逐窗调参依据。姿态常值对齐后残差中位约 0.64–1.30°，用 AHRS 姿态替换棱镜杆臂姿态没有稳定改善。官方评价器已逐行核对：无自动时移、scale=1 SE3、GT 括号关联和 `R*b` 杆臂补偿；GT CSV 与 bag 内 Leica 一致。
