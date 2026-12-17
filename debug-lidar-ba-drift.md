@@ -62,7 +62,12 @@
 - r476–r478：负的 TUM–IMU 角运动时移受转角幅值差污染；LIO 相对转角幅值约为陀螺积分的 0.85–0.94。r477 的方向匹配显示 header 后第一个 TUM 中位 +97.24 ms，符合 scan-end，而非提前一帧。r481 的逐窗杆臂增量近零，官方棱镜向量逐值一致。上述方向均不能作为 80 ms 时钟或错误杆臂修复依据。
 - r471：168 份历史 JSON 的 630 个路径字符串仍引用已清理 PCD；数值证据保留，原始 payload 需重跑恢复。
 - 当前 Release CTest 17/17；R3 仍未通过，下一步应检查参考地图/平面残差与独立几何真值之间的结构性偏差。
-- **Status remains [OPEN]; R3 blocked.**
+- r484/r485：严格 parity0/1 单独训练仍分别把零偏移 RMSE 推到 8.5986/8.3280 cm，`−0.08 s` 推到 5.3701/6.5864 cm；PCD source-order 全通过但点位移达分米级，最大数米。parity 不是修复。
+- r487：由 r473 全量 initial PCD 离线重建的平面法向/质心与冻结观测一致（最大差 9.35e-6 / 4.31e-7 m）；所有曲率 ≤0.0238，曲率与残差相关系数 −0.014。没有证据支持混合体素墙面是主因。最弱法向方向约 `[0.139,-0.990,0.012]`，存在方向可观测性不足，但不能单独解释所有窗口和方向。
+- r488：SciPy 独立 SE3 对齐复现 r473 的 initial/optimized/shared RMSE 到 <2e-15，排除自有 Umeyama 实现或评价选择错误。
+- 外参调用链复核：E 直接保存 `T_il`；Super-LIO 同口径使用 `R_LI,p_LI`。FAST-LIVO2 的 `setImuToLidarExtrinsic` 虽在内部求逆转置，但 `LIVMapper` 传入的是同一 `extrinsic_R/T`，因此 E 不需要再求逆。未发现新的外参符号 bug，未修改外参。
+- r483 旧 B-Lite 回放因缺失 `currentLidarInformationEv` 符号失败，无有效轨迹，不能作为证据。
+- **Status remains [OPEN]; R3 blocked.** 下一步检查逐扫描/逐 KF 残差贡献和冻结参考地图的跨扫描系统偏差，而非继续扫 parity、时间、杆臂或权重。
 
 ## Final Evidence Gate
 - **Evidence Sources**: r382–r422 run JSON/CSV/TUM/PCD、r423 汇总与哈希、外部临时 Python 诊断脚本、CTest 15/15。

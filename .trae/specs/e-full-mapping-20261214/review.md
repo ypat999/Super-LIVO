@@ -136,6 +136,15 @@
 - **验证边界**：当前源码未改，正确 ROS 环境下 CTest 17/17。尝试用旧 B-Lite 可执行文件链接当前 `liblio.so` 做短回放失败，未产生有效新轨迹；因此没有把该失败用于时间或精度结论。
 - **Decision**：R3 仍 `blocked`。后续若继续算法修复，应围绕“为什么低平面残差的修正方向不改善独立轨迹”设计结构实验，而不是继续扫时间、杆臂、先验或权重；任何新候选仍须预先固定五窗和留出规则。
 
+### r483–r488 严格 parity 负结果、平面质量与评价/外参排除
+
+- **严格扫描 parity**：r484 在 60–68、最近 KF、无视觉、原点转换和相同 9 KF/30 次迭代下分别只训练 parity0/1。Ceres LiDAR residual 为 **244/189**，cost **11.4619→8.6791**、**8.0431→5.5902**；独立 Leica 分别恶化到 **8.5986/8.3280 cm（零偏移）**和 **5.3701/6.5864 cm（−0.08 s）**，shared 为 **8.9487/9.5492 cm** 与 **5.9958/8.1784 cm**。r485 对 r473 和两组 parity 的 6 份 PCD 全部通过 source-order/source-key、有限 XYZ、轨迹覆盖和零删除审计，每份 **1,310,720** 点；但 parity0/1 平均点位移约 **0.116/0.123 m**，最大约 **6.65/3.18 m**。严格留出没有救回精度，不能采用该路线。
+- **平面质量**：r487 从 r473 全量 initial PCD 重建查询体素并排除当前 `scan_id`，1,016 条观测的法向与冻结记录最大差 **9.35e-6**、质心最大差 **4.31e-7 m**，证明冻结平面与 initial 点云一致。曲率范围约 **1.12e-6–2.38e-2**，全部低于默认 0.08；曲率与初始绝对点面残差相关系数仅 **−0.014**。因此当前证据不支持“大量墙角混合面导致 BA 恶化”，但不排除地图冻结、跨扫描偏置或错误运动归属。
+- **评价复核**：r488 使用 SciPy `Rotation.align_vectors` 和官方 GT 关联独立复算 r473，initial/optimized/shared RMSE 为 **6.386302/6.599429/6.617735 cm**，与报告差 <`2e-15`；Leica 计算不是矛盾来源。
+- **外参方向**：E `loadCalibration` 将 `extrinsic_R/T` 直接构成 `T_il`（LiDAR→IMU），Super-LIO 的 `apply_lidar_imu=true` 路径也按 `p_imu=R_LI*p_lidar+t_LI` 使用。FAST-LIVO2 `LIVMapper.cpp:361–401` 传入同一 `extrinsic_R/T`，而 `vio.cpp:207–211` 在 `setImuToLidarExtrinsic` 内转成 `Rli=R^T, Pli=-R^T t`；这是 setter 内部的 IMU→LiDAR 表示，不要求 E 再求逆。r347 的 R=I、t=`[-0.050,0,0.055]`。未发现新的双倍/反向杆臂错误，也未据此修改任何外参或重跑 Leica 调参。
+- **无效回放**：r483 最后一次旧 B-Lite 回放仅产生 `undefined symbol: currentLidarInformationEv`，没有有效轨迹；与此前失败一样不得用于时间、外参或精度结论。
+- **Decision**：R3 仍 `blocked`，本轮无 C++ 改动。停止无新结构假设的 parity/权重/时间/杆臂扫描；下一步应量化逐扫描/逐 KF 残差贡献和参考地图的跨扫描系统偏差，检验“向冻结自建地图配准”的模型偏差。任何候选仍须使用预声明五窗、双时间口径、independent/shared 对齐及全量 PCD 审计。
+
 ## Checkpoint Status
 
 - AC-1/2/3/4/5/11/13: 构建、单元测试或真实运行证据已具备；AC-2 全 bag 确定性比对和 AC-13 新 run provenance 已于 r371–r374 补齐。AC-6 不在此列：多窗口稳定真实改善未证明，且新增独立参考结果均为负。
