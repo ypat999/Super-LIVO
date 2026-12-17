@@ -156,6 +156,15 @@
 - **PCD/测试**：r497 与 r510 审计 r491、r507、r508、r509 共 5 个 fresh run；r491/r509 每份 **1,310,720** 点，r507/r508 每份 **1,966,080** 点，全部 source order/key 一致、XYZ 有限、轨迹覆盖 100%、`voxel_downsample=0`、`spatial_dedup=false`、删除 0 点。r506 是冻结数值回放，不产生新原始 PCD。最终 Release **CTest 17/17**；新增参数化、calibration 和 frozen round-trip 覆盖。
 - **Decision**：R3 仍 `blocked`，所有新开关默认 false。证据不支持继续通过 parity、固定旋转、扩大邻域/上下文或权重扫参宣称修复；下一步若继续，应引入独立于当前 LIO 自建地图的几何约束或可验证的相对运动/IMU 模型，并先在预声明窗口做非 Leica 残差与跨窗口检验。
 
+### r512–r515 当前 IMU 复验与五窗扩展上下文
+
+- **r512 IMU**：直接复用 r473 的同一冻结 LiDAR 观测、初始速度差分和默认 IMU 噪声，只打开 `use_imu`；实际 **1016 LiDAR + 8 IMU residual**，迭代 10 次，cost **403.87248→105.88769**。零偏移 optimized independent/shared 为 **6.0369/6.1465 cm**（initial 6.3863），`−0.08 s` 为 **2.6856/2.9381 cm**（initial 2.4485）。这是混合且依赖时间口径的结果，不能宣称 IMU 修复或采用；仍未完成零偏/预积分独立验收。冻结数值回放不产生新 PCD。
+- **r513/r514 预声明五窗**：为避免 r466 continuous 与 r473 nearest 混用，40/80/100/120 各补跑 8 s nearest 基线及前后各 2 s、共 12 s 上下文；KF 时间直接取对应原 8 s 轨迹，60/68 复用 r473/r507。评价仍是原五窗，零偏移与固定 `−0.08 s` 分开，报告 `r514_nearest_context_five_window_summary.json`。
+- **相对同因子 nearest 基线**：context−base 的 optimized independent RMSE（mm，零偏移/−0.08 s）为 40 **−0.565/−0.441**、60 **−3.835/−2.937**、80 **−1.499/−1.232**、100 **−1.088/−0.012**、120 **+0.838/+1.598**。扩展上下文在多数窗口降低了相对本组基线的误差，但 120–128 反向。
+- **相对原始 Super-LIO 初值**：nearest 基线五窗全部恶化，零偏移/−0.08 s 平均增量 **+1.247/+1.158 mm**。context 的零偏移增量为 **+0.493/−1.704/+0.332/−0.945/+1.909 mm**，平均 **+0.017 mm**、2/5 改善；`−0.08 s` 为 **+0.644/−0.553/+0.168/+0.198/+2.311 mm**，平均 **+0.553 mm**、1/5 改善。shared-initial 也没有跨窗稳定收益。因此 r507 的单窗约 1.7 mm 不是可泛化修复，不更改默认上下文。
+- **r515 PCD**：r513/r514 的 8 个 fresh run 均保留全量源点；40/80/100/120 基线分别 **1,327,104 / 1,310,720 / 1,310,720 / 1,294,336**，context 均 **1,966,080**。initial/optimized 的 source order、`scan_id/point_id/timestamp` 全部一致，XYZ 有限、轨迹覆盖 100%，`voxel_downsample=0`、`rgb_voxel_size=0`、`spatial_dedup=false`、审计删除 0。汇总 `r515_five_window_pcd_audit_summary.json`。
+- **Decision**：R3 仍 `blocked`。不再按窗口选择上下文或扫正则；独立参考轨迹/地图是下一结构方向，任何来自其他算法的初值都必须单独记录原点、时间和算法来源，不得与 Super-LIO 初始评价混为同一基线。
+
 ## Checkpoint Status
 
 - AC-1/2/3/4/5/11/13: 构建、单元测试或真实运行证据已具备；AC-2 全 bag 确定性比对和 AC-13 新 run provenance 已于 r371–r374 补齐。AC-6 不在此列：多窗口稳定真实改善未证明，且新增独立参考结果均为负。
