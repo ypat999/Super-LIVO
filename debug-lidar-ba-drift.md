@@ -57,6 +57,11 @@
 - r469：`readTum` 仅在输入声明为 LiDAR 原点时右乘 `T_il^-1`；`initial_dense.tum`/`optimized_dense.tum` 由默认 `writeTum(..., false, ...)` 写为 IMU 原点，`initial_lidar.tum`/`optimized_lidar.tum` 才右乘 `T_il`。评价路径没有二次转换。
 - r470：受保护复核后实际删除 330 个旧 PCD、231 个普通日志，释放 21,854,650,442 B；r457 35 项资产和三个关键交付仍在。被删 PCD 对应的历史数值报告保留，但原始 payload 需重跑恢复；r463/r466 新 PCD 的完整 source-order 审计仍待完成。
 - 下一步不再无目标扫权重：在实际位姿和 `q_a0/q_b0` 上做残差/有限差分与写出轨迹一致性检查，核查 `WorldPoseParameterization`、冻结平面坐标及当前扫描是否污染参考地图，并隔离单 KF 与连续 blend。
+- r472：r463/r466 五组 PCD 全部通过 source-order/source-key、有限 XYZ 和 100% 轨迹覆盖审计，零降采样/去重；这不代表地图或轨迹精度通过。
+- r473：最近 KF 对照在 60–68 为 6.3863→6.5994 cm（零偏移）、2.4485→2.6868 cm（−0.08 s），比 continuous 更差。独立复算初始/最终 Huber cost 分别为 46.5378619163/43.3401463193，与 Ceres 一致；optimized TUM 可精确复现最终 cost。World-left 更新、自动微分因子和 dense 写回未发现不一致。
+- r476–r478：负的 TUM–IMU 角运动时移受转角幅值差污染；LIO 相对转角幅值约为陀螺积分的 0.85–0.94。r477 的方向匹配显示 header 后第一个 TUM 中位 +97.24 ms，符合 scan-end，而非提前一帧。r481 的逐窗杆臂增量近零，官方棱镜向量逐值一致。上述方向均不能作为 80 ms 时钟或错误杆臂修复依据。
+- r471：168 份历史 JSON 的 630 个路径字符串仍引用已清理 PCD；数值证据保留，原始 payload 需重跑恢复。
+- 当前 Release CTest 17/17；R3 仍未通过，下一步应检查参考地图/平面残差与独立几何真值之间的结构性偏差。
 - **Status remains [OPEN]; R3 blocked.**
 
 ## Final Evidence Gate
