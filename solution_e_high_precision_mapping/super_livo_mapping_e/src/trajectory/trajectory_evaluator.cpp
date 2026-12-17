@@ -109,6 +109,67 @@ Pose3d TrajectoryEvaluator::queryOrIdentity(Timestamp t) const {
   return T;
 }
 
+KeyframeTrajectoryAlignment alignReferenceTrajectoryToKeyframes(
+    std::vector<KeyFrameState>* reference,
+    const std::vector<KeyFrameState>& query_keyframes) {
+  if (reference == nullptr || reference->empty())
+    throw std::runtime_error("Empty reference trajectory");
+  if (query_keyframes.size() < 3)
+    throw std::runtime_error("Reference alignment requires at least three query KFs");
+  TrajectoryEvaluator evaluator(*reference);
+  std::vector<Pose3d> source_poses;
+  std::vector<Vector3d> target_positions;
+  for (const auto& kf : query_keyframes) {
+    Pose3d T;
+    if (evaluator.query(kf.stamp, &T) != TrajectoryQueryStatus::kOk)
+      throw std::runtime_error("Reference trajectory cannot cover query KF at t=" +
+                               std::to_string(kf.stamp));
+    source_poses.push_back(T);
+    target_positions.push_back(kf.T_wi.translation());
+  }
+  Vector3d source_mean = Vector3d::Zero();
+  Vector3d target_mean = Vector3d::Zero();
+  for (std::size_t i = 0; i < source_poses.size(); ++i) {
+    source_mean += source_poses[i].translation();
+    target_mean += target_positions[i];
+  }
+  const double count = static_cast<double>(source_poses.size());
+  source_mean /= count;
+  target_mean /= count;
+  Matrix3d covariance = Matrix3d::Zero();
+  for (std::size_t i = 0; i < source_poses.size(); ++i) {
+    covariance += (target_positions[i] - target_mean) *
+                  (source_poses[i].translation() - source_mean).transpose();
+  }
+  Eigen::JacobiSVD<Matrix3d> svd(covariance, Eigen::ComputeFullU | Eigen::ComputeFullV);
+  Matrix3d U = svd.matrixU();
+  Matrix3d V = svd.matrixV();
+  Matrix3d correction = Matrix3d::Identity();
+  if ((U * V.transpose()).determinant() < 0.0) correction(2, 2) = -1.0;
+  KeyframeTrajectoryAlignment result;
+  result.rotation = U * correction * V.transpose();
+  result.translation = target_mean - result.rotation * source_mean;
+  result.matched_keyframes = source_poses.size();
+  result.time_start_s = query_keyframes.front().stamp;
+  result.time_end_s = query_keyframes.back().stamp;
+  double squared_error = 0.0;
+  for (std::size_t i = 0; i < source_poses.size(); ++i) {
+    const double error = (result.rotation * source_poses[i].translation() +
+                          result.translation - target_positions[i]).norm();
+    squared_error += error * error;
+    result.fit_max_error_m = std::max(result.fit_max_error_m, error);
+  }
+  result.fit_rmse_m = std::sqrt(squared_error / count);
+  for (auto& state : *reference) {
+    // Evaluate into a local pose before assignment: direct Eigen product
+    // write-back into the same translation/rotation storage may alias.
+    const Pose3d original = state.T_wi;
+    state.T_wi = makePose(result.rotation * original.linear(),
+                          result.rotation * original.translation() + result.translation);
+  }
+  return result;
+}
+
 bool readTum(const std::string& path, std::vector<KeyFrameState>* states,
              TumReadReport* report, const TumIoOptions& options) {
   if (states == nullptr) return false;

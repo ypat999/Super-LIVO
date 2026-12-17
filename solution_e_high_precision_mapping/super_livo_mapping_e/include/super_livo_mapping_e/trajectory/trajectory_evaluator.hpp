@@ -64,6 +64,24 @@ struct TumReadReport {
   std::size_t duplicates{0};
 };
 
+struct KeyframeTrajectoryAlignment {
+  Matrix3d rotation{Matrix3d::Identity()};
+  Vector3d translation{Vector3d::Zero()};
+  double fit_rmse_m{0.0};
+  double fit_max_error_m{0.0};
+  std::size_t matched_keyframes{0};
+  double time_start_s{0.0};
+  double time_end_s{0.0};
+};
+
+// Aligns a map-building trajectory to the query KFs using only their positions
+// at identical KF timestamps and fixed scale 1. On success, rewrites every
+// reference state into the query world frame. This is not Leica alignment and
+// must not be used to change the optimized query trajectory.
+KeyframeTrajectoryAlignment alignReferenceTrajectoryToKeyframes(
+    std::vector<KeyFrameState>* reference,
+    const std::vector<KeyFrameState>& query_keyframes);
+
 bool readTum(const std::string& path, std::vector<KeyFrameState>* states,
              TumReadReport* report = nullptr, const TumIoOptions& options = {});
 bool writeTum(const std::string& path, const std::vector<KeyFrameState>& states,

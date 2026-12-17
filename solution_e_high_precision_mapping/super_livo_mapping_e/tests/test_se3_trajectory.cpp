@@ -30,6 +30,54 @@ TEST(SE3, WorldPerturbationTranslationOnly) {
   EXPECT_TRUE(U.translation().isApprox(T.translation() + dx.tail<3>(), 1e-12));
 }
 
+TEST(Trajectory, ReferenceAlignmentUsesWindowKfPositionsAndPreservesQuery) {
+  const Matrix3d R = expSO3(Vector3d(0.15, -0.08, 0.31));
+  const Vector3d t(4.0, -2.0, 0.7);
+  std::vector<KeyFrameState> query;
+  std::vector<KeyFrameState> reference;
+  for (int i = 0; i < 6; ++i) {
+    KeyFrameState q;
+    q.id = i;
+    q.stamp = 100.0 + i;
+    q.T_wi = makePose(expSO3(Vector3d(0.01*i, 0.02, 0.03)),
+                      Vector3d(0.4*i, 0.15*i + 0.02*i*i, 0.03*i));
+    query.push_back(q);
+    KeyFrameState r = q;
+    r.T_wi = makePose(R.transpose() * q.T_wi.linear(),
+                      R.transpose() * (q.T_wi.translation() - t));
+    reference.push_back(r);
+  }
+  const Vector3d extra_source(50, 60, 70);
+  KeyFrameState extra = reference.back();
+  extra.stamp = 200.0;
+  extra.T_wi.translation() = extra_source;
+  reference.push_back(extra);
+  const auto query_before = query;
+  const auto result = alignReferenceTrajectoryToKeyframes(&reference, query);
+  EXPECT_EQ(result.matched_keyframes, 6u);
+  EXPECT_LT(result.fit_rmse_m, 1e-10);
+  EXPECT_TRUE(result.rotation.isApprox(R, 1e-10));
+  EXPECT_TRUE(result.translation.isApprox(t, 1e-10));
+  for (std::size_t i = 0; i < query.size(); ++i) {
+    EXPECT_TRUE(query[i].T_wi.matrix().isApprox(query_before[i].T_wi.matrix(), 1e-12));
+    EXPECT_LT((reference[i].T_wi.translation() - query[i].T_wi.translation()).norm(), 1e-10);
+    EXPECT_TRUE(reference[i].T_wi.linear().isApprox(query[i].T_wi.linear(), 1e-10));
+  }
+  EXPECT_LT((reference.back().T_wi.translation() - (R * extra_source + t)).norm(), 1e-10);
+}
+
+TEST(Trajectory, ReferenceAlignmentRejectsMissingCoverage) {
+  std::vector<KeyFrameState> query(3);
+  std::vector<KeyFrameState> reference(1);
+  for (int i = 0; i < 3; ++i) {
+    query[i].stamp = i;
+    query[i].T_wi = makePose(Matrix3d::Identity(), Vector3d(i, i % 2, 0));
+  }
+  reference[0].stamp = 0;
+  reference[0].T_wi = Pose3d::Identity();
+  EXPECT_THROW(alignReferenceTrajectoryToKeyframes(&reference, query), std::runtime_error);
+}
+
 TEST(Trajectory, InterpolatesKnownMotionAndRejectsGap) {
   std::vector<KeyFrameState> states(2);
   states[0].id = 0; states[0].stamp = 0;

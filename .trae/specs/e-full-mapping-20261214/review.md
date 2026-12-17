@@ -165,6 +165,17 @@
 - **r515 PCD**：r513/r514 的 8 个 fresh run 均保留全量源点；40/80/100/120 基线分别 **1,327,104 / 1,310,720 / 1,310,720 / 1,294,336**，context 均 **1,966,080**。initial/optimized 的 source order、`scan_id/point_id/timestamp` 全部一致，XYZ 有限、轨迹覆盖 100%，`voxel_downsample=0`、`rgb_voxel_size=0`、`spatial_dedup=false`、审计删除 0。汇总 `r515_five_window_pcd_audit_summary.json`。
 - **Decision**：R3 仍 `blocked`。不再按窗口选择上下文或扫正则；独立参考轨迹/地图是下一结构方向，任何来自其他算法的初值都必须单独记录原点、时间和算法来源，不得与 Super-LIO 初始评价混为同一基线。
 
+### r516–r520 FAST-LIVO2 独立参考轨迹/地图实验
+
+- **独立轨迹来源**：使用本地 `third_party/FAST-LIVO2-ROS2` 的 `fastlivo_mapping`，`img_en=0`、IMU/LiDAR 开启，沿用官方 NTU 外参和 `lidar_time_offset=-0.1`。首次因缺少强制相机标定中止，未产生轨迹；补入 `camera_NTU_VIRAL.yaml` 后完整播放并保存 **1,810** 个位姿。轨迹归档于 `ntu/reference/r516_fl2_lio_only_run/fl2_imu_origin.txt`；输出按 FL2 IMU/body origin 处理，没有套用 Super-LIO LiDAR-origin 转换。
+- **仅作诊断的轨迹评价**：FL2 自身零偏移 Leica 局部 paired scale-1 SE3 RMSE：40/60/80/100/120 = **1.5632/1.8579/1.5820/1.8615/2.0045 cm**；固定 `−0.08 s` 敏感性 = **2.0556/4.6946/2.5495/2.8313/2.4545 cm**。这些数字不是 E 的精度、不是 origin-independent ATE，也不能与 Super-LIO 的 `−0.08 s` 口径混用。
+- **接口语义**：新增 `--reference-trajectory PATH` 与 `--reference-tum-lidar-origin`。参考 TUM 只用于 `LocalPlaneMap` 的参考点世界坐标；query 点运动、KF 状态、优化变量和输出写回仍使用原 Super-LIO 轨迹。对齐只用所选 9 个 KF 的同时间位置，固定 scale=1，不用姿态或 Leica，并变换整条参考轨迹。该模式禁止与 visual/IMU/photometric/metric-depth 因子同开；缺任一 KF 覆盖即失败。默认不传参数时行为不变。新增测试覆盖已知 SE3 恢复、query 不变、非 KF 状态变换和缺失覆盖；最终 **17/17 CTest**。
+- **对齐可行性**：Leica-free 窗口 KF 对齐拟合 RMSE 为 40/60/80/100/120 = **3.763/6.923/4.210/3.850/3.766 cm**，第三奇异值很小；全序列对齐后局部轨迹差约 8–16 cm。说明两条轨迹不仅有整体刚体差别，还有明显局部形变和弱 yaw 可观性。
+- **r518 不做时间补偿**：60–68 的 9 个 KF 与 r473 完全一致，alignment fit RMSE **6.9153 cm**、max **15.7892 cm**；有效 LiDAR residual 从 1016 降至 **405**，cost **45.6465→21.6012**。零偏移 optimized independent/shared **5.8273/6.0553 cm**（initial 6.3863），`−0.08 s` **4.0726/4.3901 cm**（initial 2.4485）。零偏移改善与时间敏感性恶化并存，且关联数显著减少，不能视为可靠修复。
+- **r519/r520 单一全局时移**：全序列角速度模长匹配的最优 grid `delta=−0.0275 s`、抛物线细化 `−0.0265896 s`（FL2 在 `t+delta` 与 Super-LIO `t` 比较），但各窗最优为 `−0.035～−0.140 s`，并不一致。按预定规则只应用一个全局时间戳增量 **+0.0265896 s**，不按窗口选择。r520 fit RMSE 降至 **5.2297 cm**、residual 回升至 **629**，cost **68.2644→34.2686**；零偏移却恶化到 **6.7530/7.5141 cm**，`−0.08 s` **4.4936/5.6089 cm**。停止该时间补偿及 FL2 参考分支。
+- **PCD**：r518/r520 各 **1,310,720** 点，initial/optimized source order 和 scan/point/timestamp 一致、XYZ 有限、轨迹覆盖 100%，无降采样/空间去重/删除。
+- **Decision**：R3 仍 `blocked`。独立算法轨迹并不自动等于适合局部 BA 的独立真值；在缺少可靠时间同步、共同坐标和局部精度证据时，不能继续用其扫窗口或时移。后续若回到运动约束，必须先明确协方差/噪声来源；不得把任意 sigma 的正则项宣称为 LIO 物理量测。
+
 ## Checkpoint Status
 
 - AC-1/2/3/4/5/11/13: 构建、单元测试或真实运行证据已具备；AC-2 全 bag 确定性比对和 AC-13 新 run provenance 已于 r371–r374 补齐。AC-6 不在此列：多窗口稳定真实改善未证明，且新增独立参考结果均为负。

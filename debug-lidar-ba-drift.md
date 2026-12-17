@@ -76,7 +76,11 @@
 - r512：同一 r473 原点冻结输入上的 IMU 复验有 8 个有效区间；零偏移降至 6.0369/6.1465 cm，但 −0.08 s 升至 2.6856/2.9381 cm，仍不可采用。
 - r513/r514：统一 nearest 后，扩展上下文相对同因子基线在 40/60/80/100 改善、120 恶化。相对原始初值，context 零偏移平均 +0.017 mm（2/5 改善），−0.08 s 平均 +0.553 mm（1/5 改善）；r507 单窗收益不能泛化，默认不变。
 - r515：本轮 8 个 fresh run 的全量 PCD source/顺序/覆盖/零降采样审计全部通过。
-- **Status remains [OPEN]; R3 blocked.** 不再继续无新结构假设的 parity、时间、杆臂、邻域、上下文或权重扫描；优先尝试独立算法生成的几何参考，而非继续优化同一 Super-LIO 自建地图。
+- r516：FL2 LIO-only 全序列 1,810 位姿已归档；自身零偏移局部 paired RMSE 1.56–2.00 cm，−0.08 s 为 2.06–4.69 cm。该诊断不是 E 的精度或独立 ATE。
+- r517：新增默认关闭的 `--reference-trajectory`，仅用 query KF 位置做 scale-1 SE3 对齐，不使用 Leica，query 状态不变。窗口拟合 RMSE 3.77–6.92 cm，轨迹存在局部形变和弱 yaw 可观性。
+- r518：FL2 参考地图在 60–68 将 residual 降至 405；零偏移为 5.8273/6.0553 cm（independent/shared），−0.08 s 恶化至 4.0726/4.3901 cm。
+- r519/r520：角速度估计没有跨窗一致时移；只应用全序列单一 +0.0265896 s 后，零偏移为 6.7530/7.5141 cm，−0.08 s 为 4.4936/5.6089 cm，停止该分支。r518/r520 全量 PCD 审计通过，最终 CTest 17/17。
+- **Status remains [OPEN]; R3 blocked.** 不再继续无新结构假设的 parity、时间、杆臂、邻域、上下文、参考轨迹时移或权重扫描；若加入相邻 KF 运动约束，必须先说明噪声/协方差来源并跨窗验证，不能把任意 sigma 当作物理 LIO 量测。
 
 ## Final Evidence Gate
 - **Evidence Sources**: r382–r422 run JSON/CSV/TUM/PCD、r423 汇总与哈希、外部临时 Python 诊断脚本、CTest 15/15。

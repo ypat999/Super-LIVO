@@ -42,6 +42,8 @@ struct Cli {
   std::string config;
   std::string calibration;
   std::string trajectory;
+  std::string reference_trajectory;
+  bool reference_trajectory_lidar_origin{false};
   std::string output = "/home/ywj/slam_data/output/e_20261214";
   std::string dataset = "synthetic";
   std::string run = "r1";
@@ -94,6 +96,8 @@ void usage() {
       "  --calibration PATH     FL2-style calibration YAML\n"
       "  --trajectory PATH      initial TUM (IMU origin by default)\n"
       "  --tum-lidar-origin     input TUM stores LiDAR-origin poses\n"
+      "  --reference-trajectory PATH  independent map-building TUM; query poses stay --trajectory\n"
+      "  --reference-tum-lidar-origin  reference TUM stores LiDAR-origin poses\n"
       "  --output ROOT          output root\n"
       "  --dataset NAME         dataset name for run directory\n"
       "  --run ID               run identifier\n"
@@ -137,6 +141,7 @@ Cli parse(int argc, char** argv) {
     else if (a == "--config") c.config = need(i);
     else if (a == "--calibration") c.calibration = need(i);
     else if (a == "--trajectory") c.trajectory = need(i);
+    else if (a == "--reference-trajectory") c.reference_trajectory = need(i);
     else if (a == "--output") c.output = need(i);
     else if (a == "--dataset") c.dataset = need(i);
     else if (a == "--run") c.run = need(i);
@@ -179,6 +184,7 @@ Cli parse(int argc, char** argv) {
     else if (a == "--no-undistort") c.no_undistort = true;
     else if (a == "--snap-keyframes-to-images") c.snap_keyframes_to_images = true;
     else if (a == "--tum-lidar-origin") c.tum_lidar_origin = true;
+    else if (a == "--reference-tum-lidar-origin") c.reference_trajectory_lidar_origin = true;
     else if (a == "--help" || a == "-h") usage();
     else throw std::runtime_error("Unknown option: " + a);
   }
@@ -544,12 +550,15 @@ int runAudit(const Cli& cli, const MappingConfig& config) {
 BaInput buildBaInput(const Dataset& dataset, const std::vector<KeyFrameState>& states,
                      const TrajectoryEvaluator& dense_trajectory,
                      const Calibration& cal, const MappingConfig& config,
-                     nlohmann::json* diagnostics = nullptr) {
+                     nlohmann::json* diagnostics = nullptr,
+                     const TrajectoryEvaluator* map_trajectory = nullptr) {
   BaInput input;
   nlohmann::json scan_diagnostics = nlohmann::json::array();
   input.states = states;
   if (dataset.scans.empty() || states.empty()) return input;
   const TrajectoryEvaluator& trajectory = dense_trajectory;
+  const TrajectoryEvaluator& reference_trajectory =
+      map_trajectory == nullptr ? dense_trajectory : *map_trajectory;
   LocalPlaneMap map;
   map.setVoxelSize(0.20);
   // Build references from all scans at initial poses by default. For a strict
@@ -570,10 +579,10 @@ BaInput buildBaInput(const Dataset& dataset, const std::vector<KeyFrameState>& s
       if (static_cast<int>(scan.scan_id % 2) != required_reference_parity) continue;
     }
     Pose3d T_wi;
-    if (trajectory.query(scan.header_stamp, &T_wi) == TrajectoryQueryStatus::kOk) {
+    if (reference_trajectory.query(scan.header_stamp, &T_wi) == TrajectoryQueryStatus::kOk) {
       const auto nearest = nearestKf(scan);
       const KfId reference_kf = nearest == states.end() ? -1 : nearest->id;
-      map.addScan(scan, trajectory, cal.T_il, config.time, reference_kf);
+      map.addScan(scan, reference_trajectory, cal.T_il, config.time, reference_kf);
     }
   }
   PlaneAssociationOptions po;
@@ -1781,9 +1790,58 @@ int runOptimize(const Cli& cli, const MappingConfig& initial_config) {
     }
   }
 
+  std::vector<KeyFrameState> aligned_reference_trajectory;
+  TrajectoryEvaluator aligned_reference_evaluator;
+  nlohmann::json reference_alignment = {{"enabled", false}};
+  if (!cli.reference_trajectory.empty()) {
+    if (config.optimization.use_visual || config.optimization.use_imu ||
+        config.optimization.use_photometric || config.optimization.use_metric_depth_prior) {
+      throw std::runtime_error(
+          "--reference-trajectory is currently a LiDAR-only geometric experiment; "
+          "disable visual/IMU/photometric/metric-depth factors");
+    }
+    TumIoOptions reference_io;
+    reference_io.T_il = cal.T_il;
+    reference_io.input_is_lidar_origin = cli.reference_trajectory_lidar_origin;
+    TumReadReport reference_report;
+    if (!readTum(cli.reference_trajectory, &aligned_reference_trajectory,
+                 &reference_report, reference_io) ||
+        aligned_reference_trajectory.empty()) {
+      throw std::runtime_error("Cannot read reference TUM: " + cli.reference_trajectory);
+    }
+    const KeyframeTrajectoryAlignment alignment =
+        alignReferenceTrajectoryToKeyframes(&aligned_reference_trajectory, selected);
+    const Matrix3d& R = alignment.rotation;
+    const Vector3d& t = alignment.translation;
+    reference_alignment = {
+        {"enabled", true},
+        {"mode", "window_keyframe_position_scale_fixed_1_SE3"},
+        {"source_path", cli.reference_trajectory},
+        {"matched_keyframes", alignment.matched_keyframes},
+        {"time_start_s", alignment.time_start_s},
+        {"time_end_s", alignment.time_end_s},
+        {"alignment_uses_leica", false},
+        {"alignment_uses_attitude", false},
+        {"query_keyframes_remain_super_lio", true},
+        {"reference_used_for_map_only", true},
+        {"fit_rmse_m", alignment.fit_rmse_m},
+        {"fit_max_error_m", alignment.fit_max_error_m},
+        {"R_row_major", {R(0,0), R(0,1), R(0,2), R(1,0), R(1,1), R(1,2),
+                         R(2,0), R(2,1), R(2,2)}},
+        {"t_m", {t.x(), t.y(), t.z()}},
+    };
+    reference_alignment["tum_read"] = {
+        {"rows", reference_report.total_rows}, {"accepted", reference_report.accepted},
+        {"malformed", reference_report.malformed}, {"nonfinite", reference_report.nonfinite},
+        {"input_origin", cli.reference_trajectory_lidar_origin
+                             ? "LiDAR_converted_to_IMU_using_T_il" : "IMU"}};
+    aligned_reference_evaluator.setStates(aligned_reference_trajectory);
+  }
   nlohmann::json lidar_association_diagnostics;
   BaInput initial = buildBaInput(data.dataset, selected, dense_trajectory, cal, config,
-                                 &lidar_association_diagnostics);
+                                 &lidar_association_diagnostics,
+                                 cli.reference_trajectory.empty()
+                                     ? nullptr : &aligned_reference_evaluator);
   initial.imu_samples = data.dataset.imu;
   VisualAttachmentStats visual_stats;
   attachVisualObservations(&initial, data.dataset, cal, config.optimization.use_visual,
@@ -1868,6 +1926,7 @@ int runOptimize(const Cli& cli, const MappingConfig& initial_config) {
     snapshot.metadata = {
         {"source", "fresh_bag_frontend"}, {"bag", cli.bag},
         {"initial_tum", cli.trajectory},
+        {"reference_trajectory", reference_alignment},
         {"window", {{"start_s", cli.start}, {"duration_s", cli.duration},
                     {"bag_t0", bag_t0}, {"bag_t1", bag_t1}}},
         {"requested_keyframes", requested_keyframes},
@@ -1915,6 +1974,8 @@ int runOptimize(const Cli& cli, const MappingConfig& initial_config) {
   writeLidarTimeAssignmentDiagnostics(run, initial, optimized, cal,
                                       report.continuous_lidar_enabled);
   writeJson(run + "/evaluation/lidar_association.json", lidar_association_diagnostics.dump(2) + "\n");
+  writeJson(run + "/evaluation/reference_trajectory_alignment.json",
+            reference_alignment.dump(2) + "\n");
   if (metric_depth_association_attempted) {
     nlohmann::json depth_diagnostics = metricDepthPriorJson(metric_depth_report);
     depth_diagnostics["actual_ceres_residuals_this_variant"] = report.metric_depth_residuals;
@@ -1934,6 +1995,7 @@ int runOptimize(const Cli& cli, const MappingConfig& initial_config) {
   nlohmann::json context;
   context["bag"] = cli.bag;
   context["initial_tum"] = cli.trajectory;
+  context["reference_trajectory"] = reference_alignment;
   context["window"] = {{"start_s", cli.start}, {"duration_s", cli.duration},
                        {"relative_origin_s", data.relative_window_origin_s},
                        {"requested_absolute_start_s", data.requested_window_start_s},
@@ -2035,8 +2097,8 @@ int runOptimize(const Cli& cli, const MappingConfig& initial_config) {
   const bool improved = report.final_cost < report.initial_cost;
   makeRunManifest(run, improved ? (report.ok ? "OK" : "COST_IMPROVED_NOT_CONVERGED")
                                 : "FAILED", "e04_geometry_ba", variant_config,
-                  {cli.bag + "/metadata.yaml", cli.trajectory, cli.keyframe_times,
-                   cli.holdout_times, cli.frozen_input});
+                  {cli.bag + "/metadata.yaml", cli.trajectory, cli.reference_trajectory,
+                   cli.keyframe_times, cli.holdout_times, cli.frozen_input});
   nlohmann::json visual_summary = nlohmann::json::object();
   const std::string visual_path = run + "/evaluation/reprojection_metrics.json";
   if (fs::exists(visual_path)) {
