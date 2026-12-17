@@ -353,16 +353,6 @@ ExternalPcdApplyReport applyExternalSourcePcd(
 
 namespace {
 
-float packRgb(std::uint8_t r, std::uint8_t g, std::uint8_t b) {
-  const std::uint32_t rgb = (static_cast<std::uint32_t>(r) << 16) |
-                            (static_cast<std::uint32_t>(g) << 8) |
-                            static_cast<std::uint32_t>(b);
-  float value;
-  static_assert(sizeof(value) == sizeof(rgb), "Unexpected float size");
-  std::memcpy(&value, &rgb, sizeof(value));
-  return value;
-}
-
 std::string parentDir(const std::string& path) {
   const auto pos = path.find_last_of("/\\");
   return pos == std::string::npos ? "." : path.substr(0, pos);
@@ -386,7 +376,9 @@ bool writeSourcePcd(const std::string& path, const std::vector<WorldPoint>& poin
   if (with_color) out << " 4";
   out << " 4 4 8\n"
       << "TYPE F F F F";
-  if (with_color) out << " F";
+  // Packed rgb is stored as raw 0x00RRGGBB uint32 bits; declare it U so tools
+  // such as CloudCompare recognize an RGB field instead of a float scalar.
+  if (with_color) out << " U";
   out << " U U F\n"
       << "COUNT 1 1 1 1";
   if (with_color) out << " 1";
@@ -402,8 +394,12 @@ bool writeSourcePcd(const std::string& path, const std::vector<WorldPoint>& poin
     out.write(reinterpret_cast<const char*>(xyz), sizeof(xyz));
     out.write(reinterpret_cast<const char*>(&p.intensity), sizeof(float));
     if (with_color) {
-      const float rgb = p.has_color ? packRgb(p.r, p.g, p.b) : 0.0F;
-      out.write(reinterpret_cast<const char*>(&rgb), sizeof(float));
+      const std::uint32_t rgb =
+          p.has_color ? (static_cast<std::uint32_t>(p.r) << 16) |
+                            (static_cast<std::uint32_t>(p.g) << 8) |
+                            static_cast<std::uint32_t>(p.b)
+                      : 0u;
+      out.write(reinterpret_cast<const char*>(&rgb), sizeof(rgb));
     }
     out.write(reinterpret_cast<const char*>(&p.scan_id), sizeof(std::uint32_t));
     out.write(reinterpret_cast<const char*>(&p.point_id), sizeof(std::uint32_t));

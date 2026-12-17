@@ -1,4 +1,6 @@
 #include <cstdio>
+#include <fstream>
+#include <string>
 
 #include <gtest/gtest.h>
 
@@ -174,6 +176,13 @@ TEST(Reconstruction, WritesStandardPcdAndValidatesPayload) {
   const std::string path = "/tmp/e_source_cloud.pcd";
   std::string error;
   ASSERT_TRUE(writeSourcePcd(path, points, true, &error)) << error;
+  {
+    std::ifstream header_in(path, std::ios::binary);
+    std::string header(512, '\0');
+    header_in.read(&header[0], static_cast<std::streamsize>(header.size()));
+    header.resize(static_cast<std::size_t>(header_in.gcount()));
+    EXPECT_NE(header.find("TYPE F F F F U U U F\n"), std::string::npos);
+  }
   const auto validation = validateSourcePcd(path, 2);
   EXPECT_TRUE(validation.ok) << validation.error;
   EXPECT_EQ(validation.declared_points, 2u);
