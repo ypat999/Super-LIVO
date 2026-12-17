@@ -211,3 +211,14 @@
 - AC-1/2/3/4/5/11/13: 构建、单元测试或真实运行证据已具备；AC-2 全 bag 确定性比对和 AC-13 新 run provenance 已于 r371–r374 补齐。AC-6 不在此列：多窗口稳定真实改善未证明，且新增独立参考结果均为负。
 - AC-7/8/9/10/12: 代码/合成测试部分完成，真实验收证据不足，不标记为通过。
 - AC-14: Bright 审计和真实窗口/PCD 已完成；Retail FL2 已由用户指定为工作真值，但缺失数据集、多轮重复和 E10 superiority 未完成。
+
+## Final Disposition — 2026-12-18 方案 E 放弃/封存
+
+- **决定**：方案 E 停止推进，状态记为 **ABANDONED（放弃并封存）**，R3 保持 `blocked`。不改变任何历史负结果；不再新增算法实验，也不得将 PCD 合规、着色率、重建位移或自洽 cost 下降表述为精度通过或优于 FAST-LIVO2。交接入口见 `solution_e_high_precision_mapping/CLOSURE_20261218.md`。
+- **放弃依据**：r463–r525 的连续 LiDAR BA、最近 KF、参考面排除、固定旋转、扩展上下文、IMU、独立 FL2 参考与全局时移在五窗/敏感口径下均未稳定改善（多数变差或口径相反）；r523–r524 旋转 RPE、局部厚度与 `hf_theta` 未改善。根因是缺少严格同步独立真值、时间/原点/外参口径耦合、参考面自指与地图评价不独立，继续增加复杂度缺乏依据。
+- **r526–r527 最终工程交付（不构成精度验收）**：
+  - Bright `r527_bright_full_colored`：全量 `reconstruct --start 0 --duration 0 --max-scans 0 --load-images --color`（`config/e_bright.yaml`，轨迹 `pre/post.sorted_dedup.tum`）；输入 16,008,000 点 → `maps/colored_map.pcd` **14,738,287 点 / 646 scan / 530,578,596 B**，着色 13,828,352、未着色 909,935（668 图，`candidate_time_window_s=0`、`occlusion_verified=false`）；`initial_geometry.pcd`/`optimized_geometry.pcd` 各 14,738,287 点、471,625,438 B；`same_source_displacement` mean/p95/max `0.0559/0.151/0.371 mm`（仅世界坐标差，非精度）。
+  - Retail `color_full_v2pre_a050_r272`：1355 图，初始/优化均为 `retail_street_livo_poses_v2.txt`（无 BA 修正），几何为 `fl2_full_pre_r255/full_v2pre_a050_r271` 的保守 0.5 世界位移混合；输入 32,520,000 点 → `maps/colored_map.pcd` **29,408,784 点 / 1351 scan / 1,058,716,488 B**，着色 24,290,067（primary 22,502,121 + fill pass 1,788,946）、未着色 5,118,717；`occlusion_verified=false`。
+  - 两份成品合同：`rgb_voxel_size=0`、`voxel_downsample=0`、`spatial_dedup=false`、`keep_duplicate_source_points=true`、`points_removed_by_audit=0`；非有限 XYZ 0、唯一源键数=点数、重复源键 0；Retail 时间覆盖 1.0（非精度）。sha256：Bright `65f61f925bffa2a657b4e291b1abcd7cf4dffb639c4c76ba7f7725cae6b7e96a`、Retail `d19bccff583915ed2081817f58857a1dbfc75adfcac814e5f056a5da2e5feb37`（均为头部修补后值）。
+  - **rgb 头部修复 `c01bc0c`**：writer 曾把打包 rgb 声明为 `TYPE F` 导致 CloudCompare 只显示 intensity 标量；改为 `TYPE U` 并写 uint32、增测试断言，Release CTest **19/19**；两份成品仅修补 header 类型字母（payload 未动，不涉及点编辑/降采样/去重）并重算审计。
+- **封存**：r526 失败/截断目录、重跑 retail r527 目录已删，2026-12-17 清理回收 50.11 GB；代码、证据与最终 PCD 保留。文档以上述放弃标注与 `CLOSURE_20261218.md` 为准；如未来重启，须先满足明确同步独立真值、统一冻结时间/原点/外参、独立地图参考与预设 R3 门槛（见 CLOSURE 第 6 节）。

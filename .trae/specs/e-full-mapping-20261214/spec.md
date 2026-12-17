@@ -1,5 +1,7 @@
 # Super-LIVO 方案 E 全路线建设 - 需求规格
 
+> **状态（2026-12-18）：ABANDONED（已放弃并封存）。** R3 保持 `blocked`，方案 E 停止推进；本规格仅保留为历史需求与验收口径记录。最终摘要、放弃原因、交付物与复现入口见 [`solution_e_high_precision_mapping/CLOSURE_20261218.md`](../../../solution_e_high_precision_mapping/CLOSURE_20261218.md)。
+
 ## Overview
 - **Summary**: 在 `solution_e_high_precision_mapping/` 内建立独立的 `super_livo_mapping_e` 离线高精度 LIVO 系统，贯通原始 Bag 审计、连续时间轨迹、IMU/LiDAR/视觉/光度因子、局部与全局优化、标定精化、优化后重新去畸变、多视角颜色与表面重建、实验评价。
 - **Purpose**: 使历史关键帧和地图能够被联合优化，所有最终地图均可从原始观测和优化轨迹重新生成，而不是把前端位姿或旧世界坐标点云视为真值。

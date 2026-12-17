@@ -1,7 +1,8 @@
 # Debug Session: lidar-ba-drift
-- **Status**: [OPEN]
-- **progress_status**: analyzed
+- **Status**: [CLOSED]（2026-12-18 方案 E 整体放弃并封存，本调试分支终止；不再推进或新增实验）
+- **progress_status**: abandoned (was analyzed)
 - **Issue**: NTU eee_03 60–68 s 上 BA 降低 cost/部分局部残差后，独立 Leica prism RMSE 始终差于 5.5951 cm 初值；需要定位可证伪的实现/模型根因并验证最小修复。
+- **Disposition**: 最终封存说明与放弃依据见 `solution_e_high_precision_mapping/CLOSURE_20261218.md`；R3 保持 `blocked`，本文仅保留 r382–r525 调试证据，不再更新。
 - **Evidence Source**: existing run JSON/CSV/log + targeted existing structured diagnostics; HTTP probe pending
 - **Project Root**: /home/ywj/git/Super-LIVO
 - **Evidence Directory**: /mnt/c/Users/ypat/AppData/Local/Temp/trae-debug-lidar-ba-drift (Windows: C:\Users\ypat\AppData\Local\Temp\trae-debug-lidar-ba-drift)
