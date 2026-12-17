@@ -198,6 +198,14 @@
 - **验证**：新增 `test_map_layer_diagnostics.py` 5 项测试（双平面 `sep_cm` 19–21 cm 与单平面无峰、平面 kNN 厚度、恒定角速率 `hf≈0` 与 +2° 扰动峰值约 2°、不可覆盖输入、CLI JSON provenance）；Release 重建后 CTest **19/19**，`py_compile` 通过。证据 `ntu/evaluation/r524_map_layer_diagnostics.json`、`r524_ctest.log`、`r524_map_layer_tests.log`。
 - **未覆盖/未实现**：大扰动/多圈重访偏移诊断、多数据集/跨场景 benchmark 矩阵、RSS/延迟/落盘完整性门禁仍待接入；当前无真实测量或阈值，不得标记通过。R3 仍 `blocked`，本轮不改变默认算法/配置，不产生新 PCD。
 
+### r525 全新建图轮次产出 PCD 与全量审计
+
+- **运行**：在当前 HEAD（`ef45bba`）Release 重建后，用默认 E 行为跑 `eee_03` 60–68（9 最近 KF、30 次迭代、`--tum-lidar-origin`、`--no-visual`、无 FL2 参考），run `r525_e_geometry_60_68_pcd`。关联 LiDAR 观测 1,016、有效 KF 9/9、`ok=1`，cost **46.5379 → 43.3401**，与 r473 冻结基线逐值一致，说明本轮为可复现的基线建图而非新调参。
+- **PCD 产出**：`initial_geometry.pcd` 与 `optimized_geometry.pcd` 各 **41,943,292 B / 1,310,720 行 / 80 个 scan**，字段 `x y z intensity scan_id point_id timestamp`，`DATA binary`；输出合同 `rgb_voxel_size=0`、`voxel_downsample=0`、`spatial_dedup=false`、`keep_duplicate_source_points=true`、审计删除 0 点，未做体素化或跨帧去重。
+- **全量审计**（`r525_pcd_full_row_audit.json`，200k NN 采样仅诊断）：XYZ 全有限（非有限 0）、`unique_source_key_count=1,310,720`、重复键 0；initial/optimized 逐行 `scan_id/point_id/timestamp` 完全一致（1,310,720 行，`source_order_exact=true`）；点时间覆盖率 1.0（插值 1,310,720、gap/before_start/after_end 均 0）。位移统计 mean 16.94 mm、median 12.95 mm、p95 43.65 mm、max 205.76 mm，>5 cm 占 2.84%，仅为两次重建的世界坐标变化，不是逐点精度。
+- **轨迹口径**（窗口 `1609060394.8517046–1609060402.7577`，72 状态）：零偏移 initial **6.3863 cm** → optimized **6.5994 cm**（shared 6.6177）；`−0.08 s` 敏感性 initial **2.4485 cm** → optimized **2.6868 cm**（shared 2.7337）。区间旋转 RPE（0.1 s，IMU 64/64 ok）initial median/RMS/P90 **0.2844°/0.6273°/0.9887°** → optimized **0.2842°/0.6263°/0.9922°**，yaw 中位 0.0429°→0.0475°。优化后位置与偏航均未改善，`gate_passed=false`。
+- **结论**：本轮只证明“当前代码能完整建图并产出合规全量 PCD”，不构成精度通过。R3 仍 `blocked`；默认算法/配置未改，证据 `ntu/evaluation/r525_e_geometry_60_68_pcd.stdout.log`、`r525_pcd_full_row_audit.json`、`r525_e_geometry_60_68_zero_prism.json`、`r525_e_geometry_60_68_m080_prism.json`。
+
 ## Checkpoint Status
 
 - AC-1/2/3/4/5/11/13: 构建、单元测试或真实运行证据已具备；AC-2 全 bag 确定性比对和 AC-13 新 run provenance 已于 r371–r374 补齐。AC-6 不在此列：多窗口稳定真实改善未证明，且新增独立参考结果均为负。

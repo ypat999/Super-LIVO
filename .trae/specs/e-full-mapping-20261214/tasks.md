@@ -2,7 +2,16 @@
 
 > 实施顺序遵循依赖关系。每个任务都必须带测试和证据；真实数据收益不作为代码任务完成的唯一前提，但不得把未运行标成通过。
 
-## 当前状态（r524，2026-12-17，最新；优先于以下历史摘要）
+## 当前状态（r525，2026-12-17，最新；优先于以下历史摘要）
+
+- **r525 全新完整建图 + 全量 PCD**：当前 HEAD（`ef45bba`）Release 重建后跑 `r525_e_geometry_60_68_pcd`（`eee_03` 60–68、9 最近 KF、30 迭代、`--tum-lidar-origin`、无视觉/无 FL2 参考），LiDAR 观测 1,016、KF 9/9、`ok=1`，cost **46.5379 → 43.3401**，与 r473 冻结基线逐值一致（可复现基线，非新调参）。
+- **PCD 产出与合同**：`initial_geometry.pcd`/`optimized_geometry.pcd` 各 **41,943,292 B、1,310,720 行、80 个 scan**，字段 `x y z intensity scan_id point_id timestamp`、`DATA binary`；`split.rgb_voxel_size=0`、`voxel_downsample=0`、`spatial_dedup=false`、`keep_duplicate_source_points=true`、审计删除 0 点，未做体素化/空间去重。
+- **全量审计通过**（`r525_pcd_full_row_audit.json`）：XYZ 全有限、唯一源键 1,310,720、重复键 0；initial/optimized 逐行 `scan_id/point_id/timestamp` 完全一致；点时间覆盖率 1.0（插值全部、gap/越界 0）。位移 mean/median/p95/max **16.94/12.95/43.65/205.76 mm**，>5 cm 占 2.84%，仅表示两次重建世界坐标变化。
+- **轨迹结果**（72 状态窗口）：零偏移 initial **6.3863 cm** → optimized **6.5994 cm**（shared 6.6177）；`−0.08 s` 敏感性 **2.4485 → 2.6868 cm**（shared 2.7337）；区间旋转 RPE（0.1 s、IMU 64/64）median/RMS/P90 initial **0.2844°/0.6273°/0.9887°** → optimized **0.2842°/0.6263°/0.9922°**，`gate_passed=false`。只证明可完整建图与 PCD 合规，不构成精度通过。
+- **r525 验证/证据**：`py_compile` 与 CTest **19/19**；证据 `ntu/evaluation/r525_e_geometry_60_68_pcd.stdout.log`、`r525_pcd_full_row_audit.json`、`r525_e_geometry_60_68_zero_prism.json`、`r525_e_geometry_60_68_m080_prism.json`。
+- **R3 仍 blocked**；未改变默认算法/配置/外参/时间，无逐窗调参。大扰动/多圈重访偏移、跨数据集 benchmark 矩阵、RSS/延迟/落盘门禁仍未接入。
+
+### r524 历史状态
 
 - **r524 地图分层与高频旋转诊断**：新增只读采样脚本 `diagnose_map_layers.py`：kNN 局部平面厚度、迭代 RANSAC 平面带 1 cm 直方图显著峰间距 `sep_cm`、轨迹 3-tap `hf_theta`（`0.5*||log(R_k^T R_{k+1})-log(R_{k-1}^T R_k)||` 度）；输入不修改、禁止覆盖输入，明确为采样/几何一致性诊断而非精度验收。
 - **r524 真实 r520 60–68 窗口**（PCD 1,310,720 行、采样 150k、seed 524；轨迹按 `run_context` 窗口过滤至 72 状态/70 hf）：局部厚度 initial p50/p90/p95 **23.11/133.44/205.75 mm**、>5cm 30.85%；optimized **25.43/139.25/208.68 mm**、>5cm 33.13%，略恶化。RANSAC 平面 initial 4 个（3 多峰，`sep_cm` 4–22 cm），optimized 2 个（1 多峰，`sep_cm` 4–12 cm）；真实场景含杂物/非平面，峰数下降不能当改善。`hf_theta` initial median/P90/RMS/max **0.1913°/1.0094°/0.5644°/1.7912°**，optimized **0.1920°/1.0168°/0.5652°/1.7983°**，略增，未显示旋转改善。全段 dense TUM 1,653 状态不得当作窗口结果。

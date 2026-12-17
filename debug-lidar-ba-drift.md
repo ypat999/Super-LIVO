@@ -89,6 +89,8 @@
 
 - r524：新增只读采样诊断 `diagnose_map_layers.py`（kNN 厚度、RANSAC 平面带 1 cm 直方图 `sep_cm`、轨迹 3-tap `hf_theta`），不改写输入、禁止输出覆盖输入，仅作几何/运动一致性诊断。真实 r520 60–68 窗口（PCD 1,310,720 行、150k 采样 seed 524；轨迹按 `run_context` 窗口过滤为 72 状态）：局部厚度 initial p50/p90/p95 **23.11/133.44/205.75 mm**、>5cm 30.85%，optimized **25.43/139.25/208.68 mm**、>5cm 33.13%（略恶化）；RANSAC 平面 4（3 多峰、`sep_cm` 4–22 cm）→2（1 多峰、4–12 cm），杂物/平行面可产生峰，不能当作改善；`hf_theta` initial **0.1913°/1.0094°/0.5644°/1.7912°**（median/P90/RMS/max）→optimized **0.1920°/1.0168°/0.5652°/1.7983°**（略增）；全段 dense TUM 1,653 状态不能当窗口结果。新增 5 tests，CTest **19/19**。大扰动/多圈重访偏移、benchmark 矩阵、RSS/延迟/落盘门禁仍未接入；R3 仍 blocked。
 
+- r525：在当前 HEAD（`ef45bba`）Release 重建后跑 `r525_e_geometry_60_68_pcd`（`eee_03` 60–68、9 KF、30 迭代、LiDAR 原点、无 FL2 参考），`ok=1`、cost **46.5379→43.3401**，与 r473 基线逐值一致。产出 `initial/optimized_geometry.pcd` 各 **41,943,292 B / 1,310,720 行 / 80 scan**，`rgb_voxel_size=0`、`spatial_dedup=false`、重复键 0、删除 0 点；全量审计 initial/optimized 逐行 `scan_id/point_id/timestamp` 完全一致，点时间覆盖 1.0。零偏移 6.3863→**6.5994 cm**、`−0.08 s` 2.4485→**2.6868 cm**，旋转 median/RMS/P90 0.2844/0.6273/0.9887→**0.2842/0.6263/0.9922°**，`gate_passed=false`。只证明可完整建图与 PCD 合规，不是精度通过；R3 仍 blocked。
+
 ## Final Evidence Gate
 - **Evidence Sources**: r382–r422 run JSON/CSV/TUM/PCD、r423 汇总与哈希、外部临时 Python 诊断脚本、CTest 15/15。
 - **progress_status**: analyzed
