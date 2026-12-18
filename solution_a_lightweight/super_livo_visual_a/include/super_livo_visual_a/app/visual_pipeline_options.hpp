@@ -161,6 +161,35 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   // 与着色 ROI（color.crop_ratio）独立，可"中心跟踪 + 全图染色"。
   opt.klt.crop_ratio = getOrDeclare<double>(node, visualParam("klt.crop_ratio"), 1.0);
 
+  // ---- 稀疏体素 patch 特征地图（实验，默认关闭；默认诊断模式）----
+  opt.voxel_patch_enabled =
+      getOrDeclare<bool>(node, visualParam("voxel_patch.enable"), false);
+  opt.voxel_patch_diagnostic =
+      getOrDeclare<bool>(node, visualParam("voxel_patch.diagnostic"), true);
+  opt.voxel_patch_trace_csv =
+      getOrDeclare<std::string>(node, visualParam("voxel_patch.trace_csv"), "");
+  auto& vp = opt.voxel_patch;
+  vp.voxel_size = getOrDeclare<double>(node, visualParam("voxel_patch.voxel_size"), vp.voxel_size);
+  vp.patch_half_size = getOrDeclare<int>(node, visualParam("voxel_patch.patch_half_size"), vp.patch_half_size);
+  vp.search_radius = getOrDeclare<int>(node, visualParam("voxel_patch.search_radius"), vp.search_radius);
+  vp.ncc_threshold = getOrDeclare<double>(node, visualParam("voxel_patch.ncc_threshold"), vp.ncc_threshold);
+  vp.peak_margin = getOrDeclare<double>(node, visualParam("voxel_patch.peak_margin"), vp.peak_margin);
+  vp.min_peak_separation = getOrDeclare<double>(
+      node, visualParam("voxel_patch.min_peak_separation"), vp.min_peak_separation);
+  vp.max_residual_px = getOrDeclare<double>(
+      node, visualParam("voxel_patch.max_residual_px"), vp.max_residual_px);
+  vp.min_distance_px = getOrDeclare<double>(
+      node, visualParam("voxel_patch.min_distance_px"), vp.min_distance_px);
+  vp.min_texture_std = getOrDeclare<double>(
+      node, visualParam("voxel_patch.min_texture_std"), vp.min_texture_std);
+  vp.max_saturated_ratio = getOrDeclare<double>(
+      node, visualParam("voxel_patch.max_saturated_ratio"), vp.max_saturated_ratio);
+  vp.max_entries = getOrDeclare<int>(node, visualParam("voxel_patch.max_entries"), vp.max_entries);
+  vp.min_depth = getOrDeclare<double>(node, visualParam("voxel_patch.min_depth"), vp.min_depth);
+  vp.max_depth = getOrDeclare<double>(node, visualParam("voxel_patch.max_depth"), vp.max_depth);
+  vp.min_track_age = getOrDeclare<int>(
+      node, visualParam("voxel_patch.min_track_age"), vp.min_track_age);
+
   // ---- 深度关联 ----
   opt.depth.pixel_radius = getOrDeclare<int>(node, visualParam("depth.pixel_radius"), 3);
   opt.depth.search_radius = getOrDeclare<double>(node, visualParam("depth.search_radius"), 0.3);
@@ -213,6 +242,12 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.offset_decay_en = getOrDeclare<bool>(node, visualParam("update.offset_decay_en"), true);
   opt.offset_decay_rate = getOrDeclare<double>(node, visualParam("update.offset_decay_rate"), 1.0);
   opt.reinject = reinject;
+  opt.reinject_max_pos_m =
+      getOrDeclare<double>(node, visualParam("update.reinject_max_pos_m"), 0.03);
+  opt.reinject_max_rot_rad =
+      getOrDeclare<double>(node, visualParam("update.reinject_max_rot_rad"), 0.0087266);
+  opt.reinject_decay_tau_sec =
+      getOrDeclare<double>(node, visualParam("update.reinject_decay_tau_sec"), 5.0);
 
   // ---- 实时性控制 ----
   // 视觉抽帧：1=每帧都算，2=隔帧（10 Hz -> 5 Hz）。图像仍全部用于彩色点云。

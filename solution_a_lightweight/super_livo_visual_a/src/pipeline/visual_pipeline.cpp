@@ -68,6 +68,30 @@ Eigen::Matrix3d so3Exp(const Eigen::Vector3d& w) {
   return Eigen::AngleAxisd(theta, w / theta).toRotationMatrix();
 }
 
+/// so(3) 对数映射：把旋转矩阵还原为旋转向量。
+Eigen::Vector3d so3Log(const Eigen::Matrix3d& R) {
+  const Eigen::AngleAxisd aa(R);
+  return aa.angle() * aa.axis();
+}
+
+/// 把世界系左扰动修正量限制在给定平移/旋转上限内。
+Eigen::Matrix4d clampCorrection(const Eigen::Matrix4d& T_delta, double max_pos_m,
+                                double max_rot_rad) {
+  Eigen::Matrix4d out = Eigen::Matrix4d::Identity();
+  if (!T_delta.allFinite()) return out;
+  Eigen::Vector3d phi = so3Log(T_delta.block<3, 3>(0, 0));
+  if (max_rot_rad >= 0.0 && phi.norm() > max_rot_rad) {
+    phi *= max_rot_rad / std::max(1e-12, phi.norm());
+  }
+  Eigen::Vector3d t = T_delta.block<3, 1>(0, 3);
+  if (max_pos_m >= 0.0 && t.norm() > max_pos_m) {
+    t *= max_pos_m / std::max(1e-12, t.norm());
+  }
+  out.block<3, 3>(0, 0) = so3Exp(phi);
+  out.block<3, 1>(0, 3) = t;
+  return out;
+}
+
 }  // namespace
 
 // ============================================================================
@@ -182,6 +206,22 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
     if (!anchor_trace_file_.is_open()) {
       log(LogLevel::kWarn, "无法打开 anchor trace: " + opt_.anchor_trace_csv);
     }
+  }
+  if (opt_.voxel_patch_enabled) {
+    voxel_patch_map_ = std::make_unique<VoxelPatchMap>(opt_.voxel_patch);
+    if (!opt_.voxel_patch_trace_csv.empty()) {
+      voxel_patch_trace_file_.open(opt_.voxel_patch_trace_csv,
+                                   std::ios::out | std::ios::trunc);
+      if (!voxel_patch_trace_file_.is_open()) {
+        log(LogLevel::kWarn,
+            "无法打开 voxel patch trace: " + opt_.voxel_patch_trace_csv);
+      }
+    }
+    log(LogLevel::kInfo,
+        std::string("体素 patch 特征地图=开（") +
+            (opt_.voxel_patch_diagnostic ? "诊断模式，不参与位姿更新"
+                                         : "匹配结果并入重投影更新") +
+            "）");
   }
 
   // ---- 彩色流水线（着色线程每帧按当前相机位姿重建，只读配置，线程安全） ----
@@ -2568,13 +2608,13 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   // T_wl_solve 是本帧残差、深度关联和 dx 的共同基准：普通模式保留已有
   // pose_offset_，reinject 使用按时刻查询的绝对修正，inject 则使用当前
   // LIO（ESKF 已携带历史修正）。T_wl_img 始终是原始 LIO，用于保存绝对修正。
+  // reinject 模式：视觉残差/深度关联必须与 local_map_（原始 LIO 世界系）同一坐标系，
+  // 因此始终以原始 LIO 位姿为求解基准，dx 就是相对原始 LIO 的小幅绝对修正，
+  // 不再把上一帧修正叠进线性化点（那会形成无锚定的绝对偏移累积）。
   Eigen::Matrix4d T_wl_solve = T_wl_img;
   if (!sync_worker_active_) {
-    if (!opt_.eskf_passive_pose && opt_.reinject && opt_.use_exposure_pose &&
-        last_visual_pose_source_ != 1) {
-      (void)correctedPoseAtStamp(t_capture, T_wl_solve, /*clamp_future=*/true);
-    } else if (!opt_.eskf_passive_pose && !opt_.reinject &&
-               !opt_.eskf_inject_enabled && !opt_.external_pose_baseline) {
+    if (!opt_.eskf_passive_pose && !opt_.reinject &&
+        !opt_.eskf_inject_enabled && !opt_.external_pose_baseline) {
       T_wl_solve = pose_offset_ * T_wl_img;
     }
   }
@@ -2587,6 +2627,90 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   std::vector<FeatureDepth> depths =
       depth_assoc_->associate(track.tracked, T_wc, true, pose_stamp);
   const auto t_depth = std::chrono::steady_clock::now();
+
+  // 3.02) 稀疏体素 patch 特征地图：先匹配已有条目，再从本帧 KLT+深度写入新条目。
+  // 默认关闭；开启且 diagnostic=true 时只写诊断统计，不改变任何估计状态。
+  std::vector<VoxelPatchMatch> voxel_patch_matches;
+  if (voxel_patch_map_) {
+    ++voxel_patch_frame_index_;
+    VoxelPatchMap::MatchStats vp_stats;
+    voxel_patch_matches = voxel_patch_map_->match(
+        track.gray, T_wc, intrinsics_.fx, intrinsics_.fy, intrinsics_.cx,
+        intrinsics_.cy, &vp_stats);
+    const auto t_vp_insert = std::chrono::steady_clock::now();
+    VoxelPatchMap::InsertStats vp_insert;
+    std::unordered_map<int, const FeatureDepth*> depth_by_id;
+    depth_by_id.reserve(depths.size() * 2 + 1);
+    for (const auto& depth : depths) depth_by_id[depth.id] = &depth;
+    for (const auto& feature : track.tracked) {
+      if (feature.track_age < opt_.voxel_patch.min_track_age) continue;
+      const auto dit = depth_by_id.find(feature.id);
+      if (dit == depth_by_id.end() || dit->second == nullptr ||
+          !dit->second->valid ||
+          !dit->second->xyz_world.allFinite()) {
+        ++vp_insert.rejected_invalid;
+        continue;
+      }
+      const auto status = voxel_patch_map_->insert(
+          feature.id, dit->second->xyz_world, track.gray, feature.u,
+          feature.v, pose_stamp);
+      switch (status) {
+        case VoxelPatchMap::InsertStatus::kInserted:
+          ++vp_insert.inserted;
+          break;
+        case VoxelPatchMap::InsertStatus::kRejectedInvalid:
+          ++vp_insert.rejected_invalid;
+          break;
+        case VoxelPatchMap::InsertStatus::kRejectedTexture:
+          ++vp_insert.rejected_texture;
+          break;
+        case VoxelPatchMap::InsertStatus::kRejectedVoxelOccupied:
+          ++vp_insert.rejected_voxel_occupied;
+          break;
+        case VoxelPatchMap::InsertStatus::kRejectedCapacity:
+          ++vp_insert.rejected_capacity;
+          break;
+      }
+    }
+    const double vp_insert_ms =
+        std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_vp_insert)
+            .count();
+    if (voxel_patch_trace_file_.is_open()) {
+      if (!voxel_patch_trace_header_written_) {
+        voxel_patch_trace_file_
+            << "frame,stamp,map_entries,projected,attempted,matched,"
+               "rejected_ncc,rejected_margin,rejected_out_of_image,"
+               "rejected_residual,rejected_too_close,inserted,"
+               "rejected_invalid,rejected_texture,rejected_voxel_occupied,"
+               "rejected_capacity,ncc_mean,ncc_p10,ncc_p50,ncc_p90,"
+               "residual_mean_px,residual_p50_px,residual_p90_px,"
+               "residual_max_px,match_ms,insert_ms,diagnostic\n";
+        voxel_patch_trace_header_written_ = true;
+      }
+      voxel_patch_trace_file_ << std::setprecision(17)
+          << voxel_patch_frame_index_ << ',' << pose_stamp << ','
+          << vp_stats.map_entries << ',' << vp_stats.projected << ','
+          << vp_stats.attempted << ',' << vp_stats.matched << ','
+          << vp_stats.rejected_ncc << ',' << vp_stats.rejected_margin << ','
+          << vp_stats.rejected_out_of_image << ','
+          << vp_stats.rejected_residual << ','
+          << vp_stats.rejected_too_close << ',' << vp_insert.inserted << ','
+          << vp_insert.rejected_invalid << ','
+          << vp_insert.rejected_texture << ','
+          << vp_insert.rejected_voxel_occupied << ','
+          << vp_insert.rejected_capacity << ',' << vp_stats.ncc_mean << ','
+          << vp_stats.ncc_p10 << ',' << vp_stats.ncc_p50 << ','
+          << vp_stats.ncc_p90 << ',' << vp_stats.residual_mean_px << ','
+          << vp_stats.residual_p50_px << ',' << vp_stats.residual_p90_px << ','
+          << vp_stats.residual_max_px << ',' << vp_stats.match_ms << ','
+          << vp_insert_ms << ',' << (opt_.voxel_patch_diagnostic ? 1 : 0)
+          << '\n';
+      if ((voxel_patch_frame_index_ % 20) == 0) {
+        voxel_patch_trace_file_.flush();
+      }
+    }
+  }
 
   if (opt_.window_ba.enabled) {
     std::unordered_map<int, const FeatureDepth*> depth_by_id;
@@ -2785,7 +2909,43 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
 
   // 4) 重投影约束 -> 6x6 法方程
   ReprojectionBuildStats reproj_stats;
-  const auto blocks = reproj_->build(track.tracked, depths, T_wc, &reproj_stats);
+  // 诊断模式下 voxel patch 只统计、不进入法方程；关闭诊断时才并入。
+  std::vector<FeatureObs> voxel_reproj_features;
+  std::vector<FeatureDepth> voxel_reproj_depths;
+  const std::vector<FeatureObs>* reproj_features = &track.tracked;
+  const std::vector<FeatureDepth>* reproj_depths = &depths;
+  if (voxel_patch_map_ && !opt_.voxel_patch_diagnostic &&
+      !voxel_patch_matches.empty()) {
+    constexpr int kVoxelPatchFeatureIdBase = 1000000;
+    voxel_reproj_features = track.tracked;
+    voxel_reproj_depths = depths;
+    voxel_reproj_features.reserve(track.tracked.size() +
+                                  voxel_patch_matches.size());
+    voxel_reproj_depths.reserve(depths.size() + voxel_patch_matches.size());
+    const Eigen::Matrix4d T_cw = T_wc.inverse();
+    for (const auto& m : voxel_patch_matches) {
+      FeatureObs feature;
+      feature.id = kVoxelPatchFeatureIdBase + m.id;
+      feature.u = m.u;
+      feature.v = m.v;
+      feature.level = 0;
+      feature.stamp = pose_stamp;
+      feature.track_age = 1;
+      voxel_reproj_features.push_back(feature);
+      FeatureDepth depth;
+      depth.id = feature.id;
+      depth.xyz_world = m.p_world;
+      depth.depth = (T_cw.block<3, 3>(0, 0) * m.p_world +
+                     T_cw.block<3, 1>(0, 3)).z();
+      depth.valid = depth.depth > 0.0;
+      depth.source = "voxel_patch";
+      voxel_reproj_depths.push_back(depth);
+    }
+    reproj_features = &voxel_reproj_features;
+    reproj_depths = &voxel_reproj_depths;
+  }
+  const auto blocks =
+      reproj_->build(*reproj_features, *reproj_depths, T_wc, &reproj_stats);
   const bool nav_active = opt_.navigation_safety.enable;
   const bool reserve_injection_holdout =
       opt_.eskf_independent_holdout && !nav_active;
@@ -3225,7 +3385,13 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
     if (nav_active && !opt_.eskf_passive_pose)
       navigation_safety_->noteCorrectionApplied(pose_stamp);
     if (!opt_.eskf_passive_pose && opt_.reinject) {
-      rememberPoseCorrection(pose_stamp, T_wl_out * T_wl_base.inverse());
+      Eigen::Matrix4d delta = clampCorrection(
+          T_wl_out * T_wl_base.inverse(), opt_.reinject_max_pos_m,
+          opt_.reinject_max_rot_rad);
+      T_wl_out = delta * T_wl_base;
+      reinject_delta_ = delta;
+      last_reinject_stamp_ = pose_stamp;
+      rememberPoseCorrection(pose_stamp, delta);
       Eigen::Matrix4d T_own = T_wl_out;
       colorizer::PoseSample own{pose_stamp, T_own};
       if (!own_pose_cache_.empty() &&
@@ -3244,6 +3410,35 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
       // pose_offset_ 是相对原始 LIO 的绝对偏移，必须包含此前历史，
       // 不能只保存本次 dx（否则下一帧会丢掉旧偏移）。
       pose_offset_ = T_wl_out * T_wl_img.inverse();
+    }
+  }
+  // 7.0) reinject 未接受帧：保持修正量连续，并按 τ 向原始 LIO 泄漏衰减，
+  //      避免修正冻结在历史最大值或拒绝后突然跳回原始 LIO。
+  if (!opt_.eskf_passive_pose && opt_.reinject && !output.accepted) {
+    const double dt = last_reinject_stamp_ < 0.0
+                          ? 0.0
+                          : std::clamp(pose_stamp - last_reinject_stamp_, 0.0, 0.5);
+    last_reinject_stamp_ = pose_stamp;
+    const double tau = opt_.reinject_decay_tau_sec;
+    const double scale = tau > 0.0 ? std::exp(-dt / tau) : 1.0;
+    Eigen::Matrix4d delta = reinject_delta_;
+    delta.block<3, 1>(0, 3) *= scale;
+    delta.block<3, 3>(0, 0) =
+        so3Exp(so3Log(delta.block<3, 3>(0, 0)) * scale);
+    reinject_delta_ = delta;
+    T_wl_out = delta * T_wl_base;
+    rememberPoseCorrection(pose_stamp, delta);
+    colorizer::PoseSample own{pose_stamp, T_wl_out};
+    if (!own_pose_cache_.empty() &&
+        std::abs(own_pose_cache_.back().stamp - pose_stamp) < 1e-6) {
+      own_pose_cache_.back() = own;
+    } else {
+      own_pose_cache_.push_back(own);
+    }
+    std::sort(own_pose_cache_.begin(), own_pose_cache_.end(),
+              [](const auto& a, const auto& b) { return a.stamp < b.stamp; });
+    while (own_pose_cache_.size() > opt_.max_pose_samples) {
+      own_pose_cache_.erase(own_pose_cache_.begin());
     }
   }
   if ((factor_cb && opt_.factor_snapshot_after_update) || sync_worker_active_) {

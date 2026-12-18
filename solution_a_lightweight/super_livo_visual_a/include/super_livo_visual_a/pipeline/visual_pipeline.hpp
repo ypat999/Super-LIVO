@@ -31,6 +31,7 @@
 #include "super_livo_visual_a/constraint/depth_association.hpp"
 #include "super_livo_visual_a/constraint/reprojection_constraint.hpp"
 #include "super_livo_visual_a/frontend/klt_frontend.hpp"
+#include "super_livo_visual_a/frontend/voxel_patch_map.hpp"
 #include "super_livo_visual_a/frontend/window_multiview_tracker.hpp"
 #include "super_livo_visual_a/update/visual_update.hpp"
 #include "super_livo_visual_a/navigation/visual_navigation_safety.hpp"
@@ -96,6 +97,14 @@ struct VisualPipelineOptions {
   NavigationSafetyOptions navigation_safety;
   PersistentVisualAnchor::Options anchor;
   bool persistent_anchor_enabled{false};
+  /// 稀疏体素 patch 特征地图（FL2 patch 思路的 KLT 稀疏版）。
+  /// enable=false 时不创建地图、不产生额外耗时；diagnostic=true 时只做
+  /// 投影/ZNCC 匹配与统计落盘，不把匹配结果并入重投影更新。
+  VoxelPatchMap::Options voxel_patch;
+  bool voxel_patch_enabled{false};
+  bool voxel_patch_diagnostic{true};
+  /// Optional per-visual-frame voxel patch diagnostics CSV; empty disables it.
+  std::string voxel_patch_trace_csv;
   colorizer::ColorizerPipeline::Options colorizer;
 
   // ---- 退化严重度映射（与 super_livo_common::DegeneracyScale 同口径） ----
@@ -276,6 +285,11 @@ struct VisualPipelineOptions {
   double offset_decay_rate{1.0};
   /// 状态回灌：视觉 dx 写回 own_pose_cache_ 尾部采样，替代持久偏移模式。
   bool reinject{true};
+  /// 回灌修正限幅与泄漏：VIO 只对原始 LIO 做小幅度精细修正，
+  /// 不允许绝对偏移无限累积；未接受帧按 τ 向原始 LIO 衰减。
+  double reinject_max_pos_m{0.03};
+  double reinject_max_rot_rad{0.0087266};  // 0.5°
+  double reinject_decay_tau_sec{5.0};
 
   // ---- 实时性控制 ----
   /// 视觉支路抽帧系数：1=每帧图像都跑前端/深度/更新，2=隔一帧（10 Hz -> 5 Hz）。
@@ -923,6 +937,10 @@ class VisualPipeline {
   int visual_decimate_{1};
   double max_queue_latency_{0.5};
   std::unique_ptr<KltFrontend> frontend_;
+  std::unique_ptr<VoxelPatchMap> voxel_patch_map_;
+  std::ofstream voxel_patch_trace_file_;
+  bool voxel_patch_trace_header_written_{false};
+  std::uint64_t voxel_patch_frame_index_{0};
   std::unique_ptr<WindowMultiviewTracker> window_ba_;
   std::ofstream window_ba_file_;
   std::unique_ptr<LidarDepthAssociation> depth_assoc_;
@@ -968,6 +986,9 @@ class VisualPipeline {
   std::vector<colorizer::PoseSample> own_pose_cache_;
   /// 与 LIO 原始样本解耦的修正量历史；T_corrected = T_delta * T_lio。
   std::vector<colorizer::PoseSample> correction_cache_;
+  /// 回灌模式当前绝对修正量 T_corrected = reinject_delta_ * T_lio（限幅、可泄漏）。
+  Eigen::Matrix4d reinject_delta_{Eigen::Matrix4d::Identity()};
+  double last_reinject_stamp_{-1.0};
   double last_visual_stamp_{-1.0};
   double last_odom_stamp_{-1.0};
   /// 仅工作线程访问；视觉快照与 ESKF 修正各自使用独立序号空间。

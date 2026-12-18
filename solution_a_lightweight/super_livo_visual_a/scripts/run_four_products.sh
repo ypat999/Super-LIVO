@@ -62,8 +62,7 @@ if [[ -n "${REQUIRE_LIO_LIB:-}" ]]; then
 fi
 
 COMMON=(--ros-args
-  --params-file "$ROOT/third_party/Super-LIO/src/super_lio/config/r3live.yaml"
-  --params-file "$A_DIR/config/best_original_gap_response.yaml"
+  --params-file "$A_DIR/config/retail_lio.yaml"
   --params-file "$A_DIR/config/visual_a_params.yaml"
   --params-file "$A_DIR/config/four_products_common.yaml")
 if [[ -n "${EXTRA_PARAMS_FILE:-}" ]]; then
@@ -84,6 +83,7 @@ COMMON+=(
   -p super_livo_visual.debug.pose:=true
   -p super_livo_visual.debug.pose_trace_csv:="$OUT/pose_trace.csv"
   -p super_livo_visual.inject.trace_csv:="$OUT/injection_trace.csv"
+  -p super_livo_visual.voxel_patch.trace_csv:="$OUT/voxel_patch_trace.csv"
   -p super_livo_visual.inject.independent_holdout:=false
   -p lio.map.save_map:=false)
 
@@ -96,6 +96,11 @@ if [[ "$SEQ" == "bright" ]]; then
     -p super_livo_visual.cam_cx:=626.91359
     -p super_livo_visual.cam_cy:=522.799224
     -p super_livo_visual.scale:=1.0)
+else
+  # Retail 640x512 图像下白色招牌/文字多为饱和像素（min 通道>225），
+  # 过曝邻点剔除会把文字边缘点染成深灰/黑形成伪重影；关闭该过滤，
+  # 让双线性正常混合亮/暗邻点（实测灰点占比 19.2%->13.7%）。
+  COMMON+=(-p super_livo_visual.color.overexposed_min:=0)
 fi
 
 case "$MODE" in
@@ -126,7 +131,7 @@ case "$MODE" in
       -p super_livo_visual.visual.require_exact_exposure_pose:=true
       -p super_livo_visual.visual.wait_future_pose_s:=0.25
       -p super_livo_visual.gate.assist_degeneracy:=0.0
-      -p super_livo_visual.gate.high_degeneracy:=1.0e-6
+      -p super_livo_visual.gate.high_degeneracy:=0.7
       -p lio.map.save_map:=true
       -p lio.map.if_filter:=false
       -p lio.map.save_interval:=1
@@ -145,7 +150,10 @@ case "$MODE" in
       -p super_livo_visual.visual.require_exact_exposure_pose:=true
       -p super_livo_visual.visual.wait_future_pose_s:=0.25
       -p super_livo_visual.gate.assist_degeneracy:=0.0
-      -p super_livo_visual.gate.high_degeneracy:=1.0e-6)
+      -p super_livo_visual.gate.high_degeneracy:=0.7
+      -p super_livo_visual.update.reinject_max_pos_m:=0.03
+      -p super_livo_visual.update.reinject_max_rot_rad:=0.0087266
+      -p super_livo_visual.update.reinject_decay_tau_sec:=5.0)
     ;;
   eskf_inject)
     COMMON+=(-p super_livo_visual.runtime.mode:=visual-debug
@@ -159,7 +167,7 @@ case "$MODE" in
       -p super_livo_visual.inject.independent_holdout:=true
       -p super_livo_visual.inject.require_eskf_converged:=false
       -p super_livo_visual.gate.assist_degeneracy:=0.0
-      -p super_livo_visual.gate.high_degeneracy:=1.0e-6
+      -p super_livo_visual.gate.high_degeneracy:=0.7
       -p super_livo_visual.color.use_factor_pose:=false
       -p super_livo_visual.color.use_own_odom:=false
       -p super_livo_visual.color.geometry_use_own_odom:=false

@@ -51,6 +51,7 @@ find_package(OpenMP REQUIRED)
 # ---- 方案 A 算法库 ---------------------------------------------------------
 add_library(${PROJECT_NAME} SHARED
   src/frontend/klt_frontend.cpp
+  src/frontend/voxel_patch_map.cpp
   src/frontend/window_multiview_tracker.cpp
   src/constraint/depth_association.cpp
   src/constraint/reprojection_constraint.cpp
@@ -181,6 +182,9 @@ if(BUILD_TESTING)
   add_executable(test_window_multiview test/test_window_multiview.cpp)
   target_link_libraries(test_window_multiview ${PROJECT_NAME})
   add_test(NAME test_window_multiview COMMAND test_window_multiview)
+  add_executable(test_voxel_patch_map test/test_voxel_patch_map.cpp)
+  target_link_libraries(test_voxel_patch_map ${PROJECT_NAME})
+  add_test(NAME test_voxel_patch_map COMMAND test_voxel_patch_map)
 
   # DT_RUNPATH is searched after LD_LIBRARY_PATH. ROS setup can therefore put
   # an older installed A library first unless the build directory is prepended
