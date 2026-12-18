@@ -2637,6 +2637,7 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
     voxel_patch_matches = voxel_patch_map_->match(
         track.gray, T_wc, intrinsics_.fx, intrinsics_.fy, intrinsics_.cx,
         intrinsics_.cy, &vp_stats);
+    voxel_patch_map_->noteMatches(voxel_patch_matches, pose_stamp);
     const auto t_vp_insert = std::chrono::steady_clock::now();
     VoxelPatchMap::InsertStats vp_insert;
     std::unordered_map<int, const FeatureDepth*> depth_by_id;
@@ -2651,9 +2652,11 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
         ++vp_insert.rejected_invalid;
         continue;
       }
+      const Eigen::Vector3d* normal_ptr =
+          dit->second->has_normal ? &dit->second->normal_world : nullptr;
       const auto status = voxel_patch_map_->insert(
           feature.id, dit->second->xyz_world, track.gray, feature.u,
-          feature.v, pose_stamp);
+          feature.v, pose_stamp, &T_wc, normal_ptr);
       switch (status) {
         case VoxelPatchMap::InsertStatus::kInserted:
           ++vp_insert.inserted;
@@ -2685,7 +2688,8 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
                "rejected_invalid,rejected_texture,rejected_voxel_occupied,"
                "rejected_capacity,ncc_mean,ncc_p10,ncc_p50,ncc_p90,"
                "residual_mean_px,residual_p50_px,residual_p90_px,"
-               "residual_max_px,match_ms,insert_ms,diagnostic\n";
+               "residual_max_px,match_ms,insert_ms,warped,"
+               "rejected_consensus,rejected_capped,diagnostic\n";
         voxel_patch_trace_header_written_ = true;
       }
       voxel_patch_trace_file_ << std::setprecision(17)
@@ -2704,8 +2708,9 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
           << vp_stats.ncc_p90 << ',' << vp_stats.residual_mean_px << ','
           << vp_stats.residual_p50_px << ',' << vp_stats.residual_p90_px << ','
           << vp_stats.residual_max_px << ',' << vp_stats.match_ms << ','
-          << vp_insert_ms << ',' << (opt_.voxel_patch_diagnostic ? 1 : 0)
-          << '\n';
+          << vp_insert_ms << ',' << vp_stats.warped << ','
+          << vp_stats.rejected_consensus << ',' << vp_stats.rejected_capped
+          << ',' << (opt_.voxel_patch_diagnostic ? 1 : 0) << '\n';
       if ((voxel_patch_frame_index_ % 20) == 0) {
         voxel_patch_trace_file_.flush();
       }

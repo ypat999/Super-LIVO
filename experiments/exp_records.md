@@ -3147,3 +3147,48 @@ domain 230、其余参数与 `retail_nooverexp_r2` 相同）；退出 rc=0、`no
 由 (-2,0) 改善到 (-1,0)、corr 0.613→0.623，仍明显弱于官方约 0.95。总体仍未达到
 §71 目标（corr≥0.93、|du|<0.5 px）。单轮实验，不宣称绝对精度提升。耗时仍是
 瓶颈（全段均值 14.6 ms/帧、p95 32 ms）。
+
+---
+
+## 74. 体素 patch 精度优化矩阵（几何 warp/门控/地图权重）：Retail 非诊断对照（2026-12-18）
+
+**前提/动机。** §73 接入体素 patch 后 BK 重影明显减轻，但 pass2 与离散点仍差于官方
+FL2；用户假设“匹配歪了”，要求先优化精度、再考虑加速。本轮先实现并逐项开关：
+参考视角平面 homography warp + 尺度 fallback、收紧 NCC/margin/residual 门控、
+残差 MAD 共识剔除、每帧匹配上限、条目观测计数（不改几何/patch）、
+`reproj.voxel_patch_variance_scale` 权重调节。全部 `enable=true, diagnostic=false`，
+其余同 §73；每次只改一个变量，完整 PCD 落盘 `runs/<tag>` 并通过 `merge_run.py` 校验。
+
+**对照结果（BK 文字层投影，65 s 真实图像；官方 all corr 0.952@(0,0)、du/dv +0.32/-0.33 px）：**
+
+| run | 关键变量 | all corr / du / dv | pass1 corr/du | pass2 corr/du | matched | 点数 |
+|---|---|---|---|---|---|---|
+| §73 apply_r1 | 基线（variance_scale=1） | 0.767 / +0.23 / -0.23 | 0.803 / +0.44 | 0.623 / -0.44 | 368,662 | 29,278,452 |
+| acc_r2 | +收紧门控+MAD+cap180+warp+variance=4 | 0.685 / +1.67 / -0.37 | 0.747 / +1.27 | 0.627 / +1.76 | 217,844 | — |
+| acc_r3 | 同 r2，variance=1、cap=0 | 0.729 / +1.38 / -0.58 | 0.791 / +0.46 | 0.655 / +2.22 | 324,903 | — |
+| acc_r4 | 同 r3，warp=false | 0.714 / +0.37 / -0.50 | 0.776 / +0.50 | 0.638 / +2.19 | 306,127 | — |
+| acc_r5 | 恢复宽松门控+MAD 关+cap 0+warp=true | 0.741 / +0.32 / -0.33 | 0.787 / +0.61 | 0.597 / -0.48 | 394,251 | — |
+| acc_r6 | 同 r5，warp=false（复现 §73） | 0.756 / +0.30 / -0.36 | 0.793 / +0.50 | 0.622 / -0.30 | 370,760 | — |
+| acc_r7 | 同 r6，patch_half_size=7（15×15） | 0.746 / +0.32 / -0.33 | 0.780 / +0.47 | 0.629 / -0.37 | 325,697 | — |
+| acc_r8 | 同 r6，variance_scale=0.25 | 0.796 / +0.23 / -0.49 | 0.835 / +0.33 | 0.657 / -0.45 | 369,600 | — |
+| acc_r9 | 同 r6，variance_scale=0.0625 | 0.831 / +0.33 / -0.33 | 0.857 / +0.31 | 0.634 / +0.59 | 370,760 | — |
+| acc_r10 | 同 r6，variance_scale=0.015625 | 0.807 / +0.32 / -0.47 | 0.828 / +0.40 | 0.561 / +0.59 | 370,760 | — |
+| **acc_r11** | 同 r6，**variance_scale=0.125** | **0.830 / +0.26 / -0.30** | **0.858 / +0.32** | **0.659 / +0.62** | **370,760** | **29,340,577** |
+
+**trace（r11，1340 帧）：** matched 370,760/835,409（44.4%），NCC 0.9148，残差均值
+2.815 px / p50 2.540 / p90 4.959；match_ms 均值 14.30 / p95 28.99 ms，插入 0.12 ms；
+65 s 附近 frame=644：entries=3072、attempted=260、matched=151、NCC 0.9260、残差
+2.754 px、match_ms 5.84 ms。warp/共识剔除/上限均未带来精度收益：warp 略降相关
+（r5 vs r6），收紧门控+MAD 使 pass2 横向回退到 +1.8~+2.2 px，cap180 与方差放大
+共同明显削弱约束；15×15 patch 与基线相当但更慢。**真正有效的是把 voxel_patch
+约束方差降到 0.125（权重提高 8×）**：all corr 0.767→0.830、du/dv 达 +0.26/-0.30
+（官方 +0.32/-0.33），pass1 0.803→0.858、pass2 0.623→0.659；更激进的 0.0625/0.015625
+开始损失 pass2 相关与 BK 平面内点数，故 0.125 作为当前平衡点。
+
+**默认参数更新。** `visual_a_params.yaml` 与 `VoxelPatchMap::Options` 默认恢复/采用：
+ncc 0.75、margin 0.03、max_residual 8.0、enable_warp=false、consensus_mad_factor=0、
+max_matches_per_frame=0、`reproj.voxel_patch_variance_scale=0.125`；
+`voxel_patch.enable=false, diagnostic=true` 保持默认关闭。`test_voxel_patch_map` 通过。
+交付基线 `deliverables_final/` 已切到 `retail_voxelpatch_acc_r11`（总数 29,340,577 点，
+colored/uncolored 完整落盘，无体素降采样/空间去重）。仍是单轮相对投影指标，不宣称
+绝对 ATE；加速（warp/匹配遍历、降频、分层匹配）留待精度稳定后再取舍。

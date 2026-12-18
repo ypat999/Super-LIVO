@@ -189,6 +189,18 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   vp.max_depth = getOrDeclare<double>(node, visualParam("voxel_patch.max_depth"), vp.max_depth);
   vp.min_track_age = getOrDeclare<int>(
       node, visualParam("voxel_patch.min_track_age"), vp.min_track_age);
+  vp.enable_warp = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.enable_warp"), vp.enable_warp);
+  vp.max_scale_change = getOrDeclare<double>(
+      node, visualParam("voxel_patch.max_scale_change"), vp.max_scale_change);
+  vp.min_view_cos = getOrDeclare<double>(
+      node, visualParam("voxel_patch.min_view_cos"), vp.min_view_cos);
+  vp.consensus_mad_factor = getOrDeclare<double>(
+      node, visualParam("voxel_patch.consensus_mad_factor"), vp.consensus_mad_factor);
+  vp.consensus_min_px = getOrDeclare<double>(
+      node, visualParam("voxel_patch.consensus_min_px"), vp.consensus_min_px);
+  vp.max_matches_per_frame = getOrDeclare<int>(
+      node, visualParam("voxel_patch.max_matches_per_frame"), vp.max_matches_per_frame);
 
   // ---- 深度关联 ----
   opt.depth.pixel_radius = getOrDeclare<int>(node, visualParam("depth.pixel_radius"), 3);
@@ -211,6 +223,8 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
       getOrDeclare<bool>(node, visualParam("reproj.use_lidar_covariance"), false);
   opt.reproj.use_lidar_normal =
       getOrDeclare<bool>(node, visualParam("reproj.use_lidar_normal"), false);
+  opt.reproj.voxel_patch_variance_scale = getOrDeclare<double>(
+      node, visualParam("reproj.voxel_patch_variance_scale"), 1.0);
 
   // ---- 门控 ----
   opt.gate.min_tracked_features = getOrDeclare<int>(node, visualParam("gate.min_tracked_features"), 30);

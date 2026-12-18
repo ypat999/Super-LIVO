@@ -72,6 +72,7 @@ class ReprojectionConstraint {
     double sigma_anchor{0.05};    ///< 三维锚点横向不确定度（m），折算成 f·σ/z 像素
     bool use_lidar_covariance{false};  ///< Use transported per-point 3x3 covariance when valid.
     bool use_lidar_normal{false};      ///< Reject anchors whose normal is nearly view-perpendicular.
+    double voxel_patch_variance_scale{1.0};  ///< Inflate variance of voxel_patch 2D-3D matches.
   };
 
   explicit ReprojectionConstraint(const Options& options);

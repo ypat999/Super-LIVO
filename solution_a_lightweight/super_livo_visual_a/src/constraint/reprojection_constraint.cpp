@@ -144,6 +144,10 @@ std::vector<VisualResidualBlock> ReprojectionConstraint::build(
                                   options_.sigma_pix * options_.sigma_pix + trace_var);
       }
     }
+    if (depth->source == "voxel_patch" &&
+        options_.voxel_patch_variance_scale > 0.0) {
+      block.variance *= options_.voxel_patch_variance_scale;
+    }
     block.depth_source = depth->source;
     block.valid = true;
     blocks.push_back(block);

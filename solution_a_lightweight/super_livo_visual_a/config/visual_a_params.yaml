@@ -197,6 +197,12 @@
         voxel_patch.min_depth: 0.3
         voxel_patch.max_depth: 80.0
         voxel_patch.min_track_age: 1
+        voxel_patch.enable_warp: false
+        voxel_patch.max_scale_change: 1.8
+        voxel_patch.min_view_cos: 0.25
+        voxel_patch.consensus_mad_factor: 0.0
+        voxel_patch.consensus_min_px: 0.8
+        voxel_patch.max_matches_per_frame: 0
 
         # ========================================================================
         # 深度关联 LidarDepthAssociation（对应 gpt §2.2）
@@ -221,6 +227,7 @@
         # 上百个特征叠加后视觉会盖过 LiDAR 先验、一步全量拟合地图。
         reproj.sigma_pix: 1.5
         reproj.sigma_anchor: 0.05
+        reproj.voxel_patch_variance_scale: 0.125
 
         # ========================================================================
         # 退化门控 DegeneracyGate（对应 gpt §2.3）
