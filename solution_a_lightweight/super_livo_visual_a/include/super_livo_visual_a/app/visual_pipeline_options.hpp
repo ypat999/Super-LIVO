@@ -161,11 +161,11 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   // 与着色 ROI（color.crop_ratio）独立，可"中心跟踪 + 全图染色"。
   opt.klt.crop_ratio = getOrDeclare<double>(node, visualParam("klt.crop_ratio"), 1.0);
 
-  // ---- 稀疏体素 patch 特征地图（实验，默认关闭；默认诊断模式）----
+  // ---- 稀疏体素 patch 特征地图（默认启用，非诊断模式）----
   opt.voxel_patch_enabled =
-      getOrDeclare<bool>(node, visualParam("voxel_patch.enable"), false);
+      getOrDeclare<bool>(node, visualParam("voxel_patch.enable"), true);
   opt.voxel_patch_diagnostic =
-      getOrDeclare<bool>(node, visualParam("voxel_patch.diagnostic"), true);
+      getOrDeclare<bool>(node, visualParam("voxel_patch.diagnostic"), false);
   opt.voxel_patch_trace_csv =
       getOrDeclare<std::string>(node, visualParam("voxel_patch.trace_csv"), "");
   auto& vp = opt.voxel_patch;
@@ -189,18 +189,12 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   vp.max_depth = getOrDeclare<double>(node, visualParam("voxel_patch.max_depth"), vp.max_depth);
   vp.min_track_age = getOrDeclare<int>(
       node, visualParam("voxel_patch.min_track_age"), vp.min_track_age);
-  vp.enable_warp = getOrDeclare<bool>(
-      node, visualParam("voxel_patch.enable_warp"), vp.enable_warp);
-  vp.max_scale_change = getOrDeclare<double>(
-      node, visualParam("voxel_patch.max_scale_change"), vp.max_scale_change);
-  vp.min_view_cos = getOrDeclare<double>(
-      node, visualParam("voxel_patch.min_view_cos"), vp.min_view_cos);
-  vp.consensus_mad_factor = getOrDeclare<double>(
-      node, visualParam("voxel_patch.consensus_mad_factor"), vp.consensus_mad_factor);
-  vp.consensus_min_px = getOrDeclare<double>(
-      node, visualParam("voxel_patch.consensus_min_px"), vp.consensus_min_px);
-  vp.max_matches_per_frame = getOrDeclare<int>(
-      node, visualParam("voxel_patch.max_matches_per_frame"), vp.max_matches_per_frame);
+  vp.enable_spatial_cull = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.enable_spatial_cull"), vp.enable_spatial_cull);
+  vp.spatial_cell_size = getOrDeclare<double>(
+      node, visualParam("voxel_patch.spatial_cell_size"), vp.spatial_cell_size);
+  vp.pre_dedup_px = getOrDeclare<double>(
+      node, visualParam("voxel_patch.pre_dedup_px"), vp.pre_dedup_px);
 
   // ---- 深度关联 ----
   opt.depth.pixel_radius = getOrDeclare<int>(node, visualParam("depth.pixel_radius"), 3);

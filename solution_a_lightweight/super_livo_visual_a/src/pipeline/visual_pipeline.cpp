@@ -2629,7 +2629,7 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   const auto t_depth = std::chrono::steady_clock::now();
 
   // 3.02) 稀疏体素 patch 特征地图：先匹配已有条目，再从本帧 KLT+深度写入新条目。
-  // 默认关闭；开启且 diagnostic=true 时只写诊断统计，不改变任何估计状态。
+  // diagnostic=true 时只写诊断统计，不改变任何估计状态。
   std::vector<VoxelPatchMatch> voxel_patch_matches;
   if (voxel_patch_map_) {
     ++voxel_patch_frame_index_;
@@ -2652,11 +2652,9 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
         ++vp_insert.rejected_invalid;
         continue;
       }
-      const Eigen::Vector3d* normal_ptr =
-          dit->second->has_normal ? &dit->second->normal_world : nullptr;
       const auto status = voxel_patch_map_->insert(
           feature.id, dit->second->xyz_world, track.gray, feature.u,
-          feature.v, pose_stamp, &T_wc, normal_ptr);
+          feature.v, pose_stamp);
       switch (status) {
         case VoxelPatchMap::InsertStatus::kInserted:
           ++vp_insert.inserted;
@@ -2688,8 +2686,8 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
                "rejected_invalid,rejected_texture,rejected_voxel_occupied,"
                "rejected_capacity,ncc_mean,ncc_p10,ncc_p50,ncc_p90,"
                "residual_mean_px,residual_p50_px,residual_p90_px,"
-               "residual_max_px,match_ms,insert_ms,warped,"
-               "rejected_consensus,rejected_capped,diagnostic\n";
+               "residual_max_px,match_ms,insert_ms,scanned_entries,"
+               "rejected_pre_dedup,diagnostic\n";
         voxel_patch_trace_header_written_ = true;
       }
       voxel_patch_trace_file_ << std::setprecision(17)
@@ -2708,8 +2706,8 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
           << vp_stats.ncc_p90 << ',' << vp_stats.residual_mean_px << ','
           << vp_stats.residual_p50_px << ',' << vp_stats.residual_p90_px << ','
           << vp_stats.residual_max_px << ',' << vp_stats.match_ms << ','
-          << vp_insert_ms << ',' << vp_stats.warped << ','
-          << vp_stats.rejected_consensus << ',' << vp_stats.rejected_capped
+          << vp_insert_ms << ',' << vp_stats.scanned_entries << ','
+          << vp_stats.rejected_pre_dedup
           << ',' << (opt_.voxel_patch_diagnostic ? 1 : 0) << '\n';
       if ((voxel_patch_frame_index_ % 20) == 0) {
         voxel_patch_trace_file_.flush();

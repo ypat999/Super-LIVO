@@ -1,7 +1,6 @@
 #include "super_livo_visual_a/frontend/voxel_patch_map.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
@@ -36,11 +35,15 @@ VoxelPatchMap::VoxelPatchMap(const Options& options) : options_(options) {
   if (!(options_.min_depth > 0.0) || options_.max_depth <= options_.min_depth) {
     throw std::invalid_argument("invalid voxel patch map depth range");
   }
+  if (options_.enable_spatial_cull && !(options_.spatial_cell_size > 0.0)) {
+    throw std::invalid_argument("invalid voxel patch map spatial cull options");
+  }
 }
 
 void VoxelPatchMap::reset() {
   entries_.clear();
   key_by_id_.clear();
+  coarse_cells_.clear();
   next_id_ = 1;
 }
 
@@ -56,10 +59,72 @@ VoxelPatchMap::VoxelKey VoxelPatchMap::voxelKey(
   return key;
 }
 
+VoxelPatchMap::VoxelKey VoxelPatchMap::coarseKey(
+    const Eigen::Vector3d& p_world) const {
+  VoxelKey key;
+  const double cell = options_.spatial_cell_size;
+  key.x = static_cast<std::int32_t>(std::floor(p_world.x() / cell));
+  key.y = static_cast<std::int32_t>(std::floor(p_world.y() / cell));
+  key.z = static_cast<std::int32_t>(std::floor(p_world.z() / cell));
+  return key;
+}
+
+void VoxelPatchMap::collectEntries(const Eigen::Matrix4d& T_wc, double fx,
+                                   double fy, double cx, double cy,
+                                   int image_width, int image_height,
+                                   std::vector<const Entry*>& out) const {
+  if (coarse_cells_.empty() || image_width < 1 || image_height < 1) return;
+  const Eigen::Matrix3d R_wc = T_wc.block<3, 3>(0, 0);
+  const Eigen::Vector3d t_wc = T_wc.block<3, 1>(0, 3);
+  const double z_near = std::max(options_.min_depth, 0.1);
+  const double z_far = options_.max_depth;
+  const double us[2] = {0.0, static_cast<double>(image_width - 1)};
+  const double vs[2] = {0.0, static_cast<double>(image_height - 1)};
+  Eigen::Vector3d mn = Eigen::Vector3d::Constant(1e18);
+  Eigen::Vector3d mx = Eigen::Vector3d::Constant(-1e18);
+  for (const double z : {z_near, z_far}) {
+    for (const double v : vs) {
+      for (const double u : us) {
+        const Eigen::Vector3d p_c(z * (u - cx) / fx,
+                                  z * (v - cy) / fy, z);
+        const Eigen::Vector3d p_w = R_wc * p_c + t_wc;
+        mn = mn.cwiseMin(p_w);
+        mx = mx.cwiseMax(p_w);
+      }
+    }
+  }
+  if (!mn.allFinite() || !mx.allFinite()) return;
+  const double cell = options_.spatial_cell_size;
+  const int x0 = static_cast<int>(std::floor(mn.x() / cell));
+  const int y0 = static_cast<int>(std::floor(mn.y() / cell));
+  const int z0 = static_cast<int>(std::floor(mn.z() / cell));
+  const int x1 = static_cast<int>(std::floor(mx.x() / cell));
+  const int y1 = static_cast<int>(std::floor(mx.y() / cell));
+  const int z1 = static_cast<int>(std::floor(mx.z() / cell));
+  const long long nx = static_cast<long long>(x1) - x0 + 1;
+  const long long ny = static_cast<long long>(y1) - y0 + 1;
+  const long long nz = static_cast<long long>(z1) - z0 + 1;
+  if (nx <= 0 || ny <= 0 || nz <= 0 || nx * ny * nz > 20000) {
+    // 视野范围异常大时退回全量，保证不漏检。
+    out.reserve(entries_.size());
+    for (const auto& item : entries_) out.push_back(&item.second);
+    return;
+  }
+  for (int x = x0; x <= x1; ++x) {
+    for (int y = y0; y <= y1; ++y) {
+      for (int z = z0; z <= z1; ++z) {
+        const VoxelKey key{x, y, z};
+        const auto it = coarse_cells_.find(key);
+        if (it == coarse_cells_.end()) continue;
+        for (const Entry* entry : it->second) out.push_back(entry);
+      }
+    }
+  }
+}
+
 VoxelPatchMap::InsertStatus VoxelPatchMap::insert(
     int feature_id, const Eigen::Vector3d& p_world, const cv::Mat& gray,
-    float u, float v, double stamp, const Eigen::Matrix4d* T_wc,
-    const Eigen::Vector3d* normal_world) {
+    float u, float v, double stamp) {
   if (gray.empty() || gray.type() != CV_8UC1 ||
       !p_world.allFinite() || !std::isfinite(u) || !std::isfinite(v) ||
       !std::isfinite(stamp)) {
@@ -113,26 +178,13 @@ VoxelPatchMap::InsertStatus VoxelPatchMap::insert(
   entry.created_stamp = stamp;
   entry.observations = 1;
   entry.source_feature_id = feature_id;
-  entry.u_ref = static_cast<float>(iu);
-  entry.v_ref = static_cast<float>(iv);
-  if (T_wc != nullptr && T_wc->allFinite()) {
-    const Eigen::Matrix4d T_cw = T_wc->inverse();
-    const double depth = (T_cw.block<3, 3>(0, 0) * p_world +
-                          T_cw.block<3, 1>(0, 3)).z();
-    if (std::isfinite(depth) && depth > options_.min_depth) {
-      entry.T_wc_ref = *T_wc;
-      entry.ref_depth = depth;
-      entry.has_ref_pose = true;
-    }
-  }
-  if (normal_world != nullptr && normal_world->allFinite() &&
-      normal_world->norm() > 1e-6) {
-    entry.normal_world = normal_world->normalized();
-    entry.has_normal = true;
-  }
   const int id = entry.id;
-  entries_.emplace(key, std::move(entry));
+  const auto inserted = entries_.emplace(key, std::move(entry));
   key_by_id_[id] = key;
+  if (inserted.second) {
+    coarse_cells_[coarseKey(inserted.first->second.p_world)].push_back(
+        &inserted.first->second);
+  }
   return InsertStatus::kInserted;
 }
 
@@ -168,19 +220,23 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
     return matched;
   }
 
+  std::vector<const Entry*> scan_entries;
+  scan_entries.reserve(entries_.size());
+  if (options_.enable_spatial_cull && options_.spatial_cell_size > 0.0) {
+    collectEntries(T_wc, fx, fy, cx, cy, gray.cols, gray.rows, scan_entries);
+  } else {
+    for (const auto& item : entries_) scan_entries.push_back(&item.second);
+  }
+  if (stats != nullptr) {
+    stats->scanned_entries = static_cast<int>(scan_entries.size());
+  }
+
   const int half = options_.patch_half_size;
-  const int side = 2 * half + 1;
   const int search = options_.search_radius;
   const Eigen::Matrix4d T_cw = T_wc.inverse();
   const Eigen::Matrix3d R_cw = T_cw.block<3, 3>(0, 0);
   const Eigen::Vector3d t_cw = T_cw.block<3, 1>(0, 3);
 
-  Eigen::Matrix3d Kmat;
-  Kmat << fx, 0.0, cx,
-          0.0, fy, cy,
-          0.0, 0.0, 1.0;
-  const Eigen::Matrix3d K_inv = Kmat.inverse();
-  int warped = 0;
   struct Candidate {
     VoxelPatchMatch match;
   };
@@ -193,8 +249,18 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
   int rejected_out_of_image = 0;
   int rejected_residual = 0;
 
-  for (const auto& item : entries_) {
-    const Entry& entry = item.second;
+  struct ProjectedEntry {
+    const Entry* entry;
+    Eigen::Vector3d p_c;
+    double u_pred;
+    double v_pred;
+    int px;
+    int py;
+  };
+  std::vector<ProjectedEntry> projected_entries;
+  projected_entries.reserve(scan_entries.size());
+  for (const Entry* entry_ptr : scan_entries) {
+    const Entry& entry = *entry_ptr;
     const Eigen::Vector3d p_c = R_cw * entry.p_world + t_cw;
     if (p_c.z() < options_.min_depth || p_c.z() > options_.max_depth) {
       continue;
@@ -210,127 +276,55 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
       ++rejected_out_of_image;
       continue;
     }
+    projected_entries.push_back(ProjectedEntry{
+        entry_ptr, p_c, u_pred, v_pred,
+        static_cast<int>(std::lround(u_pred)),
+        static_cast<int>(std::lround(v_pred))});
+  }
 
-    const int px = static_cast<int>(std::lround(u_pred));
-    const int py = static_cast<int>(std::lround(v_pred));
-    cv::Mat tmpl = entry.patch;
-    bool warped_this = false;
-    if (options_.enable_warp && entry.has_ref_pose &&
-        entry.ref_depth > options_.min_depth) {
-      const Eigen::Matrix4d T_cw_ref = entry.T_wc_ref.inverse();
-      const Eigen::Matrix3d R_cw_ref = T_cw_ref.block<3, 3>(0, 0);
-      const Eigen::Vector3d t_cw_ref = T_cw_ref.block<3, 1>(0, 3);
-      const Eigen::Vector3d p_ref_c = R_cw_ref * entry.p_world + t_cw_ref;
-      bool homo_ok = false;
-      if (entry.has_normal && p_ref_c.z() > options_.min_depth) {
-        const Eigen::Vector3d n_ref = R_cw_ref * entry.normal_world;
-        const double d_ref = n_ref.dot(p_ref_c);
-        const Eigen::Vector3d n_cur = R_cw * entry.normal_world;
-        const double cos_ref =
-            std::abs(n_ref.dot(p_ref_c.normalized()));
-        const double cos_cur = std::abs(n_cur.dot(p_c.normalized()));
-        if (d_ref > 1e-3 && cos_ref >= options_.min_view_cos &&
-            cos_cur >= options_.min_view_cos) {
-          const Eigen::Matrix3d R_wc_ref = entry.T_wc_ref.block<3, 3>(0, 0);
-          const Eigen::Vector3d t_wc_ref = entry.T_wc_ref.block<3, 1>(0, 3);
-          const Eigen::Matrix3d R_rel = R_cw * R_wc_ref;
-          const Eigen::Vector3d t_rel = R_cw * t_wc_ref + t_cw;
-          const Eigen::Matrix3d H_geom =
-              R_rel + (t_rel * n_ref.transpose()) / d_ref;
-          const Eigen::Matrix3d H_pix = Kmat * H_geom * K_inv;
-          if (H_pix.allFinite()) {
-            const double off_ref_x =
-                static_cast<double>(std::lround(entry.u_ref)) - half;
-            const double off_ref_y =
-                static_cast<double>(std::lround(entry.v_ref)) - half;
-            const double off_cur_x = static_cast<double>(px - half);
-            const double off_cur_y = static_cast<double>(py - half);
-            std::array<Eigen::Vector2d, 4> corners;
-            bool finite = true;
-            for (int c = 0; c < 4; ++c) {
-              const double xr = off_ref_x + ((c == 1 || c == 3) ? (side - 1) : 0);
-              const double yr = off_ref_y + ((c >= 2) ? (side - 1) : 0);
-              const Eigen::Vector3d q = H_pix * Eigen::Vector3d(xr, yr, 1.0);
-              if (!q.allFinite() || std::abs(q.z()) < 1e-6) {
-                finite = false;
-                break;
-              }
-              corners[c] = Eigen::Vector2d(q.x() / q.z(), q.y() / q.z());
-              if (!corners[c].allFinite()) {
-                finite = false;
-                break;
-              }
-            }
-            if (finite) {
-              double twice_area = 0.0;
-              for (int c = 0; c < 4; ++c) {
-                const auto& a = corners[c];
-                const auto& b = corners[(c + 1) % 4];
-                twice_area += a.x() * b.y() - b.x() * a.y();
-              }
-              const double area = 0.5 * std::abs(twice_area);
-              const double ref_area = static_cast<double>(side * side);
-              const double min_area =
-                  ref_area / (options_.max_scale_change * options_.max_scale_change);
-              const double max_area =
-                  ref_area * options_.max_scale_change * options_.max_scale_change;
-              if (area >= min_area && area <= max_area) {
-                const Eigen::Matrix3d H_pix_inv = H_pix.inverse();
-                Eigen::Matrix3d T_off_cur = Eigen::Matrix3d::Identity();
-                T_off_cur(0, 2) = off_cur_x;
-                T_off_cur(1, 2) = off_cur_y;
-                Eigen::Matrix3d T_neg_ref = Eigen::Matrix3d::Identity();
-                T_neg_ref(0, 2) = -off_ref_x;
-                T_neg_ref(1, 2) = -off_ref_y;
-                const Eigen::Matrix3d M_eig = T_neg_ref * H_pix_inv * T_off_cur;
-                if (M_eig.allFinite()) {
-                  cv::Mat M(3, 3, CV_64F);
-                  for (int r = 0; r < 3; ++r) {
-                    for (int cc = 0; cc < 3; ++cc) {
-                      M.at<double>(r, cc) = M_eig(r, cc);
-                    }
-                  }
-                  cv::Mat warped_patch;
-                  cv::warpPerspective(entry.patch, warped_patch, M,
-                                      cv::Size(side, side),
-                                      cv::INTER_LINEAR | cv::WARP_INVERSE_MAP,
-                                      cv::BORDER_REPLICATE, cv::Scalar());
-                  if (!warped_patch.empty()) {
-                    tmpl = warped_patch;
-                    homo_ok = true;
-                    warped_this = true;
-                  }
+  int rejected_pre_dedup = 0;
+  if (options_.pre_dedup_px > 0.0 && projected_entries.size() > 1) {
+    std::sort(projected_entries.begin(), projected_entries.end(),
+              [](const ProjectedEntry& a, const ProjectedEntry& b) {
+                if (a.entry->texture_std != b.entry->texture_std) {
+                  return a.entry->texture_std > b.entry->texture_std;
                 }
-              }
-            }
-          }
+                return a.entry->id < b.entry->id;
+              });
+    const double min_d2 = options_.pre_dedup_px * options_.pre_dedup_px;
+    std::vector<ProjectedEntry> filtered;
+    filtered.reserve(projected_entries.size());
+    for (const auto& pe : projected_entries) {
+      bool close = false;
+      for (const auto& kept : filtered) {
+        const double du = pe.u_pred - kept.u_pred;
+        const double dv = pe.v_pred - kept.v_pred;
+        if (du * du + dv * dv < min_d2) {
+          close = true;
+          break;
         }
       }
-      if (!homo_ok) {
-        const double scale = std::clamp(entry.ref_depth / p_c.z(),
-                                        1.0 / options_.max_scale_change,
-                                        options_.max_scale_change);
-        if (std::abs(scale - 1.0) > 0.03) {
-          int sw = static_cast<int>(std::lround(side * scale));
-          if (sw < 3) sw = 3;
-          if ((sw % 2) == 0) ++sw;
-          cv::Mat scaled;
-          cv::resize(entry.patch, scaled, cv::Size(sw, sw), 0.0, 0.0,
-                     cv::INTER_LINEAR);
-          if (!scaled.empty()) {
-            tmpl = scaled;
-            warped_this = true;
-          }
-        }
+      if (close) {
+        ++rejected_pre_dedup;
+        continue;
       }
+      filtered.push_back(pe);
     }
-    if (warped_this) ++warped;
-    const int t_half_x = tmpl.cols / 2;
-    const int t_half_y = tmpl.rows / 2;
-    const int cx0 = std::max(t_half_x, px - search);
-    const int cx1 = std::min(gray.cols - 1 - t_half_x, px + search);
-    const int cy0 = std::max(t_half_y, py - search);
-    const int cy1 = std::min(gray.rows - 1 - t_half_y, py + search);
+    projected_entries.swap(filtered);
+  }
+
+  for (const auto& pe : projected_entries) {
+    const Entry& entry = *pe.entry;
+    const Eigen::Vector3d& p_c = pe.p_c;
+    const double u_pred = pe.u_pred;
+    const double v_pred = pe.v_pred;
+    const int px = pe.px;
+    const int py = pe.py;
+    const cv::Mat& tmpl = entry.patch;
+    const int cx0 = std::max(half, px - search);
+    const int cx1 = std::min(gray.cols - 1 - half, px + search);
+    const int cy0 = std::max(half, py - search);
+    const int cy1 = std::min(gray.rows - 1 - half, py + search);
     if (cx0 > cx1 || cy0 > cy1) {
       ++rejected_out_of_image;
       continue;
@@ -338,7 +332,7 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
     ++attempted;
 
     // matchTemplate 结果 (x, y) 对应 patch 中心 (cx0+x, cy0+y)。
-    const cv::Rect window(cx0 - t_half_x, cy0 - t_half_y,
+    const cv::Rect window(cx0 - half, cy0 - half,
                           cx1 - cx0 + tmpl.cols,
                           cy1 - cy0 + tmpl.rows);
     cv::Mat response;
@@ -434,34 +428,6 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
     candidates.push_back(Candidate{m});
   }
 
-  // 残差鲁棒剔除：去掉明显偏离本帧残差分布的离群匹配。
-  int rejected_consensus = 0;
-  if (options_.consensus_mad_factor > 0.0 && candidates.size() >= 6) {
-    std::vector<double> residuals;
-    residuals.reserve(candidates.size());
-    for (const auto& c : candidates) residuals.push_back(c.match.residual_px);
-    std::sort(residuals.begin(), residuals.end());
-    const double med = percentile(residuals, 0.50);
-    std::vector<double> deviations;
-    deviations.reserve(residuals.size());
-    for (double r : residuals) deviations.push_back(std::abs(r - med));
-    std::sort(deviations.begin(), deviations.end());
-    const double mad = percentile(deviations, 0.50);
-    const double limit =
-        med + std::max(options_.consensus_min_px,
-                       options_.consensus_mad_factor * mad);
-    std::vector<Candidate> filtered;
-    filtered.reserve(candidates.size());
-    for (auto& c : candidates) {
-      if (c.match.residual_px <= limit) {
-        filtered.push_back(std::move(c));
-      } else {
-        ++rejected_consensus;
-      }
-    }
-    candidates.swap(filtered);
-  }
-
   // 同一像素附近只保留 NCC 最高的一个条目，避免相邻体素重复约束。
   std::sort(candidates.begin(), candidates.end(),
             [](const Candidate& a, const Candidate& b) {
@@ -488,13 +454,6 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
     }
     matched.push_back(candidate.match);
   }
-  int rejected_capped = 0;
-  if (options_.max_matches_per_frame > 0 &&
-      static_cast<int>(matched.size()) > options_.max_matches_per_frame) {
-    rejected_capped =
-        static_cast<int>(matched.size()) - options_.max_matches_per_frame;
-    matched.resize(static_cast<std::size_t>(options_.max_matches_per_frame));
-  }
 
   if (stats != nullptr) {
     stats->projected = projected;
@@ -505,9 +464,7 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
     stats->rejected_out_of_image = rejected_out_of_image;
     stats->rejected_residual = rejected_residual;
     stats->rejected_too_close = rejected_too_close;
-    stats->rejected_consensus = rejected_consensus;
-    stats->rejected_capped = rejected_capped;
-    stats->warped = warped;
+    stats->rejected_pre_dedup = rejected_pre_dedup;
     if (!matched.empty()) {
       std::vector<double> ncc_values;
       std::vector<double> residual_values;

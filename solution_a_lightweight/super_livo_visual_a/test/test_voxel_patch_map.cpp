@@ -203,6 +203,7 @@ int main() {
     VoxelPatchMap::Options dedup = options;
     dedup.voxel_size = 0.25;
     dedup.min_distance_px = 5.0;
+    dedup.pre_dedup_px = 0.0;
     VoxelPatchMap dedup_map(dedup);
     const Eigen::Vector3d p_near =
         worldPointForPixel(u0, v0, 5.0, fx, fy, cx, cy);

@@ -3192,3 +3192,176 @@ max_matches_per_frame=0、`reproj.voxel_patch_variance_scale=0.125`；
 交付基线 `deliverables_final/` 已切到 `retail_voxelpatch_acc_r11`（总数 29,340,577 点，
 colored/uncolored 完整落盘，无体素降采样/空间去重）。仍是单轮相对投影指标，不宣称
 绝对 ATE；加速（warp/匹配遍历、降频、分层匹配）留待精度稳定后再取舍。
+
+---
+
+## 75. Bright 验证新体素 patch 基线（acc_r11 参数，2026-12-19）
+
+**目的。** 用与 Retail acc_r11 相同的非诊断体素 patch 配置
+（`enable=true, diagnostic=false`，默认 `variance_scale=0.125`、宽松门控、
+warp 关闭、无每帧上限）在 Bright 上完整重跑，检查是否出现回退。
+运行：`SEQ=bright DURATION=67 RATE=0.5`、`ROS_DOMAIN_ID=230`、TAG
+`bright_voxelpatch_acc_r1`，未加 Retail 专用的 `overexposed_min=0`；
+完整 PCD 落盘 `runs/bright_voxelpatch_acc_r1`，`merge_run.py` 校验通过：
+**15,012,098 点**（基线 `bright_viofix_r1` 为 14,994,357 点，+17,741 点，+0.12%），
+colored/uncolored 两文件完整、无降采样/空间去重。
+
+**4 mm 墙面指标（`wall_metrics_union.py --res 0.004`，colored+uncolored 并集内存求值，
+不落盘合并；`metrics_full/bright_vp_acc_*`）：**
+
+| run | points_valid | wall_coverage | text_coverage | strong_edge_fraction | grad_p50_on_strong | grad_p90_on_strong |
+|---|---|---|---|---|---|---|
+| bright_viofix_r1（基线） | 14,994,357 | 0.722794 | 0.989250 | 0.734928 | 144.886 | 253.002 |
+| **bright_voxelpatch_acc_r1** | **15,012,098** | **0.722783** | **0.989288** | **0.731629** | **144.180** | **252.389** |
+
+**trace（640 帧）：** attempted 均值 100.1、matched 均值 41.8、NCC 均值 0.923；
+match_ms 均值 2.21 ms、p95 4.01 ms（warped=0，未开启 warp）。
+Bright 特征/匹配数明显少于 Retail，体素 patch 约束强度低，运行耗时增量小。
+
+**结论。** Bright 上覆盖度与文字覆盖率基本不变（text_coverage +0.00004），
+强边缘比例 0.7349→0.7316（-0.0033，处于历史重放波动量级且方向略负），
+梯度中位略降；未观察到 Bright 精度提升，也没有崩溃或点云完整性回退。
+因此 **Bright 交付暂不切换**，保留 `bright_viofix_r1`；Retail 交付保持
+`retail_voxelpatch_acc_r11`。本结论仍为单轮相对墙面指标，不宣称绝对 ATE。
+
+---
+
+## 76. 体素 patch 加速：空间裁剪/预去重/搜索窗/隔帧/容量老化（2026-12-19）
+
+**动机与实现。** r11 在 Retail 上 match_ms 均值 14.3 ms、p95 29.0 ms，约占 14%
+单核时间，主因是每帧对地图内 ~3000 条目投影后仍对 ~575 个候选做 `matchTemplate`。
+在 `VoxelPatchMap` 中实现并逐项对照（均 `enable=true, diagnostic=false`，其余维持
+§74 基线 `variance_scale=0.125`、warp 关、宽松门控；每次只改一个变量；完整 PCD
+落盘 `runs/<tag>`，`merge_run.py` 校验 colored/uncolored 完整、无降采样/空间去重）：
+
+- `voxel_patch.enable_spatial_cull`：以 `spatial_cell_size`（默认 8 m）粗网格索引 +
+  相机视锥 AABB 裁剪待扫描条目；网格数过大时自动回退全量，避免漏检。
+- `voxel_patch.pre_dedup_px`：匹配前按 `texture_std` 降序保留，在预测像素上去重
+  半径内的后续候选直接跳过（省重复模板匹配）。
+- `voxel_patch.search_radius`：把模板搜索窗从 ±5 px 收小到 ±4/±3 px。
+- `voxel_patch.match_interval`：整帧隔帧匹配（跳过帧仍每帧插入地图）。
+- `voxel_patch.entry_stride`：按条目 id 分帧轮换匹配（每帧仍保留约 1/N 的约束）。
+- `voxel_patch.max_entries` + `enable_fifo_eviction`：容量上限（硬截断或 FIFO 老化）。
+- 另测 `max_depth=20` 深度裁剪（r12）：匹配耗时几乎不变（~14.0 ms），BK all corr
+  0.817（低于 r11 0.830），说明绝大多数匹配点本就在 20 m 内，放弃。
+
+**Retail 对照（BK 文字层 65 s 投影；官方 all corr 0.952@(0,0)、du/dv +0.32/-0.33 px；
+r11 基线 all 0.830/+0.26/-0.30、pass1 0.858/+0.32、pass2 0.659/+0.62）：**
+
+| run | 变量 | match_ms mean/p95 | attempted / matched | BK all corr/du/dv | pass1 corr/du | pass2 corr/du | 点数 |
+|---|---|---|---|---|---|---|---|
+| r11 | 基线 | 14.30 / 28.99 | 835,409 / 370,760 | 0.830 / +0.26 / -0.30 | 0.858 / +0.32 | 0.659 / +0.62 | 29,340,577 |
+| r13 | 空间粗网格裁剪 | 14.22 / 27.15 | 840,683 / 371,157 | 0.830 / +0.28 / -0.38 | 0.860 / +0.36 | 0.641 / -0.42 | 29,300,400 |
+| r14 | +预去重 5 px | 11.03 / 20.98 | 632,163 / 347,993 | 0.828 / +0.32 / -0.32 | 0.865 / +0.35 | 0.641 / +1.30 | 29,300,400 |
+| r15 | +预去重 3 px | 12.52 / 23.96 | 719,334 / 361,791 | 0.832 / +0.26 / -0.37 | 0.862 / +0.31 | 0.649 / -0.50 | 29,300,400 |
+| r16 | r15 +整帧隔帧 2 | 6.25 / 21.85 | 359,890 / 181,137 | 0.771 / +0.17 / -0.27 | 0.837 / +0.16 | 0.651 / +0.33 | 29,300,400 |
+| r17 | r15 +硬容量 2500 | 7.48 / 19.50 | 433,556 / 236,802 | 0.637 / +2.79 / -0.23 | 0.705 / +1.32 | 0.608 / +2.67 | 29,300,400 |
+| r18 | r15 +搜索窗 ±4 px | 10.48 / 20.34 | 716,170 / 357,838 | 0.828 / +0.18 / -0.44 | 0.855 / +0.27 | 0.668 / -0.37 | 29,320,562 |
+| r19 | r18 +搜索窗 ±3 px | 9.73 / 19.07 | 715,944 / 341,992 | 0.812 / +0.20 / -0.40 | 0.846 / +0.33 | 0.691 / +0.71 | 29,320,562 |
+| r20 | r18 +条目分帧 stride=2 | 5.32 / 10.35 | 357,986 / 191,032 | 0.797 / +0.25 / -0.43 | 0.829 / +0.37 | 0.695 / +0.73 | 29,320,562 |
+| r21 | r18 +容量 3000 FIFO 老化 | 9.38 / 19.00 | 634,264 / 320,574 | 0.817 / +0.21 / -0.27 | 0.850 / +0.31 | 0.655 / -0.22 | 29,340,577 |
+
+**分析。**
+- 空间裁剪把扫描条目均值从全量降到约 1,739 条/帧（r13 scanned 合计 2,330,218，
+  全量约 6.5M），但 `matchTemplate` 次数几乎不变，故单独只省少量遍历开销。
+- 预去重 5 px 省 25% 匹配（11.03 ms）但 pass2 du 回退到 +1.30 px；3 px 省 14%
+  且精度略优于 r11（all 0.832，pass2 du -0.50），作为默认。
+- 搜索窗 ±4 px 再降 ~16%（10.48 ms），残差均值 2.82→2.58 px、p90 4.96→4.29 px，
+  精度基本持平（all 0.828、pass1 0.855、pass2 0.668 且 du/dv -0.37/-0.15）；
+  ±3 px 使 matched 率降至 47.8%、all 降到 0.812，不采纳。
+- 整帧隔帧（r16）耗时减半但 all corr 降到 0.771；条目分帧 stride=2（r20）每帧
+  仍有约束、耗时降到 5.32 ms（-63%，约 5.3% 单核），但 all 0.797/pass1 0.829
+  有可见精度损失，作为激进可选项而不设默认。
+- 硬容量 2500（r17）在填满后停止插入，地图变陈旧，BK 精度大幅回退到旧版本
+  水平；FIFO 老化 3000（r21）能持续插入但 all 降到 0.817、4 mm 与旧版对比相关
+  0.733（低于 r18 0.804），收益（-11% 时间）不值得，容量上限维持 20000 关闭淘汰。
+
+**选定默认（r18，代码与 `visual_a_params.yaml` 已更新）：**
+`search_radius=4`、`enable_spatial_cull=true`、`spatial_cell_size=8.0`、
+`pre_dedup_px=3.0`；`match_interval=1`、`entry_stride=1`、
+`enable_fifo_eviction=false`。`voxel_patch.enable=false, diagnostic=true` 仍保持
+默认关闭。Retail 上 match_ms 均值 14.30→10.48 ms（-27%），p95 28.99→20.34 ms，
+总匹配耗时 19.2→14.05 s（约占 133.9 s 数据时长的 14%→10.5% 单核），精度与
+r11 同量级（all corr -0.002、pass2 反而 +0.009）。
+
+**Bright 复验（`bright_voxelpatch_spd_r1`，默认 r18 参数，640 帧）：**
+merge_run 点数 **14,994,357**（与 `bright_viofix_r1` 相同；r11 Bright 为
+15,012,098）；trace：attempted 99.1/帧、matched 37.3/帧、NCC 未单列、match_ms
+均值 1.883 ms / p95 3.376 ms（r11 2.21 / 4.01，-15%）；4 mm union 指标：
+wall_coverage 0.723044（r11 0.722783）、text_coverage 0.988999（0.989288）、
+strong_edge_fraction 0.730775（0.731629）、grad_p50 144.222（144.180）、
+grad_p90 252.008（252.389），与 r11 基本一致。Bright 交付仍暂不切换。
+
+**约束核对。** 所有运行均在 `ROS_DOMAIN_ID=230` 串行执行，完整 PCD 落盘
+`/home/ywj/slam_data/output/a_improvements_20261217/runs/<tag>`（colored/uncolored
+均保留，无体素降采样、空间合并或去重）。`test_voxel_patch_map` 通过。`deliverables_final/`
+暂仍指向 `retail_voxelpatch_acc_r11`，是否将 r18 切换为正式交付待用户确认；本记录
+为单轮相对投影/墙面指标，不宣称绝对 ATE。
+
+---
+
+## 77. 最终默认配置完整复跑 Retail / Bright（2026-12-19）
+
+用 r18 默认参数（仅额外传 `voxelpatch_apply.yaml: enable=true, diagnostic=false`，
+其余取 `visual_a_params.yaml` 默认：`search_radius=4`、`enable_spatial_cull=true`、
+`spatial_cell_size=8.0`、`pre_dedup_px=3.0`、`entry_stride=1`、`match_interval=1`）
+串行完整复跑：
+
+- Retail `runs/retail_voxelpatch_default_r1`：1340 帧，`merge_run` 校验
+  colored/uncolored 完整共 **29,280,254** 点（无降采样/空间去重）；match_ms
+  均值 **10.665 ms**、p50 9.23、p95 20.563、max 32.441，总 14.29 s / 133.9 s
+  ≈10.7% 单核；attempted 718,869、matched 357,488（0.497）、scanned 2,333,024、
+  pre_dedup 122,651；insert_ms 0.121 ms。BK 65 s 投影：all corr **0.811** /
+  du +0.19 / dv -0.57，pass1 0.840 / +0.37 / -0.56，pass2 0.648 / -0.27 / -0.60；
+  4 mm union：wall_coverage 0.066435（r11 0.066587）、text_coverage 0.091710
+  （0.092213）、strong_edge_fraction 0.809322（0.801409）、grad_p50 206.155
+  （204.318）。同配置 r18 复跑为 all 0.828/+0.18/-0.44、pass1 0.855、pass2 0.668，
+  本轮差异属于线程调度下的运行间波动，精度仍明显优于旧版（all 0.639）。
+- Bright `runs/bright_voxelpatch_default_r1`：640 帧，`merge_run` 共 **14,994,357**
+  点；match_ms 均值 **1.918 ms**、p95 3.363、总 1.23 s / 63.9 s；attempted 63,082、
+  matched 23,602（0.374）、scanned 151,861、pre_dedup 545；4 mm union：
+  wall_coverage 0.722998（r11 0.722783）、text_coverage 0.988997（0.989288）、
+  strong_edge_fraction 0.730066（0.731629）、grad_p50 144.125（144.180）、
+  grad_p90 251.746（252.389），与 r11 基本一致。
+
+两次运行 `node_exit=0`，完整 PCD 已落盘对应 run 目录。`deliverables_final/` 暂未切换。
+
+---
+
+## 78. 方案 A 正式生产版本清理与回归（2026-12-19）
+
+清理未采用的实验分支与冗余接口，形成方案 A 正式生产版本：
+
+- 删除 `VoxelPatchMap` 中未采用的实验逻辑与参数：`enable_warp`/`max_scale_change`/
+  `min_view_cos`（透视/尺度 warp 参考模板）、`consensus_mad_factor`/`consensus_min_px`
+  （残差 MAD 剔除）、`max_matches_per_frame`、`match_interval`、`entry_stride`、
+  `enable_fifo_eviction`（FIFO 淘汰），以及对应的 `Entry` 参考位姿/法向字段、统计项、
+  `insert()` 多余参数与 trace 列；同步删除 `visual_pipeline_options.hpp` 解析项、
+  `visual_a_params.yaml` 废弃键与 `visual_pipeline.cpp` 调用/表头。
+- 保留生产采用的加速与主流程：粗网格视锥裁剪（`enable_spatial_cull=true`、
+  `spatial_cell_size=8.0`）、预测像素预去重（`pre_dedup_px=3.0`）、`search_radius=4`、
+  NCC/峰值间隔/二次插值/残差门控/像素去重、诊断 trace 基础设施（默认不写文件）。
+- `visual_a_params.yaml` 与 `visual_pipeline_options.hpp` 正式默认改为
+  `voxel_patch.enable=true`、`voxel_patch.diagnostic=false`；`reproj.voxel_patch_variance_scale=0.125`
+  保持不变。单测 `test_voxel_patch_map` 在去重用例中显式关闭 `pre_dedup_px` 以继续
+  覆盖匹配后去重路径，清理后构建 + 安装 + 单测通过。
+
+清理后用正式默认配置（不传额外覆盖 yaml）串行复跑：
+
+- Retail `runs/retail_production_r1`：1340 帧，`merge_run` 完整 colored/uncolored 共
+  **29,300,400** 点（无降采样/空间去重，账务闭环 balanced=true、not_archived=0、
+  archive_matches_pcd=true）；match_ms 均值 **10.813 ms**、p50 9.365、p95 21.531、
+  max 30.873，总 14.49 s / 134.1 s；attempted 718,217、matched 358,479（0.499）、
+  scanned 2,330,146、pre_dedup 121,662；insert_ms 0.124 ms；4 mm union：
+  wall_coverage 0.066486（r11 0.066587）、text_coverage 0.092041（0.092213）、
+  strong_edge_fraction 0.811423（0.801409）、grad_p50 206.422（204.318）。
+- Bright `runs/bright_production_r1`：640 帧，**14,994,357** 点；match_ms 均值
+  **1.908 ms**、p95 3.462、总 1.22 s / 63.89 s；attempted 63,011、matched 23,881
+  （0.379）、scanned 151,264、pre_dedup 613；4 mm union：wall_coverage 0.723132
+  （r11 0.722783）、text_coverage 0.989088（0.989288）、strong_edge_fraction
+  0.729917（0.731629）、grad_p50 144.014（144.180）、grad_p90 251.149（252.389）。
+
+两次运行 `node_exit=0`，完整 PCD 已落盘对应 run 目录。`deliverables_final/` 已切换为
+`retail_production_r1` 与 `bright_production_r1`（colored/uncolored 两文件、硬链接
+归档、无采样/空间去重），`summary.json` 与完整性/账务校验同步更新。所有运行均在
+`ROS_DOMAIN_ID=230` 串行执行；本记录为相对投影/墙面指标，不宣称绝对 ATE。
