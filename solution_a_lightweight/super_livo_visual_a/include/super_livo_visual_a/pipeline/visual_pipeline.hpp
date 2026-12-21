@@ -103,6 +103,8 @@ struct VisualPipelineOptions {
   VoxelPatchMap::Options voxel_patch;
   bool voxel_patch_enabled{false};
   bool voxel_patch_diagnostic{true};
+  /// E19 对应项：新插入 patch 的世界坐标按当帧最终修正位姿锚定。
+  bool voxel_patch_insert_use_refined_world{false};
   /// Optional per-visual-frame voxel patch diagnostics CSV; empty disables it.
   std::string voxel_patch_trace_csv;
   colorizer::ColorizerPipeline::Options colorizer;

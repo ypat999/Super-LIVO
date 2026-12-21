@@ -36,6 +36,9 @@ class VoxelPatchMap {
     double voxel_size{0.25};          ///< 体素边长（米）
     int patch_half_size{5};           ///< patch 半径，11x11
     int search_radius{4};             ///< 预测像素附近搜索半径（像素）
+    double adaptive_search_m{0.0};    ///< >0 时按深度自适应搜索半径（米）
+    int adaptive_search_min_px{4};    ///< 自适应搜索半径下限（像素）
+    int adaptive_search_max_px{16};   ///< 自适应搜索半径上限（像素）
     double ncc_threshold{0.75};       ///< ZNCC 最低接受阈值
     double peak_margin{0.03};         ///< 最佳与次佳峰的最小差值
     double min_peak_separation{4.0};  ///< 次佳峰与最佳峰的最小间隔（像素）

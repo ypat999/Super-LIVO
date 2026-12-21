@@ -182,10 +182,14 @@
         # ========================================================================
         voxel_patch.enable: true
         voxel_patch.diagnostic: false
+        voxel_patch.insert_use_refined_world: false
         voxel_patch.trace_csv: ""
         voxel_patch.voxel_size: 0.25
         voxel_patch.patch_half_size: 5
         voxel_patch.search_radius: 4
+        voxel_patch.adaptive_search_m: 0.0
+        voxel_patch.adaptive_search_min_px: 4
+        voxel_patch.adaptive_search_max_px: 16
         voxel_patch.ncc_threshold: 0.75
         voxel_patch.peak_margin: 0.03
         voxel_patch.min_peak_separation: 4.0

@@ -168,10 +168,18 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
       getOrDeclare<bool>(node, visualParam("voxel_patch.diagnostic"), false);
   opt.voxel_patch_trace_csv =
       getOrDeclare<std::string>(node, visualParam("voxel_patch.trace_csv"), "");
+  opt.voxel_patch_insert_use_refined_world = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.insert_use_refined_world"), false);
   auto& vp = opt.voxel_patch;
   vp.voxel_size = getOrDeclare<double>(node, visualParam("voxel_patch.voxel_size"), vp.voxel_size);
   vp.patch_half_size = getOrDeclare<int>(node, visualParam("voxel_patch.patch_half_size"), vp.patch_half_size);
   vp.search_radius = getOrDeclare<int>(node, visualParam("voxel_patch.search_radius"), vp.search_radius);
+  vp.adaptive_search_m = getOrDeclare<double>(
+      node, visualParam("voxel_patch.adaptive_search_m"), vp.adaptive_search_m);
+  vp.adaptive_search_min_px = getOrDeclare<int>(
+      node, visualParam("voxel_patch.adaptive_search_min_px"), vp.adaptive_search_min_px);
+  vp.adaptive_search_max_px = getOrDeclare<int>(
+      node, visualParam("voxel_patch.adaptive_search_max_px"), vp.adaptive_search_max_px);
   vp.ncc_threshold = getOrDeclare<double>(node, visualParam("voxel_patch.ncc_threshold"), vp.ncc_threshold);
   vp.peak_margin = getOrDeclare<double>(node, visualParam("voxel_patch.peak_margin"), vp.peak_margin);
   vp.min_peak_separation = getOrDeclare<double>(

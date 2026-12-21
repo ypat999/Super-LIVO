@@ -2629,17 +2629,29 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   const auto t_depth = std::chrono::steady_clock::now();
 
   // 3.02) 稀疏体素 patch 特征地图：先匹配已有条目，再从本帧 KLT+深度写入新条目。
+  // 插入延后到本帧求解完成，使 E19 开关可以按当帧最终修正位姿锚定新条目。
   // diagnostic=true 时只写诊断统计，不改变任何估计状态。
+  struct PendingPatchInsert {
+    int feature_id{0};
+    Eigen::Vector3d p_world{Eigen::Vector3d::Zero()};
+    float u{0.0F};
+    float v{0.0F};
+    cv::Mat gray;
+  };
+  std::vector<PendingPatchInsert> pending_patch_inserts;
   std::vector<VoxelPatchMatch> voxel_patch_matches;
+  VoxelPatchMap::MatchStats vp_stats;
+  VoxelPatchMap::InsertStats vp_insert;
+  double vp_insert_ms = 0.0;
+  bool voxel_patch_frame_ran = false;
   if (voxel_patch_map_) {
+    voxel_patch_frame_ran = true;
     ++voxel_patch_frame_index_;
-    VoxelPatchMap::MatchStats vp_stats;
     voxel_patch_matches = voxel_patch_map_->match(
         track.gray, T_wc, intrinsics_.fx, intrinsics_.fy, intrinsics_.cx,
         intrinsics_.cy, &vp_stats);
     voxel_patch_map_->noteMatches(voxel_patch_matches, pose_stamp);
-    const auto t_vp_insert = std::chrono::steady_clock::now();
-    VoxelPatchMap::InsertStats vp_insert;
+    pending_patch_inserts.reserve(track.tracked.size());
     std::unordered_map<int, const FeatureDepth*> depth_by_id;
     depth_by_id.reserve(depths.size() * 2 + 1);
     for (const auto& depth : depths) depth_by_id[depth.id] = &depth;
@@ -2652,66 +2664,8 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
         ++vp_insert.rejected_invalid;
         continue;
       }
-      const auto status = voxel_patch_map_->insert(
-          feature.id, dit->second->xyz_world, track.gray, feature.u,
-          feature.v, pose_stamp);
-      switch (status) {
-        case VoxelPatchMap::InsertStatus::kInserted:
-          ++vp_insert.inserted;
-          break;
-        case VoxelPatchMap::InsertStatus::kRejectedInvalid:
-          ++vp_insert.rejected_invalid;
-          break;
-        case VoxelPatchMap::InsertStatus::kRejectedTexture:
-          ++vp_insert.rejected_texture;
-          break;
-        case VoxelPatchMap::InsertStatus::kRejectedVoxelOccupied:
-          ++vp_insert.rejected_voxel_occupied;
-          break;
-        case VoxelPatchMap::InsertStatus::kRejectedCapacity:
-          ++vp_insert.rejected_capacity;
-          break;
-      }
-    }
-    const double vp_insert_ms =
-        std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - t_vp_insert)
-            .count();
-    if (voxel_patch_trace_file_.is_open()) {
-      if (!voxel_patch_trace_header_written_) {
-        voxel_patch_trace_file_
-            << "frame,stamp,map_entries,projected,attempted,matched,"
-               "rejected_ncc,rejected_margin,rejected_out_of_image,"
-               "rejected_residual,rejected_too_close,inserted,"
-               "rejected_invalid,rejected_texture,rejected_voxel_occupied,"
-               "rejected_capacity,ncc_mean,ncc_p10,ncc_p50,ncc_p90,"
-               "residual_mean_px,residual_p50_px,residual_p90_px,"
-               "residual_max_px,match_ms,insert_ms,scanned_entries,"
-               "rejected_pre_dedup,diagnostic\n";
-        voxel_patch_trace_header_written_ = true;
-      }
-      voxel_patch_trace_file_ << std::setprecision(17)
-          << voxel_patch_frame_index_ << ',' << pose_stamp << ','
-          << vp_stats.map_entries << ',' << vp_stats.projected << ','
-          << vp_stats.attempted << ',' << vp_stats.matched << ','
-          << vp_stats.rejected_ncc << ',' << vp_stats.rejected_margin << ','
-          << vp_stats.rejected_out_of_image << ','
-          << vp_stats.rejected_residual << ','
-          << vp_stats.rejected_too_close << ',' << vp_insert.inserted << ','
-          << vp_insert.rejected_invalid << ','
-          << vp_insert.rejected_texture << ','
-          << vp_insert.rejected_voxel_occupied << ','
-          << vp_insert.rejected_capacity << ',' << vp_stats.ncc_mean << ','
-          << vp_stats.ncc_p10 << ',' << vp_stats.ncc_p50 << ','
-          << vp_stats.ncc_p90 << ',' << vp_stats.residual_mean_px << ','
-          << vp_stats.residual_p50_px << ',' << vp_stats.residual_p90_px << ','
-          << vp_stats.residual_max_px << ',' << vp_stats.match_ms << ','
-          << vp_insert_ms << ',' << vp_stats.scanned_entries << ','
-          << vp_stats.rejected_pre_dedup
-          << ',' << (opt_.voxel_patch_diagnostic ? 1 : 0) << '\n';
-      if ((voxel_patch_frame_index_ % 20) == 0) {
-        voxel_patch_trace_file_.flush();
-      }
+      pending_patch_inserts.push_back(PendingPatchInsert{
+          feature.id, dit->second->xyz_world, feature.u, feature.v, track.gray});
     }
   }
 
@@ -3442,6 +3396,80 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
               [](const auto& a, const auto& b) { return a.stamp < b.stamp; });
     while (own_pose_cache_.size() > opt_.max_pose_samples) {
       own_pose_cache_.erase(own_pose_cache_.begin());
+    }
+  }
+  if (voxel_patch_map_ && voxel_patch_frame_ran) {
+    const auto t_vp_insert = std::chrono::steady_clock::now();
+    Eigen::Matrix4d patch_anchor_delta = Eigen::Matrix4d::Identity();
+    if (opt_.voxel_patch_insert_use_refined_world) {
+      const Eigen::Matrix4d delta = T_wl_out * T_wl_img.inverse();
+      if (delta.allFinite()) patch_anchor_delta = delta;
+    }
+    for (const auto& pending : pending_patch_inserts) {
+      Eigen::Vector3d p_anchor = pending.p_world;
+      if (opt_.voxel_patch_insert_use_refined_world) {
+        p_anchor = patch_anchor_delta.block<3, 3>(0, 0) * pending.p_world +
+                   patch_anchor_delta.block<3, 1>(0, 3);
+      }
+      const auto status = voxel_patch_map_->insert(
+          pending.feature_id, p_anchor, pending.gray, pending.u, pending.v,
+          pose_stamp);
+      switch (status) {
+        case VoxelPatchMap::InsertStatus::kInserted:
+          ++vp_insert.inserted;
+          break;
+        case VoxelPatchMap::InsertStatus::kRejectedInvalid:
+          ++vp_insert.rejected_invalid;
+          break;
+        case VoxelPatchMap::InsertStatus::kRejectedTexture:
+          ++vp_insert.rejected_texture;
+          break;
+        case VoxelPatchMap::InsertStatus::kRejectedVoxelOccupied:
+          ++vp_insert.rejected_voxel_occupied;
+          break;
+        case VoxelPatchMap::InsertStatus::kRejectedCapacity:
+          ++vp_insert.rejected_capacity;
+          break;
+      }
+    }
+    vp_insert_ms = std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - t_vp_insert)
+                       .count();
+    if (voxel_patch_trace_file_.is_open()) {
+      if (!voxel_patch_trace_header_written_) {
+        voxel_patch_trace_file_
+            << "frame,stamp,map_entries,projected,attempted,matched,"
+               "rejected_ncc,rejected_margin,rejected_out_of_image,"
+               "rejected_residual,rejected_too_close,inserted,"
+               "rejected_invalid,rejected_texture,rejected_voxel_occupied,"
+               "rejected_capacity,ncc_mean,ncc_p10,ncc_p50,ncc_p90,"
+               "residual_mean_px,residual_p50_px,residual_p90_px,"
+               "residual_max_px,match_ms,insert_ms,scanned_entries,"
+               "rejected_pre_dedup,diagnostic\n";
+        voxel_patch_trace_header_written_ = true;
+      }
+      voxel_patch_trace_file_ << std::setprecision(17)
+          << voxel_patch_frame_index_ << ',' << pose_stamp << ','
+          << vp_stats.map_entries << ',' << vp_stats.projected << ','
+          << vp_stats.attempted << ',' << vp_stats.matched << ','
+          << vp_stats.rejected_ncc << ',' << vp_stats.rejected_margin << ','
+          << vp_stats.rejected_out_of_image << ','
+          << vp_stats.rejected_residual << ','
+          << vp_stats.rejected_too_close << ',' << vp_insert.inserted << ','
+          << vp_insert.rejected_invalid << ','
+          << vp_insert.rejected_texture << ','
+          << vp_insert.rejected_voxel_occupied << ','
+          << vp_insert.rejected_capacity << ',' << vp_stats.ncc_mean << ','
+          << vp_stats.ncc_p10 << ',' << vp_stats.ncc_p50 << ','
+          << vp_stats.ncc_p90 << ',' << vp_stats.residual_mean_px << ','
+          << vp_stats.residual_p50_px << ',' << vp_stats.residual_p90_px << ','
+          << vp_stats.residual_max_px << ',' << vp_stats.match_ms << ','
+          << vp_insert_ms << ',' << vp_stats.scanned_entries << ','
+          << vp_stats.rejected_pre_dedup
+          << ',' << (opt_.voxel_patch_diagnostic ? 1 : 0) << '\n';
+      if ((voxel_patch_frame_index_ % 20) == 0) {
+        voxel_patch_trace_file_.flush();
+      }
     }
   }
   if ((factor_cb && opt_.factor_snapshot_after_update) || sync_worker_active_) {

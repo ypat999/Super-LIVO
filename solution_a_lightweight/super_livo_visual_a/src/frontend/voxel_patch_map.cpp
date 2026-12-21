@@ -232,7 +232,7 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
   }
 
   const int half = options_.patch_half_size;
-  const int search = options_.search_radius;
+  const int base_search = options_.search_radius;
   const Eigen::Matrix4d T_cw = T_wc.inverse();
   const Eigen::Matrix3d R_cw = T_cw.block<3, 3>(0, 0);
   const Eigen::Vector3d t_cw = T_cw.block<3, 1>(0, 3);
@@ -320,6 +320,18 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
     const double v_pred = pe.v_pred;
     const int px = pe.px;
     const int py = pe.py;
+    int search = base_search;
+    if (options_.adaptive_search_m > 0.0 && p_c.z() > 1e-6) {
+      const int metric_px = static_cast<int>(std::lround(
+          options_.adaptive_search_m * fx / p_c.z()));
+      const int min_px = std::max(base_search, options_.adaptive_search_min_px);
+      const int max_px = std::max(min_px, options_.adaptive_search_max_px);
+      search = std::clamp(metric_px, min_px, max_px);
+    }
+    const double max_residual_px =
+        options_.adaptive_search_m > 0.0
+            ? std::max(options_.max_residual_px, 1.5 * search)
+            : options_.max_residual_px;
     const cv::Mat& tmpl = entry.patch;
     const int cx0 = std::max(half, px - search);
     const int cx1 = std::min(gray.cols - 1 - half, px + search);
@@ -411,7 +423,7 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
     const double residual_px =
         std::hypot(static_cast<double>(refined.x) - u_pred,
                    static_cast<double>(refined.y) - v_pred);
-    if (residual_px > options_.max_residual_px) {
+    if (residual_px > max_residual_px) {
       ++rejected_residual;
       continue;
     }
