@@ -5,6 +5,84 @@
     # 官方 super_lio_node 不认识本分支，未声明的 override 被静默忽略，故同一份文件
     # 直接喂 super_lio_node 也能跑（这就是本仓库统一参数格式的目的）。
     super_livo_visual:
+        runtime:
+          mode: visual-debug
+          cpu_set: ""
+        debug:
+          enable: false
+          visual: false
+          pose: false
+          texture_dump: false
+          timing: false
+        color:
+          enable_output: true
+          # true=使用原始图，在每个雷达点采样时正向映射畸变；false=整图 remap。
+          # 仅 production/color-only 生效，visual-debug 仍需去畸变灰度图。
+          raw_distorted_sampling: false
+          # 实验：production 下仅运行 KLT + LiDAR 深度绑定 + 独立相机小修正，
+          # 不运行重投影更新/退化门控/ESKF 注入。默认关闭；开启会增加视觉 CPU。
+          feature_pose_refine: false
+          # klt=光流短轨迹；surf=描述子匹配+RANSAC PnP（实验，需 nonfree OpenCV）。
+          feature_backend: klt
+          surf_hessian_threshold: 100.0
+          surf_n_octaves: 4
+          surf_match_ratio: 0.78
+          surf_geometry_gate_px: 15.0
+          surf_max_features: 600
+          surf_ransac_px: 4.0
+          surf_min_matches: 20
+          surf_min_inliers: 15
+          surf_min_holdout: 8
+          feature_anchor_window: 5
+          # 像素阈值以 f=1000 归一化；Bright 会自动放大到约 11.6px。
+          feature_max_reproj_px: 9.0
+          feature_min_ncc: 0.65
+          feature_rebind_distance: 0.5
+          feature_optimize_translation: false
+          feature_min_holdout_improve_ratio: 0.10
+          feature_max_holdout_rmse_px: 9.0
+          feature_min_holdout_gain_px: 0.25
+          # texture_refine 是 visual-debug 旧入口，保持 6DoF；彩色实验层
+          # 自行覆盖为旋转优先、更严格的留出验收，并拒绝顶到限幅的解。
+          # texture_refine.max_holdout_rmse_px: 12.0
+          # texture_refine.optimize_translation: true
+          # production 默认关闭已证实低收益且增加 CPU 的光度精修/地图锚定。
+          photo_refine: false
+          photo_map_anchor: false
+          # false 时地图锚定只优化取色相机位姿，不移动 PCD 累积几何。
+          photo_map_geometry: true
+        inject: true
+        # 默认使用 staged；显式 inject=false 才完全关闭 ESKF 回灌。
+        # shadow：只评估候选，不改 ESKF/A 的发布轨迹/颜色缓存；
+        # gated：Trust 后、独立留出通过且处于退化段时限幅注入；
+        # staged：Trust/写图前有界同步等待，成功才注入并让本帧地图/dense
+        #         使用最终位姿；首帧 LIO odom 先发，注入成功后第二帧 +1ns。
+        inject.mode: staged
+        inject.trace_csv: ""
+        inject.sync_wait_timeout_ms: 40.0
+        inject.sync_image_max_dt_sec: 0.06
+        # M0 可在 inject=false 时也打开同一留出划分；默认 false 不改旧 A0。
+        inject.independent_holdout: false
+        inject.min_interval_sec: 0.20
+        inject.min_tracked: 40
+        inject.min_constraints: 40
+        inject.max_rmse_px: 8.0
+        inject.max_condition: 1.0e8
+        # 1.0 disables the pixel-outlier-ratio gate; 0.05 is experimental only.
+        inject.max_pixel_outlier_ratio: 1.0
+        inject.require_holdout: true
+        inject.min_holdout_blocks: 6
+        inject.max_holdout_rmse_px: 8.0
+        inject.max_holdout_worsen_ratio: 0.10
+        inject.require_navigation_apply: true
+        inject.require_lidar_degraded: true
+        inject.min_degeneracy: 0.30
+        inject.max_rot_step_deg: 1.0
+        inject.max_pos_step_m: 0.05
+        inject.info_ratio: 0.5
+        inject.degenerate_info_boost: 2.0
+        inject.rot_sigma_floor_deg: 0.286
+        inject.pos_sigma_floor_m: 0.01
         # ========================================================================
         # topic 订阅/发布（需与 Super-LIO 及 bag 的实际 topic 对齐）
         # ========================================================================
@@ -34,7 +112,8 @@
 
         # ========================================================================
         # 相机-LiDAR 外参（来自 avia_lvi.yaml 的 Rcl/Pcl）
-        #   语义：P_lidar = Rcl · P_cam + Pcl（即 T_lc：Camera -> LiDAR）
+        #   语义：P_cam = Rcl · P_lidar + Pcl（即 T_cl：LiDAR -> Camera）；
+        #   VisualPipeline::makeTlcFromRclPcl 内部求逆得到 T_lc。
         # ========================================================================
         Rcl: [0.00610193, -0.999863, -0.0154172,
               -0.00615449, 0.0153796, -0.999863,
@@ -54,9 +133,38 @@
         # ========================================================================
         # 前端 KltFrontend（对应 gpt §2.2）
         # ========================================================================
+        # klt: PyrLK; dis: dense inverse-search flow sampled at feature coords.
+        # dis is experimental and keeps the same IDs/detection/depth interface.
+        klt.backend: "klt"
+        klt.dis_preset: "medium"
+        # Experimental fixed creation-frame patch reconnection. off preserves
+        # the original KLT path; reconnect does not alter depth or estimation.
+        klt.patch_mode: "off"
+        klt.patch_half_size: 5
+        klt.patch_ncc_threshold: 0.80
+        klt.patch_search_radius: 12
+        klt.patch_max_gap_frames: 3
+        klt.patch_peak_margin: 0.03
+        # Experimental N-frame-span LK consistency/position fusion. It does
+        # not average raw pixels across different camera poses.
+        klt.long_term_fusion: false
+        klt.long_term_window: 10
+        klt.long_term_fb_threshold: 1.0
+        klt.long_term_agreement_px: 2.0
+        klt.long_term_weight: 0.5
+        # Experimental image-level pairwise LK + sliding-window BA. This is
+        # diagnostic-only and never replaces the current ESKF/LIO pose yet.
+        window_ba.enabled: false
+        window_ba.history_frames: 10
+        window_ba.current_sigma_trans_m: 0.20
+        window_ba.current_sigma_rot_deg: 2.0
+        window_ba.max_iterations: 20
         klt.max_features: 150
         klt.pyramid_levels: 3
-        klt.min_distance: 10.0
+        # Retail 20-60 s 同窗口单变量对照（2026-12-11）：10 -> 20 px 后
+        # 发布因子 210 -> 334/332，门控拒绝 171 -> 55，残差中位
+        # 1.330 -> 1.299/1.283 px；不改变 max_features 或门限。
+        klt.min_distance: 20.0
         klt.fb_error_threshold: 1.0
         klt.min_track_length: 3
         klt.trace_window: 5
@@ -64,6 +172,38 @@
         klt.fast_threshold: 20
         klt.quality_level: 0.01
         klt.lk_window: 21
+
+        # ========================================================================
+        # 稀疏体素 patch 特征地图（生产默认启用）
+        #   enable=false: 不创建地图、不产生额外耗时。
+        #   enable=true + diagnostic=true: 投影/ZNCC 匹配并写 trace_csv，
+        #     匹配结果不进入重投影/门控/更新，仅用于评估跨帧/跨趟一致性。
+        #   diagnostic=false（默认）: 匹配结果并入重投影法方程参与位姿更新。
+        # ========================================================================
+        voxel_patch.enable: true
+        voxel_patch.diagnostic: false
+        voxel_patch.insert_use_refined_world: false
+        voxel_patch.trace_csv: ""
+        voxel_patch.voxel_size: 0.25
+        voxel_patch.patch_half_size: 5
+        voxel_patch.search_radius: 4
+        voxel_patch.adaptive_search_m: 0.0
+        voxel_patch.adaptive_search_min_px: 4
+        voxel_patch.adaptive_search_max_px: 16
+        voxel_patch.ncc_threshold: 0.75
+        voxel_patch.peak_margin: 0.03
+        voxel_patch.min_peak_separation: 4.0
+        voxel_patch.max_residual_px: 8.0
+        voxel_patch.min_distance_px: 5.0
+        voxel_patch.min_texture_std: 8.0
+        voxel_patch.max_saturated_ratio: 0.5
+        voxel_patch.max_entries: 20000
+        voxel_patch.min_depth: 0.3
+        voxel_patch.max_depth: 80.0
+        voxel_patch.min_track_age: 1
+        voxel_patch.enable_spatial_cull: true
+        voxel_patch.spatial_cell_size: 8.0
+        voxel_patch.pre_dedup_px: 3.0
 
         # ========================================================================
         # 深度关联 LidarDepthAssociation（对应 gpt §2.2）
@@ -81,11 +221,14 @@
         reproj.huber_delta: 1.0
         reproj.min_constraints: 8
         reproj.max_pixel_error: 8.0
+        # 0 disables maturity gating; 10 requires ten consecutive observations.
+        reproj.min_track_age: 0
         # 残差测量噪声：σ² = sigma_pix² + (f·sigma_anchor/z)²。
         # 缺这一项等价于宣称每个特征把位姿约束到 1 px（z=5 m 处仅 0.8 cm），
         # 上百个特征叠加后视觉会盖过 LiDAR 先验、一步全量拟合地图。
         reproj.sigma_pix: 1.5
         reproj.sigma_anchor: 0.05
+        reproj.voxel_patch_variance_scale: 0.125
 
         # ========================================================================
         # 退化门控 DegeneracyGate（对应 gpt §2.3）
@@ -112,7 +255,30 @@
         # 视觉更新 VisualUpdate
         # ========================================================================
         update.enable: true
+        update.reinject: false
         update.max_dx_norm: 0.5
+
+        # 导航安全层：默认关闭并严格走原 A0。开启后仅限制/拒绝视觉修正，
+        # 不修改 LIO 预测、配准、地图或 ESKF 噪声。阈值是安全上限，不是调参扫描入口。
+        navigation.enable: false
+        navigation.failure_frames: 3
+        navigation.visual_timeout_sec: 1.0
+        navigation.recovery_cooldown_sec: 1.0
+        navigation.recovery_frames: 3
+        navigation.recovery_ramp_frames: 4
+        navigation.holdout_min_blocks: 6
+        navigation.holdout_stride: 4
+        navigation.max_holdout_rmse_px: 8.0
+        navigation.holdout_max_worsen_ratio: 0.10
+        navigation.recovery_initial_scale: 0.25
+        navigation.max_rot_step_rad: 0.01745329252
+        navigation.max_pos_step_m: 0.05
+        navigation.reject_rot_step_rad: 0.08726646260
+        navigation.reject_pos_step_m: 0.25
+        navigation.max_rot_rate_rad_s: 0.08726646260
+        navigation.max_pos_rate_m_s: 0.5
+        navigation.max_cum_rot_rad: 0.1745329252
+        navigation.max_cum_pos_m: 0.5
         # LiDAR 先验信息量（贝叶斯正则）。原实现解 (w·H)dx=-(w·b)，w 会被左右约掉，
         # 门控权重对 dx 大小毫无影响；加入 H_prior=diag(1/σ_rot²,1/σ_pos²) 后 w 才真正
         # 在"信 LiDAR"与"信视觉"之间插值。
@@ -121,6 +287,9 @@
 
         # 视觉链路是否使用图像曝光时刻的插值位姿（false=退回"最新一条 lio/odom"）。
         visual.use_exposure_pose: true
+        # 默认等待真实 LIO 覆盖曝光时刻，禁止 clamp 到约 100 ms 前的旧位姿。
+        visual.require_exact_exposure_pose: true
+        visual.wait_future_pose_s: 0.25
 
         # ========================================================================
         # 彩色点云 ColorizerPipeline（对应 gpt §2.4）
@@ -159,13 +328,26 @@
         # （平色体素 100%），官方参考是 5.66。抹平的是局部纹理，正是肉眼"发糊/不实"的来源，
         # 平均色指标完全看不见。故按官方口径关闭：逐帧逐点保留原始采样，不做任何融合。
         pcd.median_voxel_size: 0.0
+        # >0 时只把与体素中位色距离超过该 RGB 阈值、且至少 median_min_count
+        # 帧支持的点替换为中位色；0=原行为。离线全序列 mv16 的阈值为 45。
+        pcd.median_outlier_distance: 0.0
+        pcd.median_min_count: 3
+        # 实验性旧地图在线重投影：每帧最多选 N 个 5cm 体素代表点补充颜色观测，
+        # 不追加几何。60-100s 半速回放中 5000/帧虽产生约 77 万次有效观测，
+        # 但仍发生 114 次排队丢弃；默认 0=关闭，待异步/降频后再评估。
+        pcd.online_map_reproject_max_points: 0
+        pcd.online_map_reproject_radius: 12.0
+        pcd.online_map_reproject_voxel: 0.05
         # 未染色点云最近邻染色：退出时每个未染色点在彩色地图中找最近彩色点，
         # 距离 <= max_dist（默认 10cm）借其色写入结果、超界的点不写入，另存
         # super_livo_visual_a_nn_colored.pcd（不影响彩色/未染色整图）。
-        pcd.nn_color_transfer: true
+        pcd.nn_color_transfer: false
         pcd.nn_color_transfer_max_dist: 0.02
         # 分片伴随帧只出 PNG（image_save），不再写 frame_%05zu.jpg。
         pcd.save_frame: false
+        # 逐扫描记录最终彩色 PCD 的 append-only 下标范围与位姿；不含点级 ID，
+        # 若开启落盘体素离群过滤，post_save_voxel_filter=1，范围不可直接使用。
+        pcd.save_source_sweep_index: true
 
         # ========================================================================
         # 轨迹 / 图像落盘（参照 FAST-LIVO2 的 evo / image_save 开关）
@@ -178,6 +360,6 @@
         evo.save_dir: ""
         evo.seq_name: "scene_move"
         evo.interval: 1
-        image_save.img_save_en: true
+        image_save.img_save_en: false
         image_save.dir: ""
         image_save.interval: 1

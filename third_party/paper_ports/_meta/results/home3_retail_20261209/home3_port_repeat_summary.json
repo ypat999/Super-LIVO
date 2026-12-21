@@ -1,0 +1,117 @@
+{
+  "run_root": "/tmp/paper_ports/runs/home3_port_repeat_20261209",
+  "datasets": {
+    "port": {
+      "bag_rc": "0",
+      "node_rc": "0",
+      "play_wall_s": "867",
+      "end_time": "2026-12-09T10:42:16+08:00",
+      "debug_frames": 9406,
+      "odom_records": 9400,
+      "first_bag_t": 1795338917.73,
+      "last_bag_t": 1795339858.23,
+      "duration_s": 940.5,
+      "start_xyz": [
+        -0.00102323945612,
+        0.00488750264049,
+        -0.00177294563036
+      ],
+      "end_xyz": [
+        -3.73622822762,
+        -6.18816280365,
+        0.626392543316
+      ],
+      "endpoint_distance_from_start_m": 7.2594917371226675,
+      "max_speed_mps": 1.4879476642907121,
+      "zmin_m": -0.523259699345,
+      "zmax_m": 6.26913118362,
+      "first_speed_gt2_relative_s": null,
+      "first_z_lt_minus5_relative_s": null,
+      "mean_iters": 2.9828832660004254,
+      "mean_effective_points": 675.8861365086116,
+      "mean_fit_residual_m": 0.031006001493120754,
+      "max_map_novelty_ratio": 0.618577075099,
+      "timers": {
+        "[DeltaCorrect]": {
+          "calls": 9406,
+          "sum_ms": 144.4110072,
+          "max_ms": 0.12738
+        },
+        "[DownSample]": {
+          "calls": 9406,
+          "sum_ms": 705.5432471999999,
+          "max_ms": 0.2211
+        },
+        "[MapInsert]": {
+          "calls": 9406,
+          "sum_ms": 766.3904024000001,
+          "max_ms": 11.0844
+        },
+        "[MapTransform]": {
+          "calls": 9406,
+          "sum_ms": 10.757781867999999,
+          "max_ms": 0.06677
+        },
+        "[Observe]": {
+          "calls": 9406,
+          "sum_ms": 26829.615080000003,
+          "max_ms": 27.4881
+        },
+        "[PublishBody]": {
+          "calls": 9406,
+          "sum_ms": 2.7437300740000006,
+          "max_ms": 0.00165
+        },
+        "[Undistort]": {
+          "calls": 9406,
+          "sum_ms": 1876.7974520000002,
+          "max_ms": 0.78034
+        },
+        "[UpdateMap]": {
+          "calls": 9406,
+          "sum_ms": 1055.5629100000003,
+          "max_ms": 11.3309
+        },
+        "[Anchor]Update": {
+          "calls": 9406,
+          "sum_ms": 15.39889908,
+          "max_ms": 5.17583
+        },
+        "[Dense]AnchorBody": {
+          "calls": 9406,
+          "sum_ms": 19311.411470000003,
+          "max_ms": 7.6186
+        },
+        "[IMU->TF]": {
+          "calls": 188125,
+          "sum_ms": 13767.597502300001,
+          "max_ms": 25.0023
+        },
+        "[Lidar->BodyCloud]": {
+          "calls": 9406,
+          "sum_ms": 47948.80054,
+          "max_ms": 32.2955
+        },
+        "[Lidar->CloudWorld]": {
+          "calls": 9406,
+          "sum_ms": 47956.732359999995,
+          "max_ms": 32.2969
+        },
+        "[Lidar->Odom]": {
+          "calls": 9406,
+          "sum_ms": 47934.936760000004,
+          "max_ms": 32.2938
+        }
+      },
+      "trust_events": {
+        "early_precursor": 0,
+        "translation_oscillation": 0,
+        "suppression_release_3s": 0,
+        "speed_clamped": 0,
+        "hard_reanchor": 0,
+        "gicp_rejected": 0
+      }
+    }
+  },
+  "trajectory_comparison": {}
+}

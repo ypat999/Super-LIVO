@@ -1,0 +1,259 @@
+/**:
+  ros__parameters:
+    # =====================================================================
+    # 参数组织约定：按功能分组，组内按引入时间从旧到新排列，新增项追加在组末；
+    # 已被禁用/证伪的参数直接移除（代码默认值即为原行为，删除不改变行为）。
+    # =====================================================================
+
+    # ======================== 1. 地图保存 ========================
+    lio.map.save_map: true
+    lio.map.if_filter: false
+    # 支持 "~" / "$HOME" 前缀（ROSWrapper 装载时展开），配置随机器走，不写死 /home/<user>
+    lio.map.save_map_dir: "~/slam_data/pcd"
+    lio.map.map_name: "test.pcd"
+    lio.map.ds_size: 0.25
+    lio.map.save_interval: 50
+    # 点云切片保存前缀，多雷达同时建图时区分来源（"front_" -> front_scans_0.pcd）
+    lio.map.pcd_prefix: ""
+
+    # ======================== 2. ROS 话题 ========================
+    lio.ros.lidar_topic: "/livox/lidar"
+    lio.ros.imu_topic: "/livox/imu"
+    lio.ros.map_save_service_topic: "/map_save"
+
+    # ======================== 3. 传感器与 IMU ========================
+    lio.sensor.lidar_type: 1
+    lio.sensor.blind: 0.5
+    lio.sensor.maxrange: 100.0
+    lio.sensor.filter_rate: 6
+    lio.sensor.enable_filter_offset: false
+    lio.sensor.enable_downsample: true
+    lio.sensor.voxel_fliter_size: 0.25
+    # home3 0.25 复测：打开强度过滤会丢掉走廊/暗处约束点，有效点 787→562（-29%），
+    # 515 s 起轨迹分离、556 s 被 Trust 前兆判据误触发后级联发散。
+    # 关闭后 main 与 no-de-check 逐位一致（941 s max dpos = 0）。
+    lio.sensor.intensity_filter_en: false
+    # 与 no-de-check 最佳配置对齐：实测飞行验证 5.0→10.0。开关关闭时该阈值不生效。
+    lio.sensor.intensity_min: 10.0
+    # 多线雷达线数（固态雷达设为 0），full_column_interval 需要此参数
+    lio.sensor.lidar_channels: 0
+    # 每隔多少列保留完整一列（0 = 禁用），用于多线雷达保纵向信息
+    lio.sensor.full_column_interval: 0
+    # 当地重力加速度大小(m/s²)，用于 IMU 初始化和重力对齐
+    lio.sensor.gravity_norm: 9.8066
+    lio.sensor.imu_type: 1
+    # M.29 量产参数收口（B 线）：连续时间加速度噪声 0.1 → 0.01，配合 huber 0.20。
+    # 回放实测（nbg 保持 0.003）：楼梯段闭环 1.599 → 1.171 m，1f 走廊 3.519 → 3.050 m。
+    lio.sensor.imu_na: 0.01
+    lio.sensor.imu_ng: 0.1
+    lio.sensor.imu_nba: 0.0001
+    lio.sensor.imu_nbg: 0.003
+
+    # ======================== 4. 外参 ========================
+    lio.extrinsic.lidar_imu: [-0.011, -0.02329, 0.04412,
+                              1.0, 0.0, 0.0,
+                              0.0, 1.0, 0.0,
+                              0.0, 0.0, 1.0]
+    # base_link 相对 IMU/livox 的外参（x, y, z, roll, pitch, yaw，单位 m/deg），
+    # 必须与 launch 中 livox_frame -> base_link 静态 TF 等价，否则 /lio/robo/odom
+    # 与 TF 树的 base_link 不重合。
+    lio.extrinsic.odom_robo: [0.018301, 0.0, 0.068301, 180.0, -30.0, 0.0]
+
+    # ======================== 5. 哈希地图 ========================
+    lio.hash_map.hash_capacity: 2000000
+    lio.hash_map.vox_resolution: 0.25
+    # 子体素固定 2×2×2（sub_div 已取消可配置）：细体素让平面拟合更容易跨面混合，
+    # 产生系统性错误匹配，故固定为 2；平面拟合邻域 K=5 与之配对。
+    lio.hash_map.plane_knn_k: 5
+
+    # ======================== 6. ESKF ========================
+    lio.kf.kf_type: 0
+    # 迭代 ESKF 最大迭代次数：4 → 8，配合 2×2×2 子体素/K=5 提高非线性收敛度
+    lio.kf.kf_max_iterations: 8
+    lio.kf.kf_align_gravity: true
+    lio.kf.kf_quit_eps: 0.001
+
+    # ======================== 7. 输出 ========================
+    lio.output.robot: true
+    lio.output.plan_env_world: false
+    lio.output.plan_env_body: false
+    lio.output.ml_map: false
+    lio.output.planner: false
+    lio.output.map: true
+    lio.output.map_body: true
+    lio.output.pub_step: 1
+    lio.output.footprint_pub_en: true
+    # odom 协方差开关：与 no-de-check 最佳配置对齐，保持开启。
+    # 生产已验证：/lio/odom 按 n_eff 做失效膨胀，正常段仍 1e-4，
+    # 失效段 p50 5.35e-2，让 PX4 的 EKF2 gate 能拒绝接管；关闭后 covariance 全 0。
+    lio.output.odom_cov_en: true
+    lio.output.tf_base_footprint_frame: "base_footprint"
+    lio.output.world_frame: "world"
+    lio.output.imu_frame: "imu"
+
+    # ======================== 8. 计时 ========================
+    # true: 每分钟打印各阶段耗时与端到端延迟；退出时仍打印一次总结
+    lio.eva.timer: true
+
+    # ======================== 9. 动态点移除 ========================
+    lio.dynamic_removal.enable: true            # 是否启用动态点移除(行人、车辆等)
+    lio.dynamic_removal.method: 0               # 0=时序法, 1=射线法
+    lio.dynamic_removal.grid_size: 0.2          # 体素网格大小(m)
+    lio.dynamic_removal.min_neighbors: 1        # 邻居数 < 此值视为孤立点
+    lio.dynamic_removal.frame_window: 1         # [method=0] 前后各 N 帧
+    lio.dynamic_removal.raycast_min_hits: 2     # [method=1] 穿透次数阈值
+    lio.dynamic_removal.isolated_removal: false # 是否移除孤立点
+
+    # ======================== 10. SC-PGO 离线输出 ========================
+    lio.sc_pgo.enable: false
+    lio.sc_pgo.keyframe_gap: 0.5        # 关键帧平移阈值(m)
+    lio.sc_pgo.keyframe_deg_gap: 5.0    # 关键帧旋转阈值(deg)
+
+    # ======================== 11. 运行模式 ========================
+    # 单核：关闭 TBB 并行，LIO 主管线串行执行
+    lio.single_core: true
+    # 快速 TF：在 IMU 频率下发布 world->imu / world->base_footprint
+    lio.fast_tf: false
+
+    # ======================== 12. 激光观测（鲁棒核） ========================
+    # M.29 量产参数收口（B 线）：Huber 基础阈值 0.05 → 0.20，配合 imu_na=0.01，
+    # 两个回放 bag 同时改善（楼梯 1.599→1.171，1f 3.519→3.050）。
+    # 注意不要与"A 线"（hub0.20 + imu_na 0.3 + nbg 3e-3 + 法向权重 σ0.035）混用。
+    lio.observe.huber_delta_base: 0.20
+
+    # ======================== 13. 坏帧护栏 ========================
+    # 处理停顿会让 IMU 缓冲欠载，去畸变用残缺轨迹把点云扭坏，配准一次跳变
+    # 1~3.7 m 且不恢复。开启后坏帧不参与配准/建图。
+    lio.observe.frame_gap_guard_en: true
+    # 相邻雷达帧 end_time 间隔上限（秒），10 Hz 正常 ~0.1 s，取 2 倍
+    lio.observe.frame_gap_max: 0.2
+    # 允许的 IMU 头部缺口（秒）：帧首点时刻之前缺失的 IMU 时长
+    lio.observe.imu_cover_max: 0.03
+    # 安全阀：连续跳过该帧数后强制放行一帧
+    lio.observe.guard_max_consecutive: 9
+
+    # ======================== 14. 断档冻结 ========================
+    # 链路瞬时中断接回时，第一条 IMU 的 dt 等于整段断档时长；超过该值的 dt
+    # 只对齐时间基准、不积分，避免用冲击加速度积分成米级跳变。
+    lio.observe.max_imu_dt: 0.05
+
+    # ======================== 15. 位姿信任域 / LOST ========================
+    # 单帧修正跳变超阈值 → 撤销该次激光修正（保留 IMU 推算）、暂停建图，
+    # odom/TF/点云仍按当前位姿全量输出（掉线以飞行连续性优先）。
+    lio.observe.trust_guard_en: true
+    # 单帧允许的位置/姿态跳变（10Hz、2m/s 正常帧间位移约 0.2m，留 5 倍余量）
+    lio.observe.trust_jump_max: 1.0
+    # 姿态阈值 25deg：drone 实测 15deg 会误否决楼梯边缘的正确修正（闭环 4.69m），
+    # 放宽到 25deg 后闭环 0.90m、yaw 1.04deg；位置阈值仍是 1m 兜底。
+    lio.observe.trust_jump_rot_max: 25.0
+    # 状态速度硬门（m/s，0 = 关闭）：挡"每帧 <1 m 的持续拖拽"。
+    # 本 bag 实飞速度 ≤1.3 m/s，取 5.0 作兜底。
+    lio.observe.trust_vel_max: 5.0
+    # 地图新点比例门（0 = 只观测不抑制）：本帧世界系点云里"落在尚无粗体素"的
+    # 点占比。错误匹配时整帧被塞进空白区域，比例先于大幅漂移抬升。
+    # 触发 = 连续 streak 帧超阈值且本帧修正 > jump_min，动作 = 撤销本帧激光修正
+    # + 暂停建图（SUSPECT，下一帧可自恢复）。
+    # gicp_j 标定（400 s）：正常段 mean 1-5%、p99≤20%、max 29.7%；299.5 s 起
+    # 0.14→0.51 连续抬升，比位姿跑飞早约 5 s。阈值 0.25 + 连续 3 帧零误触发。
+    lio.observe.map_novelty_max: 0.25
+    lio.observe.map_novelty_jump_min: 0.10
+    lio.observe.map_novelty_jump_min_rot: 1.0
+    lio.observe.map_novelty_streak: 3
+    # 早期漂移前兆门（任一为 0 = 关闭）：新点比例与 IMU 预测速度"同时抬头"。
+    # gicp_o 统计：健康段两者从未同时成立，275.3 s 发散前 0.207/1.79 m/s 首次同时成立。
+    # home3 复测：555.5 s 正常快速转向曾被 1.2 m/s 门误判，根因是强度过滤造成的
+    # 稀疏输入；关掉过滤后 98 帧 |v|>1.2 无一超过 0.18，故恢复 1.2 保留灵敏度。
+    lio.observe.map_novelty_early: 0.18
+    lio.observe.trust_vel_early: 1.2
+    lio.observe.novelty_early_streak: 2
+    # 开阔区门控（任一为 0 = 关闭）：本帧最远点距离 / 机体系 z 跨度超门时不评估
+    # 新点比例与平移锯齿判据。home3 室内 rmax 4-9 m、z_span <10 m；
+    # 室外/大空间段 rmax 29-105 m、z_span 68-77 m，两门能干净分开。
+    lio.observe.open_guard_max_range: 20.0
+    lio.observe.open_guard_z_span: 25.0
+    # LOST 期间影子配准：修正量连续 N 帧都小于该值才重新接受观测
+    lio.observe.trust_corr_max: 0.5
+    lio.observe.trust_corr_rot_max: 10.0
+    lio.observe.lost_recover_frames: 5
+    # LOST 期间限速再锚定步长：每帧最多把位姿往配准结果拉 0.1m / 1deg
+    lio.observe.lost_slew_p: 0.10
+    lio.observe.lost_slew_r: 1.0
+    # LOST 期间是否继续向 IVox 建图（关，防止污染配准地图；PCD 片段仍照常落盘）
+    lio.observe.lost_map_en: false
+    # LOST 期间速度处理：先按 damp 衰减，再用 max 硬封顶。
+    # 实测姿态/零偏误差带来 ~5 m/s² 重力泄漏，不衰减的先验速度 6 帧就能泵到 3.4 m/s。
+    lio.observe.lost_vel_damp: 0.5
+    lio.observe.lost_vel_max: 1.0
+    # SUSPECT 连续超时兜底（秒，0 = 关闭）：按 effect_pts 分流——地图仍覆盖
+    # （>=100 点）就保图放行、恢复 Voxmap 观测；地图已不覆盖才清图重锚。
+    lio.observe.trust_suspect_max_s: 3.0
+    # LOST 连续超时兜底（秒，0 = 关闭）：GICP 长期无法恢复时强制接受 Voxmap 观测
+    # 并恢复建图，避免 conv=0 死循环把系统永久挂在 LOST。
+    lio.observe.trust_lost_max_s: 20.0
+    # 超时兜底放行的残差门（米/度）：超过该值拒绝接受，改为清空 IVox + Anchor、
+    # 以当前 IMU 位姿重锚新建地图段（24.4m 单帧跳变曾把速度冲到 125m/s）。
+    lio.observe.trust_force_accept_max_p: 3.0
+    lio.observe.trust_force_accept_max_r: 20.0
+
+    # ======================== 16. 重力观测（新增） ========================
+    # 加速度计方向约束 roll/pitch（yaw 不可观），始终启用、权重远低于激光，
+    # 按激光归一化最小特征值 lam1 连续调制（lam1/1e4）。
+    # acc_max 为权重半衰点，按平台配置；acc_lpf_tau 压震动尖峰。
+    # 本 yaml 同时用于 home 手持回放，取手持值 2.5 / 0.08；
+    # 无人机部署另用平台 yaml（a_max≈3.5 / tau≈0.04）。
+    lio.imu.gravity_obs_en: true
+    lio.imu.acc_max: 2.5
+    lio.imu.acc_lpf_tau: 0.08
+    lio.imu.gravity_sigma: 0.5
+
+    # ======================== 17. 可信 Anchor / GICP 重定位 ========================
+    # 可信 Anchor 延迟提交：最近 delay_commit_s 秒的点云先进可撤销队列，
+    # 超窗未触发 SUSPECT/LOST 才提交；0 = 关闭。
+    lio.anchor.delay_commit_s: 5.0
+    # 可信 Anchor 保留窗口（秒）
+    lio.anchor.window_s: 40.0
+    # 判 SUSPECT/LOST 时用当前去畸变机体系点云对冻结 Anchor 做 GICP，
+    # 得到独立的 world<-body 观测并覆盖 ESKF 状态（而非撤销激光修正）。
+    lio.anchor.gicp_en: true
+    # 目标地图：已提交 Anchor 帧投到 world 后按 voxel 降采样，只保留距最近
+    # 已提交帧 radius 内的点；源云同样从全量去畸变云降采样。
+    lio.anchor.gicp_target_voxel: 0.10
+    lio.anchor.gicp_target_radius: 40.0
+    # 目标地图基准只取最近 window_s 内已提交帧，按 keyframe_dt 抽帧，点数封顶
+    lio.anchor.gicp_target_window_s: 10.0
+    lio.anchor.gicp_target_keyframe_dt: 1.0
+    lio.anchor.gicp_target_max_pts: 40000
+    # 质量门：内点比例（最近邻 < 0.3 m）、米制 RMSE、相对 IMU 预测的修正量。
+    # 稠密源/目标下可行解为 inlier>0.8 / RMSE<0.10 m，这里留余量。
+    lio.anchor.gicp_min_inlier_ratio: 0.5
+    lio.anchor.gicp_max_rmse: 0.30
+    lio.anchor.gicp_max_dpos: 2.0
+    # 单次重定位最大姿态修正。收紧到 10°：接管期实测被接受的解 drot 达 3~15°/帧，
+    # 是稀疏目标图下 GICP 旋转抖动 + 目标帧被抖动姿态污染的结果。
+    lio.anchor.gicp_max_drot: 10.0
+    # 连续多少次 GICP 尝试失败后退出接管（interval=10 时 10 次 ≈ 10 s）
+    lio.anchor.gicp_fail_max: 10
+    # GICP 降频：接管期每 N 个雷达帧跑一次配准，其余帧限幅外推。
+    # 单帧 66~99 ms，10 Hz 下每 2 帧一次（≈50 ms/帧均摊）。
+    lio.anchor.gicp_frame_interval: 2
+    # 源/目标改用全量稠密去畸变云（pc_full），按体素 0.06 降采样以贴近离线 f2f 精度
+    lio.anchor.gicp_dense_en: true
+    lio.anchor.gicp_source_max_pts: 800
+    # Anchor 稠密体副本的单帧点数上限（独立于源云上限）
+    lio.anchor.gicp_body_max_pts: 3000
+    # 接管期 → 交还 Voxmap：连续 N 次 GICP 帧同时满足
+    # ① Voxmap 观测健康 ② 与 GICP 位姿一致（两套独立观测交叉校验）
+    lio.anchor.gicp_handback_frames: 10
+    lio.anchor.gicp_handback_corr_p: 0.15
+    lio.anchor.gicp_handback_corr_r: 1.5
+    lio.anchor.gicp_handback_agree_p: 0.30
+    lio.anchor.gicp_handback_agree_r: 5.0
+
+    # ======================== 18. 诊断 ========================
+    # 开启：回放时 DIAG=1 或 --ros-args -p lio.debug.level:=2。
+    #   level 1 → debug.csv；level 2 → 额外写 observability.csv
+    #   （每帧归一化信息矩阵六特征值 + 6x6 特征向量 + H_sum/H_mean + 方向覆盖）。
+    # 特征长度 L（m）：归一化扰动 δq=[δt, Lδθ]，让平移/旋转列统一到米制，
+    # 特征值才具备物理量纲。仅 level>=2 生效，可按场景调 0.5~2.0。
+    lio.debug.feature_length: 1.0
+

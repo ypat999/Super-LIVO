@@ -29,6 +29,11 @@ struct AlignOptions {
   int min_pairs{3};            // 最少相邻对数（≥3 → ≥4 KF）
   double max_gravity_err{0.05};
   int bg_gn_iterations{8};
+  // Optional gyro-bias calibration from the stationary pre-bootstrap window.
+  // When valid, align() uses it directly: short VO windows can observably
+  // corrupt the closed-form bias through visual rotation noise.
+  Eigen::Vector3d bg_prior{Eigen::Vector3d::Zero()};
+  bool has_bg_prior{false};
   // Iteration15 根因修复：起步行走的重力-加速度简并使自由闭式解 g 方向倾斜
   // 8.78°（参照=静止段重力经陀螺积分传播到窗口首 KF，只含旋转、对简并免疫，
   // 精度 ~1°），幽灵水平加速度 1.5 m/s² → ba 饱和 → 传播漂移 → 跟踪崩解。
@@ -43,9 +48,9 @@ struct AlignResult {
   double s{1.0};
   Eigen::Matrix3d R_g{Eigen::Matrix3d::Identity()};  // VO 世界系 → 规范世界系
   Eigen::Vector3d bg{Eigen::Vector3d::Zero()};
-  // 各窗口 KF 的速度（VO 世界系、任意尺度；与 window 下标一一对应）。
-  // 闭式解本来就算出了 v_0..v_m，必须导出：进入 kVio 时若把 v 留成 0，
-  // IMU 因子残差会瞬间放大十几倍，BA 会把位姿拉坏。
+  // Metric velocities in the input VO world orientation (applyAlignment
+  // rotates them by R_g; it must NOT multiply them by s again). One per KF.
+  // 进入 kVio 时若把 v 留成 0，IMU 因子残差会瞬间放大，BA 会把位姿拉坏。
   std::vector<Eigen::Vector3d> v;
   // Iteration15 诊断：闭式解 VO 系重力向量与线性方程组条件数。
   // δ(g_vo, acc 静止段参照) 反向（~171°）且 |rv| 自洽 → 自洽性检查对 g 绝对

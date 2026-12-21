@@ -31,6 +31,20 @@ namespace colorizer {
 /// 彩色点云流水线：同步 -> 逐点位姿插值 -> 投影 -> 遮挡检查 -> RGB 赋值。
 class ColorizerPipeline {
  public:
+  /// 可选的逐帧诊断计数；默认 nullptr，不改变处理逻辑。
+  struct Stats {
+    std::size_t input{0};
+    std::size_t pose_fail{0};
+    std::size_t behind_or_outside_frustum{0};
+    std::size_t fov_reject{0};
+    std::size_t hits{0};
+    std::size_t depth_edge_reject{0};
+    std::size_t occlusion_reject{0};
+    std::size_t low_quality_reject{0};
+    std::size_t rgb_assign_fail{0};
+    std::size_t assigned{0};
+  };
+
   struct Options {
     CameraIntrinsics intrinsics;                          ///< 相机内参
     Eigen::Matrix4d T_cl{Eigen::Matrix4d::Identity()};    ///< LiDAR -> Camera 外参
@@ -51,6 +65,31 @@ class ColorizerPipeline {
   /// @param point_stamps 与 points_lidar 一一对应的每点采集时间戳
   /// @param images       候选图像缓存（含曝光中点时间戳）
   /// @param poses        LiDAR 位姿采样缓存（用于运动补偿插值）
+  /// @param use_provided_image_only 为 true 时 images 必须恰好包含一张有效图，
+  ///        跳过图像-扫描时间匹配，用于在线多视角历史图像。点云时间戳仍用于
+  ///        位姿插值和运动补偿，不能传入历史图像时刻代替。
+  std::vector<ColoredPoint> process(const std::vector<Eigen::Vector3f>& points_lidar,
+                                    const std::vector<double>& point_stamps,
+                                    const std::vector<TimedImage>& images,
+                                    const std::vector<PoseSample>& poses,
+                                    Stats* stats,
+                                    const std::vector<double>* raw_distortion,
+                                    bool use_provided_image_only) const;
+
+  // 六参数兼容符号：默认实参不会生成独立函数，显式声明/定义供旧调用方链接。
+  std::vector<ColoredPoint> process(const std::vector<Eigen::Vector3f>& points_lidar,
+                                    const std::vector<double>& point_stamps,
+                                    const std::vector<TimedImage>& images,
+                                    const std::vector<PoseSample>& poses,
+                                    Stats* stats,
+                                    const std::vector<double>* raw_distortion) const;
+
+  /// 兼容已编译调用方的五参数/四参数符号；均等价于 raw_distortion=nullptr。
+  std::vector<ColoredPoint> process(const std::vector<Eigen::Vector3f>& points_lidar,
+                                    const std::vector<double>& point_stamps,
+                                    const std::vector<TimedImage>& images,
+                                    const std::vector<PoseSample>& poses,
+                                    Stats* stats) const;
   std::vector<ColoredPoint> process(const std::vector<Eigen::Vector3f>& points_lidar,
                                     const std::vector<double>& point_stamps,
                                     const std::vector<TimedImage>& images,

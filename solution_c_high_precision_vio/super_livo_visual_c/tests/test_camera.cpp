@@ -21,6 +21,23 @@ TEST(Pinhole, ProjectUnprojectRoundtrip) {
   }
 }
 
+TEST(Pinhole, UnitBearingRhoUsesOpticalAxisZ) {
+  const sc::Pinhole cam(300.0, 300.0, 160.0, 120.0, 320, 240,
+                        std::vector<double>{});
+  const Eigen::Vector3d bearing = cam.unprojectNormalized(220.0, 170.0);
+  ASSERT_NEAR(bearing.norm(), 1.0, 1e-15);
+  const double z = 5.0;
+  const double rho = sc::Pinhole::rhoFromCameraZ(bearing, z);
+  const Eigen::Vector3d p_c = bearing / rho;
+  EXPECT_NEAR(p_c.z(), z, 1e-12);
+  EXPECT_NEAR(sc::Pinhole::cameraZFromRho(bearing, rho), z, 1e-12);
+  EXPECT_NEAR(cam.project(p_c).x(), 220.0, 1e-10);
+  EXPECT_NEAR(cam.project(p_c).y(), 170.0, 1e-10);
+  // rho is inverse radial distance, not inverse optical-axis z.
+  EXPECT_NEAR(1.0 / rho, p_c.norm(), 1e-12);
+  EXPECT_GT(std::abs(1.0 / rho - z), 0.1);
+}
+
 TEST(Pinhole, RectifyKeepsSize) {
   const sc::Pinhole cam(646.78, 646.66, 313.46, 261.40, 64, 64,
                         std::vector<double>{-0.076160, 0.123001});

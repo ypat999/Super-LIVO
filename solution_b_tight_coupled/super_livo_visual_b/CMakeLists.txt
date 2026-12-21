@@ -1,10 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(super_livo_visual_b)
 
-if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 17)
-  set(CMAKE_CXX_STANDARD_REQUIRED ON)
-endif()
+# super_lio 以 C++20 构建；继承其类布局时必须保持同一语言标准（尤其 std::function）。
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
@@ -35,8 +34,6 @@ add_library(${PROJECT_NAME} SHARED
   src/constraint/lidar_visual_constraint.cpp
   src/constraint/msckf_constraint.cpp
   src/constraint/photometric_constraint.cpp
-  src/estimator/unified_estimator.cpp
-  src/estimator/map_commit_scheduler.cpp
   src/estimator/rotation_refiner.cpp
   src/estimator/rotation_estimator.cpp
 )
@@ -67,6 +64,41 @@ target_include_directories(visual_b_app PRIVATE
 target_link_libraries(visual_b_app ${PROJECT_NAME} ${PCL_LIBRARIES} super_lio::lio)
 ament_target_dependencies(visual_b_app rclcpp sensor_msgs nav_msgs geometry_msgs cv_bridge pcl_conversions pointcloud_colorizer)
 
+# ---- 轻量回归测试（不依赖 GTest/ROS 运行时） ------------------------------
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(test_feature_geometry
+    tests/test_feature_geometry.cpp
+    src/feature_map/feature_track.cpp
+    src/feature_map/keyframe_manager.cpp
+    src/constraint/msckf_constraint.cpp
+  )
+  target_include_directories(test_feature_geometry PRIVATE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
+  target_link_libraries(test_feature_geometry PRIVATE Eigen3::Eigen)
+  add_test(NAME feature_geometry COMMAND test_feature_geometry)
+
+  add_executable(test_visual_factor tests/test_visual_factor.cpp)
+  target_include_directories(test_visual_factor PRIVATE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  )
+  target_link_libraries(test_visual_factor PRIVATE Eigen3::Eigen)
+  add_test(NAME visual_factor COMMAND test_visual_factor)
+
+  add_executable(test_anchor_mismatch
+    tests/test_anchor_mismatch.cpp
+    src/constraint/lidar_visual_constraint.cpp
+    src/feature_map/feature_track.cpp
+  )
+  target_include_directories(test_anchor_mismatch PRIVATE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    ${super_livo_common_INCLUDE_DIRS}
+  )
+  target_link_libraries(test_anchor_mismatch PRIVATE Eigen3::Eigen)
+  add_test(NAME anchor_mismatch COMMAND test_anchor_mismatch)
+endif()
+
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch
   DESTINATION share/${PROJECT_NAME}
@@ -82,5 +114,8 @@ install(TARGETS ${PROJECT_NAME} visual_b_app
 
 ament_export_include_directories(include)
 ament_export_dependencies(rclcpp Eigen3 OpenCV sensor_msgs nav_msgs geometry_msgs cv_bridge pcl_conversions pointcloud_colorizer super_livo_common)
+# 公共头文件包含 super_lio.h；链接/继承该库的下游目标也必须使用 C++20。
+target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
+target_compile_features(visual_b_app PRIVATE cxx_std_20)
 ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
 ament_package()

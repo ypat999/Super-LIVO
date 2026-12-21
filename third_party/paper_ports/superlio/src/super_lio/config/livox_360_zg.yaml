@@ -1,0 +1,180 @@
+# Super-LIO 配置文件 - Livox Mid-360 激光雷达
+# 各参数详细说明如下
+
+/**:
+  ros__parameters:
+
+    # ======================== 地图保存相关参数 ========================
+    # 是否保存地图。true: 程序结束时保存点云地图; false: 不保存
+    lio.map.save_map: true
+    # 保存地图时是否进行体素滤波降采样。true: 使用体素滤波后保存; false: 保存原始点云
+    lio.map.if_filter: false
+    # 地图保存的根目录路径，支持绝对路径和相对路径
+    lio.map.save_map_dir: "/home/ztl/slam_data/pcd"
+    # 最终合并地图的文件名，保存为PCD格式
+    lio.map.map_name: "test.pcd"
+    # 地图保存时体素滤波的体素大小(米)，值越小地图越精细但文件越大
+    lio.map.ds_size: 0.25
+    # 每隔多少帧自动保存一次增量点云到PCD文件夹，用于断点恢复; 0或负数表示不自动保存
+    lio.map.save_interval: 50
+    # PCD文件名前缀，用于区分不同数据源保存的点云文件
+    lio.map.pcd_prefix: ""
+
+    # ======================== ROS话题相关参数 ========================
+    # 订阅的LiDAR点云话题名
+    lio.ros.lidar_topic: "livox/lidar"
+    # 订阅的IMU数据话题名
+    lio.ros.imu_topic: "livox/imu"
+
+    # ======================== 传感器相关参数 ========================
+    # 激光雷达类型编号:
+    #   1 = LIVOX (Livox系列雷达，如Mid-360)
+    #   2 = HESAI16 (禾赛16线雷达)
+    #   3 = VELO16 (Velodyne 16线雷达)
+    #   4 = VELO32 (Velodyne 32线雷达)
+    #   5 = VEL_NCLT (NCLT数据集Velodyne格式)
+    #   6 = LS16 (镭神16线雷达)
+    #   7 = OUSTER (Ouster雷达)
+    #   8 = GAZEBO (Gazebo仿真雷达)
+    #   9 = ROBOSENSE_AIRY (速腾聚创AirY雷达)
+    lio.sensor.lidar_type: 1
+    # 最小有效距离(米)，小于此距离的点被剔除，用于去除近距离噪点/自车点
+    lio.sensor.blind: 0.1
+    # 最大有效距离(米)，大于此距离的点被剔除，用于去除远距离噪声点
+    lio.sensor.maxrange: 100.0
+    # 点云采样间隔，每隔N个点取1个。1=不降采样; 3=每3个点取1个，减少计算量
+    lio.sensor.filter_rate: 1
+    lio.sensor.enable_filter_offset: false
+    # 是否对去畸变后的点云进行体素滤波降采样
+    lio.sensor.enable_downsample: true
+    # 点云体素滤波的体素大小(米)，值越大点云越稀疏，计算越快
+    lio.sensor.voxel_fliter_size: 0.25
+    # 是否启用强度滤波，剔除低强度点
+    lio.sensor.intensity_filter_en: false
+    # 强度滤波阈值，低于此值的点被剔除（仅intensity_filter_en为true时生效）
+    lio.sensor.intensity_min: 10.0
+    # 多线雷达线数（固态雷达设为0），full_column_interval 需要此参数
+    lio.sensor.lidar_channels: 0
+    # 每隔多少列保留完整一列（0=禁用），用于多线雷达保纵向信息
+    lio.sensor.full_column_interval: 0
+    # 当地重力加速度大小(m/s²)，用于IMU初始化和重力对齐，影响定位精度
+    lio.sensor.gravity_norm: 9.8066
+    # IMU类型编号:
+    #   0 = 外置IMU（如数据集中的独立IMU）
+    #   1 = 内置IMU（如Livox Mid-360内置IMU）
+    lio.sensor.imu_type: 1
+    # IMU加速度计噪声标准差(m/s²/√Hz)，值越大对加速度计信任越低
+    lio.sensor.imu_na: 0.1
+    # IMU陀螺仪噪声标准差(rad/s/√Hz)，值越大对陀螺仪信任越低
+    lio.sensor.imu_ng: 0.1
+    # IMU加速度计零偏游走噪声(m/s³/√Hz)，控制零偏随时间的变化速率
+    lio.sensor.imu_nba: 0.0001
+    # IMU陀螺仪零偏游走噪声(rad/s²/√Hz)，控制零偏随时间的变化速率
+    lio.sensor.imu_nbg: 0.0001
+
+    # ======================== 外参标定相关参数 ========================
+    # LiDAR到IMU的外参，格式为 [tx, ty, tz, R11, R12, R13, R21, R22, R23, R31, R32, R33]
+    # 前3个值为平移(米)，后9个值为3x3旋转矩阵(行优先)
+    # 表示IMU坐标系下LiDAR的位姿，即 T_lidar_imu
+    lio.extrinsic.lidar_imu: [-0.011, -0.02329, 0.04412, 
+                              1.0, 0.0, 0.0, 
+                              0.0, 1.0, 0.0, 
+                              0.0, 0.0, 1.0]
+    # 里程计坐标系到机器人坐标系的外参，格式为 [tx, ty, tz, roll, pitch, yaw]
+    # 前3个值为平移(米)，后3个值为欧拉角(度)，RPY顺序
+    # 用于将IMU位姿转换到机器人本体坐标系，通常用于足式/轮式机器人
+    lio.extrinsic.odom_robo: [-0.35, 0.0, -0.2, 0.0, 11.0, 0.0]
+
+    # ======================== 哈希地图(体素地图)参数 ========================
+    # 体素哈希地图的最大容量(体素数量)，影响可建图面积，增大可支持更大场景
+    lio.hash_map.hash_capacity: 2000000
+    # 体素地图的分辨率(米)，即每个体素的边长，越小地图越精细但内存占用越大
+    lio.hash_map.vox_resolution: 0.25
+
+    # ======================== 卡尔曼滤波器参数 ========================
+    # 卡尔曼滤波器类型:
+    #   0 = ESKF (误差状态卡尔曼滤波，默认推荐)
+    #   1 = ESKF (同上)
+    #   2 = InESKF (不变扩展卡尔曼滤波)
+    lio.kf.kf_type: 0
+    # 卡尔曼滤波更新时的最大迭代次数，增加可提高收敛性但增加计算量
+    lio.kf.kf_max_iterations: 4
+    # 是否在初始化时进行重力对齐。true: 利用IMU静置数据估计初始姿态使Z轴朝上
+    lio.kf.kf_align_gravity: true
+    # 卡尔曼滤波迭代收敛阈值，当状态更新量小于此值时提前退出迭代
+    lio.kf.kf_quit_eps: 0.001
+
+    # ======================== 输出相关参数 ========================
+    # 是否发布机器人本体坐标系的里程计信息（需配合odom_robo外参使用）
+    lio.output.robot: true
+    # 是否发布世界坐标系下的规划环境地图
+    lio.output.plan_env_world: false
+    # 是否发布机体坐标系下的规划环境地图
+    lio.output.plan_env_body: false
+    # 是否发布多层级(Multi-Level)地图
+    lio.output.ml_map: false
+    # 是否启用规划器相关输出
+    lio.output.planner: false
+    # 是否发布稀疏特征点云地图（世界坐标系）
+    lio.output.map: true
+    # 是否发布稠密点云地图（世界坐标系）
+    lio.output.dense: false
+    # 是否发布稀疏特征点云地图（机体坐标系）
+    lio.output.map_body: true
+    # 是否发布稠密点云地图（机体坐标系）
+    lio.output.dense_body: true
+    # 地图发布时的降采样步长，每隔N个体素发布1个，增大可减少发布数据量
+    lio.output.pub_step: 1
+    # 是否发布base_footprint的TF变换（world->base_footprint）
+    lio.output.footprint_pub_en: false
+    # base_footprint的TF帧名
+    lio.output.tf_base_footprint_frame: "base_footprint"
+    # 世界坐标系的TF帧名
+    lio.output.world_frame: "world"
+    # IMU坐标系的TF帧名
+    lio.output.imu_frame: "imu"
+
+    # ======================== 评估计时参数 ========================
+    # 是否启用计时评估，输出各模块的运行耗时统计信息
+    lio.eva.timer: false
+    
+    # ======================== 动态物体去除参数 ========================
+    # 是否启用动态物体去除功能
+    lio.dynamic_removal.enable: false
+    # 动态物体去除方法:
+    #   0 = Temporal (时序方法，基于多帧一致性检测)
+    #   1 = Raycast (光线投射方法，基于可见性检测)
+    lio.dynamic_removal.method: 0
+    # 动态物体检测的体素网格大小(米)
+    lio.dynamic_removal.grid_size: 0.2
+    # 体素被视为静态的最小邻居数，邻居越少越可能为动态点
+    lio.dynamic_removal.min_neighbors: 2
+    # 时序方法的帧窗口大小，在多少帧内统计一致性（method=0时生效）
+    lio.dynamic_removal.frame_window: 1
+    # 光线投射方法的最小命中次数阈值（method=1时生效）
+    lio.dynamic_removal.raycast_min_hits: 2
+    # 是否去除孤立体素点（无邻居的离散点）
+    lio.dynamic_removal.isolated_removal: false
+
+    # ======================== SC-PGO 离线处理参数 ========================
+    # 是否启用 SC-PGO 兼容数据输出（输出 body-frame 扫描 + KITTI 位姿到 Scans/ 目录）
+    lio.sc_pgo.enable: false
+    # 关键帧平移距离阈值(米)，累计平移超过此值抽取一帧
+    lio.sc_pgo.keyframe_gap: 5.0
+    # 关键帧旋转角度阈值(度)，累计旋转超过此值抽取一帧
+    lio.sc_pgo.keyframe_deg_gap: 10.0
+
+    # ======================== 单核模式 ========================
+    # 是否启用单核运行模式。true: 关闭TBB并行，LIO主管线串行执行（Output/Save独立线程不受影响）; false: 正常并行
+    lio.single_core: true
+
+    # ======================== 快速TF模式 ========================
+    # 是否在IMU频率下发布tf（world->imu, world->base_footprint），降低tf延迟
+    lio.fast_tf: false
+
+        # IMU订阅的QoS可靠性设置。true: reliable(可靠传输); false: best_effort(尽力传输)
+    # reliable: 保证数据完整性,适合关键数据; best_effort: 低延迟,适合高频传感器数据
+    lio.ros.imu_qos_reliable: false
+    # LiDAR订阅的QoS可靠性设置。true: reliable(可靠传输); false: best_effort(尽力传输)
+    # reliable: 保证数据完整性,适合关键数据; best_effort: 低延迟,适合高频传感器数据
+    lio.ros.lidar_qos_reliable: false

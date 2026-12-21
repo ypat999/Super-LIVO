@@ -1,0 +1,21 @@
+/**:
+  ros__parameters:
+    super_livo_visual:
+      # banner4/test20261118 use full-resolution 1280x1024 images. C's base
+      # visual_c_params.yaml is Retail 640x512 and must not leak into this arm.
+      scale: 1.0
+      cam_width: 1280.0
+      cam_height: 1024.0
+      cam_fx: 708.63125924497740
+      cam_fy: 708.71513587278127
+      cam_cx: 644.49372682521789
+      cam_cy: 495.88359175254533
+      cam_d: [0.054466418090825280, -0.045147373415016401,
+              0.0000085461102120314711, 0.0010486594840736336]
+      calib.camera_intrinsic_yaml: ""
+      # T_ic=T_il*T_cl^-1 for the move rig, T_il=[-0.011,-0.02329,+0.04412].
+      # The D exporter independently derives and overrides this same matrix.
+      calib.T_imu_cam: [-0.017100277, 0.482158658, 0.875916838, 0.114196068,
+                        -0.999833252, -0.002614785, -0.018079803, 0.003235167,
+                        -0.006426911, -0.876079840, 0.482123168, -0.083714162,
+                        0.0, 0.0, 0.0, 1.0]

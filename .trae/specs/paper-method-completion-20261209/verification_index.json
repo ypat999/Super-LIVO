@@ -1,0 +1,320 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-12T16:57:35+08:00",
+  "scope": [
+    "third_party/paper_ports/fl2",
+    "third_party/paper_ports/superlio",
+    ".trae/specs/paper-method-completion-20261209"
+  ],
+  "overall_status": "incomplete",
+  "accuracy_claim": "none; no ground truth or absolute ATE evaluation",
+  "artifacts": {
+    "fl2_binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+    "fl2_binary_sha256": "7f6996c7bb69542c5f2183ed6f570a7659b0b0cfd0681322d2e763a592f94405",
+    "superlio_library": "/tmp/paper_ports/superlio/build/super_lio/liblio.so",
+    "superlio_library_sha256": "3fee2367a47d7c2ac591652fe80b4aa568a3e1816e0a5cee9db447b55b2a582b",
+    "fl2_csv_columns": 63
+  },
+  "tests": [
+    {
+      "name": "fl2_ctest",
+      "command": "ctest --test-dir /tmp/paper_ports/completion_20261209/fl2_build --output-on-failure",
+      "result": "6/6 passed",
+      "tests": [
+        "rs_trajectory_math",
+        "rs_diagnostics_csv",
+        "rs_augmented_runtime",
+        "rs_lidar_row_jacobian",
+        "rs_config_presets",
+        "rs_imu_propagation"
+      ]
+    },
+    {
+      "name": "superlio_ctest",
+      "command": "ctest --test-dir /tmp/paper_ports/superlio/build/super_lio --output-on-failure",
+      "result": "4/4 passed",
+      "tests": [
+        "test_dalio_info",
+        "test_adaptive_voxel",
+        "test_octvox_fallback",
+        "test_batch_map_write"
+      ]
+    },
+    {
+      "name": "fl2_config_python",
+      "command": "python3 third_party/paper_ports/fl2/tests/rs_config_test.py",
+      "result": "passed"
+    }
+  ],
+  "runs": [
+    {
+      "id": "off_row_reduced2_181127",
+      "directory": "/tmp/paper_ports/completion_20261209/off_row_reduced2_181127",
+      "mode": "augmented=false, row residuals enabled",
+      "play_timeout": "35s",
+      "node_rc": 0,
+      "diagnostic_rows": 255,
+      "clones": 0,
+      "vio_joint_updates": 0,
+      "outer_iterations": 1037,
+      "accepted_iterations": 881,
+      "photometric_residual_rows_accumulated_over_iterations": 3132926656,
+      "nonzero_knot_rows": 0,
+      "notes": "Explicit 19D reduced-base row path executed. All-disabled original-path equivalence remains unproven."
+    },
+    {
+      "id": "condition_smoke_180349",
+      "directory": "/tmp/paper_ports/completion_20261209/condition_smoke_180349",
+      "mode": "augmented",
+      "play_timeout": "35s",
+      "node_rc": 0,
+      "active_frames": 60,
+      "vio_joint_updates_final_csv": 595,
+      "vio_rejections": 0,
+      "lio_inverse_condition_min": 4.019545e-6,
+      "lio_inverse_condition_max": 0.004231992,
+      "notes": "First 63-column schema run; per-frame LIO counters and condition diagnostics verified."
+    },
+    {
+      "id": "large_dx_trace_173940",
+      "directory": "/tmp/paper_ports/completion_20261209/large_dx_trace_173940",
+      "mode": "augmented",
+      "play_rate": 0.25,
+      "play_rc": 0,
+      "node_rc": 0,
+      "active_frames": 503,
+      "image_span_seconds": 52.299651980400085,
+      "max_clone_dx": 4.925885179,
+      "large_dx_log_records": 0,
+      "notes": "Did not reach the earlier late anomaly; not a reproduction or refutation. Median VIO jac/EKF timing from logs was about 11 ms / 483 ms."
+    },
+    {
+      "id": "td_aug_smoke_102319",
+      "directory": "/tmp/paper_ports/completion_20261209/td_aug_smoke_102319",
+      "mode": "augmented",
+      "td_estimate_enable": true,
+      "play_timeout": "40s",
+      "node_rc": 0,
+      "active_frames": 68,
+      "td_nonzero_jacobian_frames": 67,
+      "td_nonzero_step_frames": 67,
+      "notes": "TD gradient/Jacobian nonzero after fix; large capped steps are not calibration accuracy evidence."
+    },
+    {
+      "id": "off_after_time_fix_102604",
+      "directory": "/tmp/paper_ports/completion_20261209/off_after_time_fix_102604",
+      "mode": "off",
+      "play_timeout": "35s",
+      "node_rc": 0,
+      "diagnostic_rows": 253,
+      "active_frames": 0,
+      "clones": 0,
+      "notes": "Online branch smoke after timestamp initialization fix; not a bitwise 19D regression."
+    },
+    {
+      "id": "fail_lio_at2_094012",
+      "directory": "/tmp/paper_ports/completion_20261209/fail_lio_at2_094012",
+      "mode": "augmented",
+      "fault": "RS_AUG_TEST_FAIL_LIO_SOLVE_AT=2",
+      "node_rc": 0,
+      "injected_failures": 1,
+      "notes": "Real LIO solve-failure rollback path executed; later frames continued."
+    },
+    {
+      "id": "fail_vio_at2_094201",
+      "directory": "/tmp/paper_ports/completion_20261209/fail_vio_at2_094201",
+      "mode": "augmented",
+      "fault": "RS_AUG_TEST_FAIL_VIO_SOLVE_AT=2",
+      "node_rc": 0,
+      "injected_failures": 1,
+      "vio_rejections_in_final_csv": 1,
+      "notes": "Real VIO solve-failure rollback path executed; later processing continued."
+    },
+    {
+      "id": "scan_wide_quarter_092718",
+      "directory": "/tmp/paper_ports/completion_20261209/scan_wide_quarter_092718",
+      "mode": "augmented",
+      "play_rate": 0.25,
+      "play_rc": 0,
+      "node_rc": 0,
+      "active_frames": 899,
+      "image_span_seconds": 115.30006504058838,
+      "vio_joint_updates_total": 7073,
+      "vio_rejections_total": 0,
+      "max_lio_clone_dx_norm_per_frame": 88.005959244,
+      "max_lio_cross_cov_delta": 0.854381888,
+      "status": "long-run warning, not a full-bag pass",
+      "notes": "Late large corrections coincided with effective LIO feature counts dropping to tens or two; cause unresolved. CSV in this run predates per-frame counter semantics and 62-column schema."
+    },
+    {
+      "id": "home3_final_20261210",
+      "directory": "/tmp/paper_ports/runs/home3_final_20261210/port",
+      "dataset": "home3",
+      "bag_rc": 0,
+      "node_rc": 0,
+      "debug_frames": 9406,
+      "odom_records": 9400,
+      "duration_seconds": 940.5,
+      "status": "completed rerun; historical divergence root cause not claimed fixed"
+    },
+    {
+      "id": "pcd_pair_20261210",
+      "directory": ".trae/specs/paper-method-completion-20261209/artifacts/pcd_comparison",
+      "raw_runs": "/tmp/paper_ports/pcd_compare_20261210",
+      "fl2": {
+        "dataset": "Retail_Street",
+        "segment_note": "55 s timeout capture; 407 diagnostic frames per port variant spanning 53.9 s of image time, not a full-bag map",
+        "original_points": 49541,
+        "port_off_points": 49496,
+        "port_aug_points": 85662,
+        "port_off_to_original_mean_m": 0.006615967891750095,
+        "port_off_to_original_p95_m": 0.02767268065918101,
+        "port_aug_to_original_mean_m": null,
+        "port_aug_to_original_p95_m": null,
+        "port_aug_validated_run": "/tmp/paper_ports/pcd_compare_20261210/fl2_aug_valid/port_aug",
+        "port_aug_active_frames": 95,
+        "port_aug_diagnostic_frames": 96,
+        "port_aug_vio_joint_updates": 39190,
+        "port_aug_lio_joint_updates": 469,
+        "port_aug_image_span_s": 9.499534964561462,
+        "comparison_warning": "The first port_aug PCD/statistics were invalid: a sed replacement enabled rolling_shutter.enable instead of rs_trajectory.enable, leaving 0 active frames. Those artifacts are quarantined. Valid aug covered only ~9.5 image seconds versus ~53.9 s for original/off, so no symmetric map-distance or benefit conclusion is valid.",
+        "original_node_rc": 139,
+        "port_node_rc": 0,
+        "pcd_saved_before_original_exit_segfault": true
+      },
+      "superlio": {
+        "dataset": "home3/build_map_record_home_3",
+        "processed_debug_span_s": 48.6,
+        "debug_frames_each": 487,
+        "map_pcd_points_each": 7327679,
+        "map_ori_pcd_points_each": 7514789,
+        "map_pcd_sha256": "0c03de7e9f195d120c56c72fda59db8b6162ff4a198b61979cc228df4954d931",
+        "map_ori_pcd_sha256": "4991bf9dcdd322c07ee43e40451755a7182791dde29819de3d7aedaaf50696ab",
+        "byte_identical_original_port": true
+      },
+      "method": "bidirectional nearest neighbor in raw world frame; no alignment; not ATE",
+      "delivery_verification": "all 11 archived PCD files readable; 2 self-contained HTML viewers checked in Chromium/WebGL",
+      "status": "short-segment visual comparison generated; full-bag PCD and accuracy evaluation remain separate"
+    },
+    {
+      "id": "paper_lio_guard_origin_full_cd_20261212",
+      "directory": "/tmp/paper_ports/debug_evidence_paper-lio-repeatability",
+      "runs": {
+        "C": "/tmp/paper_ports/debug_evidence_paper-lio-repeatability/guard_origin_fix_full/port_off",
+        "D": "/tmp/paper_ports/debug_evidence_paper-lio-repeatability/guard_origin_fix_full_repeat/port_off"
+      },
+      "mode": "augmented=false, all RS row/query/residual/color switches off",
+      "play_rate": 0.25,
+      "play_rc": 0,
+      "node_rc": 0,
+      "lio_poses_each": 1352,
+      "map_updates_each": 1352,
+      "guard_skips_each": 0,
+      "solve_failure_or_nonfinite_each": 0,
+      "common_timestamps_C_D": 1352,
+      "C_vs_D_position_m": {
+        "mean": 0.00837401325554159,
+        "median": 0.008159696335488506,
+        "p95": 0.01681849728721342,
+        "max": 0.036281468175915946
+      },
+      "B_vs_A_before_fix_position_m": {
+        "common": 1339,
+        "mean": 0.06644836434021853,
+        "p95": 0.15753904372884825,
+        "max": 0.1753400949954117
+      },
+      "pcd": {
+        "C_raw_points": 8732095,
+        "C_raw_sha256": "c534e8511f37cc6aba10b33a2e21c0b71f3d5b4a21cec4852018266da1b5ce19",
+        "D_raw_sha256": "551c047bdd3eba9b220de5f9d97a31886537117e83f86b965ce7469316e232a2",
+        "delivery": "/home/ywj/slam_data/output/paper_pcd_comparison_20261212/fl2/guard_origin_fix_full/"
+      },
+      "method": "same timestamp, raw world position, no alignment; not ATE",
+      "notes": "Stale initialization guard window corrected and real ImuProcess propagation origin used. Repeatability improved but is not deterministic equivalence. C had three IMU loop-back lines, D none; C/D differed by one pre-init IMU callback. Full metrics: /tmp/paper_ports/debug_evidence_paper-lio-repeatability/full_comparison.json"
+    },
+    {
+      "id": "tr54_lio_fixture_and_row19_20261212",
+      "directory": "/tmp/paper_ports/tr54_20261212",
+      "archive": ".trae/specs/paper-method-completion-20261209/artifacts/tr54_parity",
+      "status": "partial_pass_TR54_still_open",
+      "lio_fixture": {
+        "source": "/tmp/paper_ports/tr54_20261212/lio_fixture.cpp",
+        "original_build": "/tmp/paper_ports/original_fl2_build",
+        "port_build": "/tmp/paper_ports/completion_20261209/fl2_build",
+        "threads": 1,
+        "frames": 6,
+        "input_points": 2747,
+        "voxels": 808,
+        "final_rot_max_abs_diff": 2.168404344971009e-19,
+        "final_pos_max_abs_diff_m": 1.0842021724855044e-19,
+        "final_cov_max_abs_diff": 3.308722450212111e-24,
+        "map_numeric_max_abs_diff": 3.637978807091713e-12,
+        "tolerances": {
+          "rot": 1e-12,
+          "pos": 1e-10,
+          "vel": 1e-10,
+          "bias_g": 1e-12,
+          "bias_a": 1e-10,
+          "gravity": 1e-10,
+          "cov": 1e-9,
+          "map_numeric": 1e-10
+        },
+        "structure_match": true,
+        "report": "/tmp/paper_ports/tr54_20261212/fixture_report.json",
+        "map_report": "/tmp/paper_ports/tr54_20261212/map_report.json"
+      },
+      "row19": {
+        "directory": "/tmp/paper_ports/tr54_20261212/row19_short/port_row19",
+        "diagnostic_rows": 107,
+        "image_span_s": 10.599853157997131,
+        "node_rc": 0,
+        "active_frames": 0,
+        "max_clones": 0,
+        "vio_joint_updates": 0,
+        "lio_joint_updates": 0,
+        "nonzero_knot_rows": 0,
+        "photometric_residuals_accumulated": 440550464,
+        "outer_iterations": 386,
+        "accepted_iterations": 302,
+        "report": "/tmp/paper_ports/tr54_20261212/row19_short/port_row19/row19_report.json",
+        "pcd_delivery": "/home/ywj/slam_data/output/paper_pcd_comparison_20261212/fl2/tr54_row19/"
+      },
+      "uncontrolled_original_off_bag": {
+        "directory": "/tmp/paper_ports/tr54_20261212/short_bag",
+        "original_updates": 83,
+        "port_updates": 109,
+        "original_guard_warnings": 26,
+        "port_guard_warnings": 0,
+        "common_poses": 83,
+        "position_mean_m": 0.011540161987421903,
+        "position_max_m": 0.03250009613831934,
+        "note": "Different processed frame sets; not an RS regression or online tolerance result."
+      },
+      "imu_fixture_inconclusive": {
+        "directory": "/tmp/paper_ports/tr54_20261212",
+        "unwarmed_state_cov_max_diff": 0.0,
+        "first_frame_point_max_diff_m": 4.754066467285156e-4,
+        "different_first_frame_points": 48,
+        "later_five_frames_identical": true,
+        "zero_curvature_control_all_identical": true,
+        "interpretation": "First-frame deskew/initialization boundary; original has uninitialized last_prop_end_time while port initializes it. Not proven RS regression.",
+        "warmup_variant_status": "INVALID_TIME_SEQUENCE_OR_INCONCLUSIVE",
+        "warmup_max_state_diff": 9.264577957464604e-4,
+        "warmup_max_cov_diff": 0.13616428871925612,
+        "warmup_max_point_diff": 9.435415267944336e-5
+      },
+      "remaining": "Full validated IMU propagation, complete multi-patch VIO optimization and deterministic same-input original-vs-port online parity remain uncovered; do not close TR-5.4 or AC-5 from this partial evidence."
+    }
+  ],
+  "open_items": [
+    "Explain residual full-bag C/D run variation (mean 8.37 mm, max 36.28 mm); test same-IMU-set initialization or pre-downsample point/prior hashes before claiming deterministic default-off equivalence.",
+    "Diagnose separate IMU timeline jump/loop-back behavior; A's 0.509 s jump coincided with a major trajectory difference.",
+    "Paper VI-B Eq.(20) beam-divergence ranging term is absent in port and upstream; any future implementation needs independent tests and must not be conflated with the repeatability fix.",
+    "Diagnose late low-constraint LIO frames with clone correction norms up to 88.006 and covariance changes up to 0.854382; do not tune them away without evidence.",
+    "Deterministic original-vs-port-off whole-pipeline bitwise or tolerance regression (TR-5.4).",
+    "Full multi-patch VIO optimization-loop photometric finite differences, exposure-time column and inverse-composition path coverage.",
+    "ASan/UBSan and additional long-duration validation; full Retail PCD saving is now verified, but no ground-truth ATE/accuracy claim is available.",
+    "Final AC-by-AC report and update of existing paper-port result index."
+  ]
+}

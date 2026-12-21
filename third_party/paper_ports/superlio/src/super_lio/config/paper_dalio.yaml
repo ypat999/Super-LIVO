@@ -1,0 +1,21 @@
+/**:
+  ros__parameters:
+    paper:
+      debug_dir: ""
+      dalio:
+        batch_en: false
+        batch_count: 8
+        # Absolute threshold in scaled 6D information units; calibrate per H normalization.
+        epsilon_d: 20.0
+        rotation_length: 1.0
+        suppression_en: false
+        shadow_en: false
+        batch_diagnostic_en: true
+      map_diag_en: true
+      multimap:
+        en: false
+        min_points: 12
+        min_slots: 4
+        max_depth: 2
+        planar_threshold: 0.9
+        max_nodes: 2000000

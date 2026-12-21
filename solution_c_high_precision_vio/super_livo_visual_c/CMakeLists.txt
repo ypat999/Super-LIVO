@@ -31,6 +31,7 @@ add_library(${PROJECT_NAME} SHARED
   src/frontend/pyramid.cpp
   src/frontend/point_selector.cpp
   src/frontend/direct_tracker.cpp
+  src/frontend/metric_tracking.cpp
   src/map/stereo_depth.cpp
   src/imu/preintegration.cpp
   src/backend/marginalization.cpp
@@ -85,6 +86,14 @@ if(BUILD_TESTING)
   target_link_libraries(test_lio_factor_bridge ${PROJECT_NAME})
   ament_add_gtest(test_lio_depth_history tests/test_lio_depth_history.cpp)
   target_link_libraries(test_lio_depth_history ${PROJECT_NAME})
+  ament_add_gtest(test_external_depth tests/test_external_depth.cpp
+                  src/map/stereo_depth.cpp src/frontend/pyramid.cpp
+                  src/camera/pinhole.cpp)
+  target_link_libraries(test_external_depth ${PROJECT_NAME})
+  ament_add_gtest(test_metric_tracking tests/test_metric_tracking.cpp)
+  target_link_libraries(test_metric_tracking ${PROJECT_NAME})
+  set_tests_properties(test_metric_tracking PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}:$ENV{LD_LIBRARY_PATH}")
 endif()
 
 install(DIRECTORY include/ DESTINATION include)

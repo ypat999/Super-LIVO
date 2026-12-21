@@ -1,0 +1,5 @@
+# Large generated point clouds, previews and standalone viewers stay local.
+*.pcd
+*.png
+*.html
+invalid_inactive_aug/

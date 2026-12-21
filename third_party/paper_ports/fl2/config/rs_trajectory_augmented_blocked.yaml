@@ -1,0 +1,17 @@
+/**:
+  ros__parameters:
+    # Deliberately fail closed. The node logs the concrete 19D ESKF blocker,
+    # keeps augmented_active=false and runs only the nominal-row consumers.
+    rs_trajectory:
+      enable: true
+      query_enable: true
+      residual_enable: true
+      map_create_enable: true
+      reference_warp_enable: false
+      color_enable: false
+      augmented: true
+      readout_time_sec: 0.0
+      base_row_s: 0.5
+      kmax: 4
+      diagnostic_enable: true
+      diagnostic_dir: "Log/rs_trajectory"

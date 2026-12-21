@@ -43,7 +43,9 @@ struct Landmark {
   LmId id{0};
   KfId host{0};
   Eigen::Vector3d bearing{Eigen::Vector3d::Zero()};  // host 相机系单位射线
-  double rho{0.0};                                   // 逆深度 [1/m]
+  // Inverse radial distance [1/m]: p_c=bearing/rho. Optical-axis z is
+  // bearing.z()/rho, NOT generally 1/rho.
+  double rho{0.0};
   double depth_min{0.0};
   double depth_max{0.0};
   float host_color[kPatternSize]{};                  // host 图案灰度（raw）

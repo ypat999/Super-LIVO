@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>visual_factor_adapters</name>
+  <version>0.1.0</version>
+  <description>Converters for solution A/B/C visual snapshots to versioned factors.</description>
+  <maintainer email="ywj@example.com">Super-LIVO</maintainer>
+  <license>BSD</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>eigen</depend>
+  <depend>rclcpp</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>cv_bridge</depend>
+  <depend>libopencv-dev</depend>
+  <build_depend>libpcl-all-dev</build_depend>
+  <depend>super_livo_common</depend>
+  <depend>pointcloud_colorizer</depend>
+  <depend>fast_livo_split</depend>
+  <depend>fast_livo_split_msgs</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

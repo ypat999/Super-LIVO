@@ -1,6 +1,8 @@
 #include "super_livo_visual_c/init/vio_aligner.hpp"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 
 #include <Eigen/SVD>
@@ -37,6 +39,11 @@ Eigen::Vector3d VioAligner::estimateGyroBias(
     return c;
   };
   const double eps = 1e-4;
+  const bool bg_trace = std::getenv("VC_ALIGN_TRACE") != nullptr;
+  if (bg_trace) {
+    std::fprintf(stderr, "[align-fp3] bg-init=(%.17g,%.17g,%.17g) cost=%.17g pairs=%zu\n",
+                 bg.x(), bg.y(), bg.z(), cost(bg), pairs.size());
+  }
   for (int it = 0; it < opt_.bg_gn_iterations; ++it) {
     const double c0 = cost(bg);
     Eigen::Matrix3d H = Eigen::Matrix3d::Zero();
@@ -57,6 +64,12 @@ Eigen::Vector3d VioAligner::estimateGyroBias(
     const Eigen::Vector3d dx = H.ldlt().solve(-g);
     if (!dx.allFinite()) break;
     bg += dx;
+    if (bg_trace) {
+      std::fprintf(stderr,
+                   "[align-fp3] bg-it=%d dx=(%.17g,%.17g,%.17g) "
+                   "bg=(%.17g,%.17g,%.17g) cost=%.17g\n",
+                   it, dx.x(), dx.y(), dx.z(), bg.x(), bg.y(), bg.z(), cost(bg));
+    }
     if (dx.norm() < 1e-6) break;
   }
   return bg;
@@ -70,7 +83,16 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
   }
 
   // ---- ① 陀螺零偏 ----
-  const Eigen::Vector3d bg = estimateGyroBias(window);
+  const bool use_bg_prior =
+      opt_.has_bg_prior && opt_.bg_prior.allFinite() &&
+      std::getenv("VC_ALIGN_BG_PRIOR") == nullptr;
+  const Eigen::Vector3d bg =
+      use_bg_prior ? opt_.bg_prior : estimateGyroBias(window);
+  if (std::getenv("VC_ALIGN_TRACE") != nullptr && use_bg_prior) {
+    std::fprintf(stderr,
+                 "[align-fp3] bg-prior=(%.17g,%.17g,%.17g) source=stationary\n",
+                 bg.x(), bg.y(), bg.z());
+  }
 
   // ---- ② 线性对齐 ----
   struct Pair {
@@ -90,14 +112,21 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
     auto pre = std::make_shared<Preintegration>(opt_.imu, bg, Eigen::Vector3d::Zero());
     pre->integrate(seg);
     Pair p;
-    p.vi = 3 + 3 * static_cast<int>(k);
-    p.vj = 3 + 3 * static_cast<int>(k + 1);
+    // Layout: [s, g_m(3), v_m_0..v_m_{m-1}].
+    p.vi = 4 + 3 * static_cast<int>(k);
+    p.vj = 4 + 3 * static_cast<int>(k + 1);
     p.RiT = window[k]->T_w_i.linear().transpose();
     p.pi = window[k]->T_w_i.translation();
     p.pj = window[k + 1]->T_w_i.translation();
     p.pre = pre;
     p.dt = pre->duration();
-    if (p.dt > 0.05) {
+    // Experimental isolation for the normalized bootstrap kf0->kf1 baseline.
+    // k is the window KF index, not the filtered pair index. This does not
+    // change any observations or poses; it only removes that pair from the
+    // linear alignment solve when explicitly enabled.
+    const bool skip_bootstrap_pair =
+        k == 0 && std::getenv("VC_ALIGN_SKIP_FIRST") != nullptr;
+    if (p.dt > 0.05 && !skip_bootstrap_pair) {
       pairs.push_back(std::move(p));
     }
   }
@@ -107,31 +136,28 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
   }
 
   const int m = static_cast<int>(window.size());
-  // 未知量：[g_vo(3), v_0..v_{m-1}]，全部在 VO 单位/世界系下。
-  // 关键：不要把尺度 s 作为未知量与速度一起解。匀速直线运动下
-  //   Δp 方程 R_iᵀ(sΔp_vo − v_iΔt − ½gΔt²) = Δp_pre
-  // 存在精确零空间 δs·Δp_vo = δv·Δt（s 与速度可互换），Eigen 的 min-norm
-  // 解会把 s 塌到噪声量级（实测 0.032，真实约 1.4，差 40 倍），随后 IMU
-  // 因子按错尺度强制位姿、光度跟踪崩解（Iteration4 ab8：深度中位 7.5cm、
-  // 相邻 KF 位移≈0）。改为在 VO 单位下先解重力向量，再用重力幅度反解尺度
-  //   s = g_norm / |g_vo|，
-  // Δv 方程中的 g·Δt 项会解除速度-重力简并，使该解唯一。
-  // 注意：弱激励窗口下 g_vo 方向近秩亏（i15 实测 cond=inf），min-norm 解的
-  // 方向由数值噪声决定——诊断字段 g_vo/cond 用于事后核查方向残差。
-  const int nx = 3 + 3 * m;  // [g_vo(3), v_0..v_{m-1}]
+  // Unknowns are [s, g_m(3), v_m_0..v_m_{m-1}], where g_m and v_m are
+  // metric-frame quantities. VO translations enter ONLY through the explicit
+  // s*Δp_vo column. The previous layout omitted that s coefficient and then
+  // inferred s=g_norm/|g_vo|; its position equation was therefore correct only
+  // near s=1. Unit tests with s_true=2 exposed the inconsistency.
+  // Uniform acceleration can still leave scale/velocity weakly observable;
+  // the existing conditioning and velocity gates remain necessary.
+  const int nx = 4 + 3 * m;
   Eigen::MatrixXd A(6 * static_cast<int>(pairs.size()), nx);
   Eigen::VectorXd b(6 * static_cast<int>(pairs.size()));
   A.setZero();
   b.setZero();
   int row = 0;
   for (const auto& p : pairs) {
-    // Δp 方程：R_iᵀ (p_j − p_i − v_i Δt − ½ g_vo Δt²) = Δp_pre
-    A.block<3, 3>(row, 0) = -0.5 * p.dt * p.dt * p.RiT;
+    // Δp: R_iᵀ(sΔp_vo − v_iΔt − ½g_mΔt²) = Δp_pre.
+    A.block<3, 1>(row, 0) = p.RiT * (p.pj - p.pi);
+    A.block<3, 3>(row, 1) = -0.5 * p.dt * p.dt * p.RiT;
     A.block<3, 3>(row, p.vi) = -p.dt * p.RiT;
-    b.segment<3>(row) = p.pre->dp - p.RiT * (p.pj - p.pi);
+    b.segment<3>(row) = p.pre->dp;
     row += 3;
-    // Δv 方程：R_iᵀ (v_j − v_i − g_vo Δt) = Δv_pre
-    A.block<3, 3>(row, 0) = -p.dt * p.RiT;
+    // Δv: R_iᵀ(v_j − v_i − g_mΔt) = Δv_pre.
+    A.block<3, 3>(row, 1) = -p.dt * p.RiT;
     A.block<3, 3>(row, p.vi) = -p.RiT;
     A.block<3, 3>(row, p.vj) = p.RiT;
     b.segment<3>(row) = p.pre->dv;
@@ -147,8 +173,134 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
   Eigen::JacobiSVD<Eigen::MatrixXd> svd(A.topRows(row),
                                         Eigen::ComputeThinU | Eigen::ComputeThinV);
   const Eigen::VectorXd x = svd.solve(b.topRows(row));
-  const Eigen::Vector3d g_vo = x.segment<3>(0);
+  const bool align_trace = std::getenv("VC_ALIGN_TRACE") != nullptr;
+  if (align_trace) {
+    const auto& sv = svd.singularValues();
+    std::fprintf(stderr,
+                 "[align-fp3] enter win=%zu pairs=%d nx=%d rank=%d "
+                 "svmax=%.17g svmin=%.17g bg=(%.17g,%.17g,%.17g)\n",
+                 window.size(), static_cast<int>(pairs.size()), nx,
+                 static_cast<int>(svd.rank()),
+                 sv.size() ? sv(0) : 0.0,
+                 sv.size() ? sv(sv.size() - 1) : 0.0,
+                 bg.x(), bg.y(), bg.z());
+    for (int k = 0; k < m; ++k) {
+      const Eigen::Vector3d p = window[k]->T_w_i.translation();
+      std::fprintf(stderr,
+                   "[align-fp3] kf=%d stamp=%.17g p=(%.17g,%.17g,%.17g)\n",
+                   k, window[k]->stamp, p.x(), p.y(), p.z());
+    }
+    for (size_t k = 0; k < pairs.size(); ++k) {
+      const auto& p = pairs[k];
+      std::fprintf(stderr,
+                   "[align-fp3] pair=%zu dt=%.17g dp=(%.17g,%.17g,%.17g) "
+                   "dv=(%.17g,%.17g,%.17g) dvo=(%.17g,%.17g,%.17g)\n",
+                   k, p.dt, p.pre->dp.x(), p.pre->dp.y(), p.pre->dp.z(),
+                   p.pre->dv.x(), p.pre->dv.y(), p.pre->dv.z(),
+                   (p.pj - p.pi).x(), (p.pj - p.pi).y(),
+                   (p.pj - p.pi).z());
+    }
+  }
+  const double s = x(0);
+  // Despite its historical name in diagnostics, g_vo is now a metric-world
+  // gravity vector; its direction and norm are directly comparable to the
+  // IMU reference and to gravity_norm.
+  const Eigen::Vector3d g_vo = x.segment<3>(1);
   const double gnorm_vo = g_vo.norm();
+  if (align_trace) {
+    std::fprintf(stderr,
+                 "[align-fp3] free s=%.17g g=(%.17g,%.17g,%.17g) "
+                 "|g|=%.17g xfinite=%d",
+                 s, g_vo.x(), g_vo.y(), g_vo.z(), gnorm_vo,
+                 static_cast<int>(x.allFinite()));
+    for (int k = 0; k < m; ++k) {
+      const Eigen::Vector3d v = x.segment<3>(4 + 3 * k);
+      std::fprintf(stderr, " v%d=(%.17g,%.17g,%.17g)", k, v.x(), v.y(), v.z());
+    }
+    std::fprintf(stderr, "\n");
+    // Legacy-model comparison on exactly the same pairs. Old layout is
+    // [g_vo(3), v_vo...], with b_pos=dp-RiT*dvo and b_vel=dv.
+    {
+      const Eigen::MatrixXd Arow = A.topRows(row);
+      const Eigen::VectorXd b_row = b.topRows(row);
+      const Eigen::MatrixXd Ao = Arow.rightCols(nx - 1);
+      const Eigen::VectorXd bo = b_row - Arow.col(0);
+      Eigen::JacobiSVD<Eigen::MatrixXd> svdo(
+          Ao, Eigen::ComputeThinU | Eigen::ComputeThinV);
+      const Eigen::VectorXd xo = svdo.solve(bo);
+      const double go_norm = xo.segment<3>(0).norm();
+      const double so = go_norm > 1e-12 ? opt_.gravity_norm / go_norm : 0.0;
+      const Eigen::VectorXd en = Arow * x - b_row;
+      const Eigen::VectorXd eo = Ao * xo - bo;
+      const double rn = en.norm() / std::max(1, static_cast<int>(en.size()));
+      const double ro = eo.norm() / std::max(1, static_cast<int>(eo.size()));
+      double rpn = 0.0, rvn = 0.0, rpo = 0.0, rvo = 0.0;
+      for (int r = 0; r < row; r += 6) {
+        if (r + 2 < en.size()) rpn += en.segment<3>(r).squaredNorm();
+        if (r + 5 < en.size()) rvn += en.segment<3>(r + 3).squaredNorm();
+        if (r + 2 < eo.size()) rpo += eo.segment<3>(r).squaredNorm();
+        if (r + 5 < eo.size()) rvo += eo.segment<3>(r + 3).squaredNorm();
+      }
+      const int npair = std::max(1, static_cast<int>(pairs.size()));
+      std::fprintf(stderr,
+                   "[align-fp3] legacy s=%.17g |g_vo|=%.17g "
+                   "g=(%.17g,%.17g,%.17g) residual_new=%.17g "
+                   "residual_old=%.17g rp_new=%.17g rv_new=%.17g "
+                   "rp_old=%.17g rv_old=%.17g\n",
+                   so, go_norm, xo.x(), xo.y(), xo.z(), rn, ro,
+                   std::sqrt(rpn / npair), std::sqrt(rvn / npair),
+                   std::sqrt(rpo / npair), std::sqrt(rvo / npair));
+      static constexpr double kScaleProfile[] = {
+          -0.02, 0.0, 0.02, 0.05, 0.1, 0.2, 0.5, 0.94, 1.0, 2.0, 5.0};
+      for (double sfixed : kScaleProfile) {
+        const Eigen::VectorXd xs =
+            svdo.solve(b_row - sfixed * Arow.col(0));
+        const Eigen::VectorXd es = Ao * xs -
+                                   (b_row - sfixed * Arow.col(0));
+        std::fprintf(stderr,
+                     "[align-fp3] scale-profile s=%.17g |g|=%.17g "
+                     "residual=%.17g\n",
+                     sfixed, xs.segment<3>(0).norm(),
+                     es.norm() / std::max(1, static_cast<int>(es.size())));
+      }
+    }
+    // Trace-only subset solves identify whether a single corrupt bootstrap
+    // pair dominates the explicit scale estimate. They never affect output.
+    auto subset_solve = [&](const std::vector<int>& kept, const char* tag, int idx) {
+      if (kept.size() < static_cast<size_t>(opt_.min_pairs)) return;
+      Eigen::MatrixXd As(6 * static_cast<int>(kept.size()), nx);
+      Eigen::VectorXd bs(6 * static_cast<int>(kept.size()));
+      for (size_t j = 0; j < kept.size(); ++j) {
+        As.middleRows(6 * static_cast<int>(j), 6) =
+            A.middleRows(6 * kept[j], 6);
+        bs.segment<6>(6 * static_cast<int>(j)) = b.segment<6>(6 * kept[j]);
+      }
+      Eigen::JacobiSVD<Eigen::MatrixXd> svs(
+          As, Eigen::ComputeThinU | Eigen::ComputeThinV);
+      const Eigen::VectorXd xs = svs.solve(bs);
+      const auto& ssv = svs.singularValues();
+      std::fprintf(stderr,
+                   "[align-fp3] subset=%s idx=%d pairs=%zu s=%.17g "
+                   "|g|=%.17g cond=%.17g finite=%d\n",
+                   tag, idx, kept.size(), xs(0), xs.segment<3>(1).norm(),
+                   ssv.size() && ssv(ssv.size()-1) > 1e-12
+                       ? ssv(0) / ssv(ssv.size()-1)
+                       : std::numeric_limits<double>::infinity(),
+                   static_cast<int>(xs.allFinite()));
+    };
+    for (int drop = 1; drop <= 3 && drop < static_cast<int>(pairs.size()); ++drop) {
+      std::vector<int> kept;
+      for (int k = drop; k < static_cast<int>(pairs.size()); ++k) kept.push_back(k);
+      subset_solve(kept, "drop_first", drop);
+    }
+    for (int excluded = 0; excluded < static_cast<int>(pairs.size()); ++excluded) {
+      std::vector<int> kept;
+      for (int k = 0; k < static_cast<int>(pairs.size()); ++k) {
+        if (k != excluded) kept.push_back(k);
+      }
+      subset_solve(kept, "exclude_one", excluded);
+    }
+  }
   if (!g_vo.allFinite() || !std::isfinite(gnorm_vo) || gnorm_vo < 1e-3) {
     out.fail_reason = "bad gravity";
     return out;
@@ -162,19 +314,14 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
       out.cond = smin > 1e-12 ? sv(0) / smin : std::numeric_limits<double>::infinity();
     }
   }
-  // 尺度由重力幅度反解：VO 单位下重力为 g_vo，真实重力为 gravity_norm ⇒
-  // 1 VO 长度单位 = gravity_norm/|g_vo| 米。
-  const double s = opt_.gravity_norm / gnorm_vo;
-  // 下限 0.02：VO 单位≈初始基线，真实场景基线 0.1-1m、深度 2-30m，
-  // s 若塌到 0.01 量级说明窗口退化（近直线/短窗），解是数值噪声。
+  // Check the jointly solved scale and metric velocities.
   if (!std::isfinite(s) || s < 0.02 || s > 100.0) {
     out.fail_reason = "bad scale";
     return out;
   }
-  // 检查速度有限（v_vo 为 VO 单位；换成米制 v = s·v_vo）
   for (int k = 0; k < m; ++k) {
-    const Eigen::Vector3d v_vo = x.segment<3>(3 + 3 * k);
-    if (!v_vo.allFinite() || (s * v_vo).norm() > 50.0) {
+    const Eigen::Vector3d v_m = x.segment<3>(4 + 3 * k);
+    if (!v_m.allFinite() || v_m.norm() > 50.0) {
       out.fail_reason = "bad velocity";
       return out;
     }
@@ -184,20 +331,19 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
   out.s = s;
   out.bg = bg;
   out.R_g = rotationBetween(g_vo, Eigen::Vector3d(0.0, 0.0, -1.0));
-  // 导出闭式解的速度（VO 世界系、米制），供 applyAlignment 初始化 KF 状态
+  // x already stores metric velocities; applyAlignment only rotates them.
   out.v.resize(static_cast<size_t>(m));
   for (int k = 0; k < m; ++k) {
-    out.v[static_cast<size_t>(k)] = s * x.segment<3>(3 + 3 * k);
+    out.v[static_cast<size_t>(k)] = x.segment<3>(4 + 3 * k);
   }
 
   // ---- 方向约束重解（Iteration15 根因修复）----
-  // 自由解的方向被起步行走的重力-加速度简并污染（实测倾斜 8.78°，参照精度
-  // ~1°）。固定 g 方向为陀螺传播参照，未知量改为 [α, v_0..v_{m-1}]：
-  //   Δp 方程系数：α 列 = −½Δt²·R_iᵀ·ĝ_ref；Δv 方程：α 列 = −Δt·R_iᵀ·ĝ_ref
-  // 验证 α 与自由解幅值一致性（>25% 偏差=参照或数据异常，回退自由解）。
+  // Optional fixed gravity-direction solve uses [s, alpha, v_m_0..]. Here
+  // g_m=alpha*g_hat, and s retains the explicit Δp_vo coefficient. Validate
+  // alpha against the free solve; any failure leaves the free result intact.
   if (opt_.has_g_dir_ref) {
     const Eigen::Vector3d g_hat = opt_.g_dir_ref.normalized();
-    const int nxc = 1 + 3 * m;  // [α, v_0..v_{m-1}]
+    const int nxc = 2 + 3 * m;  // [s, α, v_m_0..v_m_{m-1}]
     Eigen::MatrixXd Ac(row, nxc);
     Eigen::VectorXd bc(row);
     Ac.setZero();
@@ -205,13 +351,14 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
     int rr = 0;
     for (const auto& p : pairs) {
       const Eigen::Vector3d giT = p.RiT * g_hat;
-      const int cvi = p.vi - 2;  // v_k 在 [α, v...] 布局中的起始列
+      const int cvi = p.vi - 2;  // v_k starts at column 2 in [s, α, v...].
       const int cvj = p.vj - 2;
-      Ac.block<3, 1>(rr, 0) = -0.5 * p.dt * p.dt * giT;
+      Ac.block<3, 1>(rr, 0) = p.RiT * (p.pj - p.pi);
+      Ac.block<3, 1>(rr, 1) = -0.5 * p.dt * p.dt * giT;
       Ac.block<3, 3>(rr, cvi) = -p.dt * p.RiT;
-      bc.segment<3>(rr) = p.pre->dp - p.RiT * (p.pj - p.pi);
+      bc.segment<3>(rr) = p.pre->dp;
       rr += 3;
-      Ac.block<3, 1>(rr, 0) = -p.dt * giT;
+      Ac.block<3, 1>(rr, 1) = -p.dt * giT;
       Ac.block<3, 3>(rr, cvi) = -p.RiT;
       Ac.block<3, 3>(rr, cvj) = p.RiT;
       bc.segment<3>(rr) = p.pre->dv;
@@ -220,17 +367,17 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
     Eigen::JacobiSVD<Eigen::MatrixXd> svdc(Ac,
                                            Eigen::ComputeThinU | Eigen::ComputeThinV);
     const Eigen::VectorXd xc = svdc.solve(bc);
-    const double alpha = xc(0);
+    const double s_c = xc(0);
+    const double alpha = xc(1);
     const bool alpha_ok = xc.allFinite() && std::isfinite(alpha) &&
                           alpha > 5.0 && alpha < 20.0 &&
                           std::abs(alpha - gnorm_vo) / gnorm_vo < 0.25;
     if (alpha_ok) {
-      const double s_c = opt_.gravity_norm / alpha;
       if (std::isfinite(s_c) && s_c > 0.02 && s_c < 100.0) {
         bool v_ok = true;
         for (int k = 0; k < m; ++k) {
-          const Eigen::Vector3d v_vo = xc.segment<3>(1 + 3 * k);
-          if (!v_vo.allFinite() || (s_c * v_vo).norm() > 50.0) {
+          const Eigen::Vector3d v_m = xc.segment<3>(2 + 3 * k);
+          if (!v_m.allFinite() || v_m.norm() > 50.0) {
             v_ok = false;
             break;
           }
@@ -241,7 +388,7 @@ AlignResult VioAligner::align(const std::deque<KfPtr>& window) const {
           out.g_vo = alpha * g_hat;
           out.R_g = rotationBetween(out.g_vo, Eigen::Vector3d(0.0, 0.0, -1.0));
           for (int k = 0; k < m; ++k) {
-            out.v[static_cast<size_t>(k)] = s_c * xc.segment<3>(1 + 3 * k);
+            out.v[static_cast<size_t>(k)] = xc.segment<3>(2 + 3 * k);
           }
         }
       }

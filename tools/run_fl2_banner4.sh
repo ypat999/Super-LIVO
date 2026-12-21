@@ -5,9 +5,10 @@
 #   bash tools/run_fl2_banner4.sh                  # 整轮 164 s
 #   PLAY_TIMEOUT=60 bash tools/run_fl2_banner4.sh  # 冒烟
 BAG=${BAG:-/home/ywj/slam_data/livo_bag/banner4}
-SOL=/home/ywj/git/Super-LIVO/solution_d_fastlivo2
-CFG=${CFG:-$SOL/config/fastlivo2_mid360_hik.yaml}
-CAM=${CAM:-$SOL/config/camera_hik_pinhole.yaml}
+ROOT=/home/ywj/git/Super-LIVO
+FL2=${FL2_ROOT:-$ROOT/third_party/FAST-LIVO2-ROS2}
+CFG=${CFG:-$FL2/config/fastlivo2_mid360_hik.yaml}
+CAM=${CAM:-$FL2/config/camera_hik_pinhole.yaml}
 OUT=${OUT:-/home/ywj/slam_data/livo_bag/banner4_fl2}
 TAG=${TAG:-banner4}
 RATE=${RATE:-1.0}

@@ -1,0 +1,10 @@
+{
+  "frames": [
+    6,
+    6
+  ],
+  "max_point_scalar_diff": 9.435415267944336e-05,
+  "max_state_scalar_diff": 0.0009264577957464604,
+  "max_cov_diff": 0.13616428871925612,
+  "status": "FAIL"
+}

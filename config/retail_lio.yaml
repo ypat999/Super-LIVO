@@ -88,10 +88,5 @@
 
     lio.eva.timer: true
 
-    # ---------------- 同进程视觉支路（A/B 单体 app 用）----------------
-    # 官方 super_lio_node 不认识 super_livo_visual 分支，未声明的 override 静默忽略，
-    # 因此本文件可以直接喂 super_lio_node 跑纯 LIO。
-    super_livo_visual:
-        embed: true
-        inject: false          # B 方案由启动命令覆盖为 true
-        inject_max_dt: 0.1
+    # A/B 的视觉参数只放在各自的 super_livo_visual_a/b YAML 中，避免同一键
+    # 在多个参数文件里重复定义并覆盖命令行。

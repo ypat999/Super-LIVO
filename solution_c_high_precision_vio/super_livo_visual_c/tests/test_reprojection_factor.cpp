@@ -97,6 +97,94 @@ TEST(ReprojectionFactorTest, JacobianMatchesCentralDifferences) {
   }
 }
 
+TEST(ReprojectionFactorTest, RejectsInvalidRayAndInverseDepthAtEveryEntry) {
+  const auto f = fixtures().front();
+  Eigen::Vector2d uv;
+  Eigen::Vector3d p_c;
+  for (const double rho : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity()}) {
+    EXPECT_FALSE(superlivo_c::evaluateHostAnchoredReprojection(
+        f.T_wi, f.T_host, f.T_ic, f.bearing, rho, 646.0, 646.0, 320.0, 256.0,
+        uv, nullptr, &p_c)) << "rho=" << rho;
+  }
+  const std::vector<Eigen::Vector3d> invalid_bearings = {
+      Eigen::Vector3d::Zero(),
+      Eigen::Vector3d::UnitZ() * std::numeric_limits<double>::quiet_NaN(),
+      Eigen::Vector3d(1.0, 0.0, 0.0),
+      Eigen::Vector3d(0.0, 1.0, -1.0)};
+  for (const auto& bearing : invalid_bearings) {
+    EXPECT_FALSE(superlivo_c::evaluateHostAnchoredReprojection(
+        f.T_wi, f.T_host, f.T_ic, bearing, f.rho, 646.0, 646.0, 320.0, 256.0,
+        uv, nullptr, &p_c));
+  }
+
+  superlivo_c::ReprojectionGateOptions opt;
+  superlivo_c::ReprojectionGateStats stats;
+  superlivo_c::ReprojectionObservation obs;
+  obs.stamp = 100.0;
+  obs.host_stamp = 99.9;
+  obs.uv = Eigen::Vector2d(320.0, 256.0);
+  obs.bearing = Eigen::Vector3d(0.1, -0.2, 1.0).normalized();
+  obs.rho = f.rho;
+  obs.scale_valid = true;
+  ASSERT_TRUE(superlivo_c::evaluateHostAnchoredReprojection(
+      f.T_wi, f.T_host, f.T_ic, obs.bearing, obs.rho, 646.0, 646.0, 320.0,
+      256.0, obs.uv));
+  for (const double rho : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity()}) {
+    auto bad = obs;
+    bad.rho = rho;
+    const auto result = superlivo_c::gateAndLinearizeReprojection(
+        bad, f.T_wi, f.T_host, true, f.T_ic, 100.0, 646.0, 646.0, 320.0,
+        256.0, opt, &stats);
+    EXPECT_FALSE(result.accepted) << "rho=" << rho;
+    EXPECT_TRUE(result.reason == "nan_or_nonfinite" ||
+                result.reason == "invalid_scale_or_depth")
+        << "rho=" << rho << " reason=" << result.reason;
+  }
+  for (const auto& bearing : {Eigen::Vector3d(1.0, 0.0, 0.0),
+                              Eigen::Vector3d(0.0, 1.0, -1.0)}) {
+
+    auto bad = obs;
+    bad.bearing = bearing;
+    EXPECT_EQ(superlivo_c::gateAndLinearizeReprojection(
+                  bad, f.T_wi, f.T_host, true, f.T_ic, 100.0, 646.0, 646.0,
+                  320.0, 256.0, opt, &stats)
+                  .reason,
+              "invalid_scale_or_depth");
+  }
+}
+
+TEST(ReprojectionFactorTest, SynchronizedMetricScaleLeavesPixelsInvariant) {
+  auto f = fixtures().front();
+  f.T_host = Eigen::Isometry3d::Identity();
+  f.T_ic = Eigen::Isometry3d::Identity();
+  f.T_wi = Eigen::Isometry3d::Identity();
+  f.T_wi.translation() = Eigen::Vector3d(0.3, -0.1, 0.05);
+  const Eigen::Vector3d p_i(0.2, -0.15, 1.0);
+  f.bearing = p_i.normalized();
+  const double base_rho = 1.0 / p_i.norm();
+
+  for (const double scale : {0.5, 2.0, 7.5}) {
+    Eigen::Isometry3d scaled_current = f.T_wi;
+    scaled_current.translation() *= scale;
+    const double scaled_rho = base_rho / scale;
+    Eigen::Vector2d base_uv, scaled_uv;
+    Eigen::Vector3d base_p_c, scaled_p_c;
+    ASSERT_TRUE(superlivo_c::evaluateHostAnchoredReprojection(
+        f.T_wi, f.T_host, f.T_ic, f.bearing, base_rho, 646.0, 646.0, 320.0,
+        256.0, base_uv, nullptr, &base_p_c));
+    ASSERT_TRUE(superlivo_c::evaluateHostAnchoredReprojection(
+        scaled_current, f.T_host, f.T_ic, f.bearing, scaled_rho, 646.0, 646.0,
+        320.0, 256.0, scaled_uv, nullptr, &scaled_p_c));
+    EXPECT_NEAR((scaled_uv - base_uv).norm(), 0.0, 1e-9);
+    EXPECT_NEAR(scaled_p_c.norm(), scale * base_p_c.norm(), 1e-10);
+    const double base_depth = f.bearing.normalized().z() / base_rho;
+    const double scaled_depth = f.bearing.normalized().z() / scaled_rho;
+    EXPECT_NEAR(scaled_depth, scale * base_depth, 1e-12);
+  }
+}
+
 TEST(ReprojectionFactorTest, RejectsInvalidAndStaleObservationsWithCounts) {
   const auto f = fixtures().front();
   superlivo_c::ReprojectionGateOptions opt;

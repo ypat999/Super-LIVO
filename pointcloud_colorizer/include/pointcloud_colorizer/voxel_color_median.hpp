@@ -20,18 +20,16 @@
 
 namespace colorizer {
 
-class VoxelColorMedian {
+template <int K>
+class VoxelColorMedianWindow {
 public:
-  // K = 最近观测帧数（偶数），中位数 = 第 K/2 与第 K/2+1 排序元素的均值。
-  // 5cm 体素平均色 MAE 实测：K=6 → 5.91；K=3 → 6.14；K=24 → 6.13，K=6 已饱和。
-  // 但该指标看不见纹理损失：回填会把同体素内所有点写成同一颜色，
-  // 1cm 体素内色标准差从 5.42 掉到 0.00（平色体素 100%），官方参考为 5.66。
-  // 抹平纹理是肉眼"发糊/不实"的主因，故生产配置已关闭（pcd.median_voxel_size=0.0），
-  // 本类保留为可选后处理。
-  static constexpr int K = 6;
+  // K = 最近观测帧数。默认 6 保持原在线内存/行为；离线重投影可显式增大。
+  // 旧的全量中位数回填会抹平纹理，生产默认关闭；resolveColor() 的离群阈值
+  // 模式只改明显错色点，不做无条件平色。
+  static_assert(K >= 1 && K <= 255, "K must fit uint8_t observation count");
 
-  VoxelColorMedian() = default;
-  explicit VoxelColorMedian(float voxel_size) { set_voxel_size(voxel_size); }
+  VoxelColorMedianWindow() = default;
+  explicit VoxelColorMedianWindow(float voxel_size) { set_voxel_size(voxel_size); }
 
   void set_voxel_size(float vs) {
     enabled_ = (vs > 0.0f);
@@ -130,6 +128,35 @@ public:
     if (e.count < K) ++e.count;
   }
 
+  /// Outlier-only resolution for texture preservation.  When threshold > 0,
+  /// return true and write the temporal median only if the entry has at least
+  /// min_count frame observations and current color is farther than threshold
+  /// (RGB Euclidean distance) from that median.  Otherwise return false and
+  /// leave the original observation untouched.  threshold <= 0 preserves the
+  /// historical unconditional colorAt() behavior.
+  bool resolveColor(const Eigen::Vector3f& pos, const Eigen::Vector3f& current,
+                    double threshold, int min_count,
+                    Eigen::Vector3d& rgb) const {
+    if (threshold <= 0.0) return colorAt(pos, rgb);
+    if (!enabled_) return false;
+    const Key key{
+      static_cast<int32_t>(std::floor(pos.x() * inv_)),
+      static_cast<int32_t>(std::floor(pos.y() * inv_)),
+      static_cast<int32_t>(std::floor(pos.z() * inv_))
+    };
+    const auto it = map_.find(key);
+    if (it == map_.end() || it->second.count == 0 ||
+        it->second.count < static_cast<uint8_t>(std::min(K, std::max(1, min_count)))) {
+      return false;
+    }
+    const Entry& e = it->second;
+    const Eigen::Vector3d med(median_ch(e, 0), median_ch(e, 1), median_ch(e, 2));
+    const Eigen::Vector3d cur(current.x(), current.y(), current.z());
+    if ((cur - med).norm() <= threshold) return false;
+    rgb = med;
+    return true;
+  }
+
   /// 颜色冲突时：高梯度区域使用历史均值，其余区域使用历史中位数；
   /// 当前色与历史一致时保留当前观测，避免整图被体素常色抹平。
   bool adaptiveColorAt(const Eigen::Vector3f& pos, const Eigen::Vector3f& current,
@@ -218,5 +245,11 @@ private:
 
   std::unordered_map<Key, Entry, KeyHash> map_;
 };
+
+using VoxelColorMedian6 = VoxelColorMedianWindow<6>;
+using VoxelColorMedian16 = VoxelColorMedianWindow<16>;
+using VoxelColorMedian32 = VoxelColorMedianWindow<32>;
+// Backward-compatible name for existing A/B call sites.
+using VoxelColorMedian = VoxelColorMedian6;
 
 }  // namespace colorizer

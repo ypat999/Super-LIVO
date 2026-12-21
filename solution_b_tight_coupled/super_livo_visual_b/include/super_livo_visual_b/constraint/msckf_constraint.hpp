@@ -4,6 +4,7 @@
 
 #include <Eigen/Core>
 
+#include "super_livo_visual_b/constraint/lidar_visual_constraint.hpp"
 #include "super_livo_visual_b/feature_map/feature_track.hpp"
 
 namespace superlivo_b {
@@ -40,6 +41,8 @@ class MsckfConstraint {
     int min_observations{4};
     int max_track_length{20};
     double min_parallax_deg{1.0};
+    double max_triangulation_error_px{3.0};  ///< 三角化后全部观测的重投影 RMS 上限
+    double max_triangulation_depth_m{200.0};  ///< 单帧相机坐标系深度上限；<=0 表示不限制
     double huber_delta{1.0};
     bool use_nullspace_projection{true};
     // ---- 测量噪声模型（与 LidarVisualConstraint 同一套量级） -------------

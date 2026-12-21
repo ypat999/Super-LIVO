@@ -93,7 +93,7 @@
         color.sync_max_offset: 0.2
         # 图像层精度：着色位姿做帧间直接法光度精修（3 DoF 姿态），
         # 只影响取色投影，不写回 LIO/几何（photo_refine_geometry 保持 false）。
-        color.photo_refine: true
+        color.photo_refine: false
         # 亮背景（过曝天空）过滤：min(R,G,B) > 225 的像素不染色（双线性邻点剔除+
         # 权重归一、patch 均值跳过、结果兜底），避免树枝等细结构采到天空而刷白。
         # 注意判定用"最小通道"：本相机 R 通道经 WB/Gamma 封顶 ~249，三通道判定永不触发。
@@ -112,8 +112,8 @@
           max_depth: 70.0
 
         update:
-          enable: true               # 退化门控视觉更新（健康段自动回退纯 LIO）
-          reinject: true
+          enable: false              # 实验时与 runtime.mode=visual-debug 一起打开
+          reinject: false
 
         # 重投影门限：代码默认 2.0 px 是按 Retail（1.6~2.9 px）定的，直接用在 move 上
         # 会让健康段的全部视觉帧被判 "reprojection rmse too large"（实测 rmse 中位 2.92 /

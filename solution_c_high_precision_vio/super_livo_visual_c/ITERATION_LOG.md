@@ -2158,3 +2158,35 @@ ESKF/LIO 主轨迹、不覆盖原始完整 PCD**；C 源码相对 `ded9dfd` 无�
 `structure/`、`surface_select/`、`front/`、`pose_run/`），不提交 PCD、bag 或
 大型中间数据。现有 C 因子桥/深度历史/ESKF/Python 共 19 项测试全部通过；既有
 `test_init_aligner.RecoversScaleGravityBias` 失败仍为遗留问题，与本轮无关。
+
+## 迭代 35（2026-12-06）：FL2/Super-LIO 分组适配与链路验证
+
+新增 C 专属 super_livo_visual_c_split_bridge，未修改 D 共享 exporter、A/B、
+Super-LIO 子模块或 FL2 fork。C 算法库仍不依赖宿主库。
+
+### 已验证
+
+- 	est_c_factor_conversion 4/4、	est_fl2_pose6_updater 6/6；后者包含重复
+  sequence 幂等、未来因子不消费、过期/错误 body/NaN/超限拒绝，以及速度、bias、
+  重力、曝光数值不变。
+- C 既有 10 个测试套件 31 个用例和 D 	est_split_types 通过；
+  test_init_aligner.RecoversScaleGravityBias 仍为既有失败，未宣称全量全绿。
+- 参数覆盖实测：多个 params-file 与 -p 同名时，最终有效值不一定是命令行值。
+  组级覆盖改为最后加载的嵌套 YAML；同时修正 c_split.T_il 的 4×4/12 项语义。
+- Super-C：inject=1、disabled=0、ExternalObserve 持续调用。真实 LioFrame
+  合成因子 seq 9501 产生 pplied=1, rows=16；重复发布只增加 duplicate，未二次
+  更新。该证据是合成探针，不是真实视觉精度收益。
+- 一次 Super 短 bag：LIO 256 帧，C 仅 4 个快照且全部 future_snapshot，因此
+  published=0/applied=0；另一次 super_vio：LIO 251、VIO processed=17，
+  no_pose/no_points/bad_image 均为 0。
+
+### 阻塞与诚实边界
+
+- FL2 C 节点可编译，但在当前工作树首帧 VoxelMapManager::StateEstimation
+  的 invalid-free 处崩溃，早于 C 因子 hook；host_enabled=false 也可复现。
+  D 原样 main 的临时对照可跑到后段，链接库/编译宏/参数 dump 基本一致。
+  因此 l2_c 真实因子消费尚未验证，矩阵必须标 blocked，不能用 D 基线代替。
+- FL2 更新器首版为 deferred post-LIO、pose-6 only：只写 rot/pos、19×19 协方差
+  与 IMU 前向链种子，不重写当前地图，不改速度/bias/重力/曝光。
+- 四组脚本输出 summary/manifest、节点退出状态、配置哈希和代码 HEAD；缺失计数为
+  null。published/applied 不等于精度改善，本轮不做未对齐 ATE 排名。

@@ -22,14 +22,12 @@
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
 
-#include "super_livo_visual_b/bridge/constraint_bridge.hpp"
+#include "super_livo_visual_b/bridge/visual_factor_snapshot.hpp"
 #include "super_livo_visual_b/constraint/lidar_visual_constraint.hpp"
 #include "super_livo_visual_b/constraint/msckf_constraint.hpp"
 #include "super_livo_visual_b/constraint/photometric_constraint.hpp"
-#include "super_livo_visual_b/estimator/map_commit_scheduler.hpp"
 #include "super_livo_visual_b/estimator/rotation_estimator.hpp"
 #include "super_livo_visual_b/estimator/rotation_refiner.hpp"
-#include "super_livo_visual_b/estimator/unified_estimator.hpp"
 #include "super_livo_visual_b/feature_map/keyframe_manager.hpp"
 #include "super_livo_visual_b/frontend/feature_lifecycle.hpp"
 #include "super_livo_visual_b/frontend/patch_tracker.hpp"
@@ -90,7 +88,8 @@ class VisualPipeline {
 
   /// @param params 参数源（生命周期需覆盖本对象）
   /// @param bridge 视觉->ESKF 桥；为空时不做任何注入
-  VisualPipeline(ParamSource& params, std::shared_ptr<ConstraintBridge> bridge);
+  VisualPipeline(ParamSource& params,
+                 std::shared_ptr<VisualFactorMailbox> factor_mailbox);
   ~VisualPipeline();
 
   VisualPipeline(const VisualPipeline&) = delete;
@@ -139,7 +138,13 @@ class VisualPipeline {
   void setOdomBodyExtrinsic(const Eigen::Matrix4d& T_imu_body) { T_imu_robo_ = T_imu_body; }
 
  private:
-  // ---- 参数 ----
+  // ---- 参数与调试开关 ----
+  bool debug_enable_{false};
+  bool debug_perf_{false};
+  bool debug_frames_{false};
+  bool debug_observations_{false};
+  bool debug_pose_csv_{false};
+
   void loadParameters();
 
   // ---- 输入事件处理（全部在工作线程串行执行） ----
@@ -183,7 +188,10 @@ class VisualPipeline {
                                      const Eigen::Matrix4d& T_wl_cloud,
                                      const std::vector<Eigen::Vector3f>& points_lidar,
                                      const Eigen::Matrix4d& T_wc_init, bool& ok);
-  void pushOwnPoseSample(double stamp, const Eigen::Matrix4d& T_w_lio);
+  /// 用当前帧 2D-3D 锚点做仅旋转的取色对齐；失败时返回原 T_wc。
+  Eigen::Matrix4d refineColorRotation(
+      const std::vector<VisualResidual>& observations,
+      const Eigen::Matrix4d& T_wc_init, bool& ok);
   bool poseAtStamp(double stamp, Eigen::Matrix4d& T_w) const;
   bool camPoseAtStamp(double stamp, Eigen::Matrix4d& T_w) const;
 
@@ -226,11 +234,11 @@ class VisualPipeline {
   PhotometricConstraint::Options photo_options_;
   std::unique_ptr<PhotometricConstraint> photometric_;
 
-  UnifiedEstimator::Options estimator_options_;
-  std::unique_ptr<UnifiedEstimator> estimator_;
-
-  MapCommitScheduler::Options scheduler_options_;
-  std::unique_ptr<MapCommitScheduler> scheduler_;
+  bool visual_enabled_{true};
+  double visual_weight_{1.0};
+  /// 默认注入质量只由有效约束数量和用户总权重决定，避免与逐点 Huber
+  /// 对同一大残差再次全局降权；设为 true 可恢复旧的残差质量乘积。
+  bool quality_uses_residual_{false};
 
   colorizer::ColorizerPipeline::Options colorizer_options_;
 
@@ -272,6 +280,9 @@ class VisualPipeline {
   std::string e2_dump_dir_;
   std::ofstream e2_pose_ofs_;
   std::ofstream e2_obs_ofs_;
+  // Optional per-residual association/noise diagnostics. Empty path disables
+  // the file and leaves the visual algorithm unchanged.
+  std::ofstream lv_residual_ofs_;
 
   // ---- 旋转后处理 ----
   bool rot_refine_enable_{false};
@@ -297,6 +308,12 @@ class VisualPipeline {
   std::vector<colorizer::TimedImage> image_cache_;
   std::vector<colorizer::PoseSample> pose_cache_;
   std::vector<colorizer::PoseSample> cam_pose_cache_;
+  /// 可选 TUM 参考轨迹；非空时优先于 cam/pose 缓存，且只用于彩色。
+  std::vector<colorizer::PoseSample> color_reference_poses_;
+  /// true 时彩色图像与世界点累积都使用 cam_pose_cache_；定位/因子仍用 pose_cache_。
+  bool color_map_uses_cam_pose_{false};
+  /// 图像时刻 -> 仅用于取色的相机位姿（不参与轨迹/地图几何）。
+  std::unordered_map<std::uint64_t, Eigen::Matrix4d> color_pose_overrides_;
   std::vector<Eigen::Vector3d> map_points_;
   bool world_cloud_valid_{false};
 
@@ -313,42 +330,7 @@ class VisualPipeline {
   std::size_t max_image_cache_{30};
   std::size_t max_pose_samples_{2000};
   std::size_t max_map_points_{60000};
-  std::size_t max_imu_samples_{1200};
   int map_append_stride_{3};
-
-  // ---- LiDAR 先验（D2）参数 ----
-  double prior_pos_sigma_{0.05};
-  double prior_rot_sigma_{0.02};
-  double prior_vel_sigma_{0.25};
-  double own_res_max_pos_{0.5};
-  double own_res_max_rot_{0.035};
-  double own_anchor_t_{-1.0};
-  Eigen::Vector3d own_anchor_dp_{Eigen::Vector3d::Zero()};
-  Eigen::Matrix3d own_anchor_dR_{Eigen::Matrix3d::Identity()};
-  double prior_pos_sigma_healthy_{0.005};
-  double prior_pos_sigma_degen_{1.0};
-  bool prior_directional_en_{true};
-  bool guard_enable_{true};
-  double guard_lio_jump_pos_{1.0};
-  double guard_lio_jump_rot_{0.2618};
-  double guard_sev_threshold_{0.9};
-  double guard_vel_ratio_{1.5};
-  double guard_vel_fallback_{3.0};
-  double guard_vel_abs_cap_{3.0};
-  double vel_ref_{0.0};
-  bool vel_ref_valid_{false};
-  Eigen::Matrix4d last_trust_T_wl_{Eigen::Matrix4d::Identity()};
-  double last_trust_stamp_{-1.0};
-  std::size_t stat_prior_veto_{0};
-  std::size_t stat_vel_clamp_{0};
-  std::size_t stat_no_imu_{0};
-
-  struct ImuSample {
-    double stamp{0.0};
-    Eigen::Vector3d acc{Eigen::Vector3d::Zero()};
-    Eigen::Vector3d gyro{Eigen::Vector3d::Zero()};
-  };
-  std::vector<ImuSample> imu_buffer_;
   double imu_acc_scale_{1.0};
 
   // ---- LiDAR 退化签名 ----
@@ -363,14 +345,14 @@ class VisualPipeline {
   Eigen::Matrix4d T_wl_frame_{Eigen::Matrix4d::Identity()};
 
   // ---- 视觉约束桥接 ----
-  std::shared_ptr<ConstraintBridge> bridge_;
-
-  // ---- 运行状态 ----
-  bool imu_initialized_{false};
-  bool estimator_initialized_{false};
-  double last_imu_stamp_{0.0};
-  Eigen::Vector3d last_imu_acc_{Eigen::Vector3d::Zero()};
-  Eigen::Vector3d last_imu_gyro_{Eigen::Vector3d::Zero()};
+  std::shared_ptr<VisualFactorMailbox> factor_mailbox_;
+  /// 仅在 worker 线程的当前视觉帧内暂存，publishVisualConstraint 读取后清空。
+  std::vector<VisualResidual> lv_residuals_for_factor_;
+  double quality_for_factor_{1.0};
+  double quality_coverage_for_factor_{1.0};
+  double quality_diagnostic_for_factor_{1.0};
+  double degen_sev_for_factor_{0.0};
+  Eigen::Vector3d degen_dir_for_factor_{Eigen::Vector3d::Zero()};
 
   // ---- 彩色地图落盘 ----
   pcl::PointCloud<pcl::PointXYZRGB> colored_map_;
@@ -385,6 +367,7 @@ class VisualPipeline {
   /// 锚点体素灰度哈希：自建模式 3 cm（map_gray_inv_=1/0.03，随累积 EMA 更新）；
   /// 两遍法（color.photo_anchor_pcd 非空）载入即冻结，体素 1 cm。
   bool color_photo_map_anchor_{false};
+  bool color_rotation_refine_enable_{false};
   std::string color_photo_anchor_pcd_;
   std::unordered_map<std::uint64_t, float> map_gray_;
   bool map_gray_frozen_{false};
@@ -410,9 +393,6 @@ class VisualPipeline {
   };
   std::deque<PendingVisualFrame> pending_visual_;
   void drainPendingVisualFrames();
-
-  bool color_use_own_odom_{false};
-  std::vector<colorizer::PoseSample> own_pose_cache_;
 
   double last_colored_cloud_stamp_{-1.0};
   std::size_t stat_colored_frames_{0};

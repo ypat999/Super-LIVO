@@ -1,0 +1,237 @@
+{
+  "run_root": "/tmp/paper_ports/runs/home3_ab_20261209_092546",
+  "datasets": {
+    "original": {
+      "bag_rc": "0",
+      "node_rc": "0",
+      "play_wall_s": "868",
+      "end_time": "2026-12-09T09:43:40+08:00",
+      "debug_frames": 9406,
+      "odom_records": 9400,
+      "first_bag_t": 1795338917.73,
+      "last_bag_t": 1795339858.23,
+      "duration_s": 940.5,
+      "start_xyz": [
+        -0.00102323945612,
+        0.00488750264049,
+        -0.00177294563036
+      ],
+      "end_xyz": [
+        -3.73622822762,
+        -6.18816280365,
+        0.626392543316
+      ],
+      "endpoint_distance_from_start_m": 7.2594917371226675,
+      "max_speed_mps": 1.4879476642907121,
+      "zmin_m": -0.523259699345,
+      "zmax_m": 6.26913118362,
+      "first_speed_gt2_relative_s": null,
+      "first_z_lt_minus5_relative_s": null,
+      "mean_iters": 2.9828832660004254,
+      "mean_effective_points": 675.8861365086116,
+      "mean_fit_residual_m": 0.031006001493120754,
+      "max_map_novelty_ratio": 0.618577075099,
+      "timers": {
+        "[DeltaCorrect]": {
+          "calls": 9406,
+          "sum_ms": 148.7762272,
+          "max_ms": 0.26004
+        },
+        "[DownSample]": {
+          "calls": 9406,
+          "sum_ms": 691.0641477999999,
+          "max_ms": 0.24255
+        },
+        "[MapInsert]": {
+          "calls": 9406,
+          "sum_ms": 775.1079474000001,
+          "max_ms": 0.87505
+        },
+        "[MapTransform]": {
+          "calls": 9406,
+          "sum_ms": 10.827519116000003,
+          "max_ms": 0.05819
+        },
+        "[Observe]": {
+          "calls": 9406,
+          "sum_ms": 27525.473120000006,
+          "max_ms": 222.991
+        },
+        "[PublishBody]": {
+          "calls": 9406,
+          "sum_ms": 3.3420206999999995,
+          "max_ms": 0.0165
+        },
+        "[Undistort]": {
+          "calls": 9406,
+          "sum_ms": 1894.1208820000002,
+          "max_ms": 0.95502
+        },
+        "[UpdateMap]": {
+          "calls": 9406,
+          "sum_ms": 1063.4938232,
+          "max_ms": 1.65693
+        },
+        "[Anchor]Update": {
+          "calls": 9406,
+          "sum_ms": 18.205336000000003,
+          "max_ms": 6.44699
+        },
+        "[Dense]AnchorBody": {
+          "calls": 9406,
+          "sum_ms": 16510.214451999997,
+          "max_ms": 16.0344
+        },
+        "[IMU->TF]": {
+          "calls": 188125,
+          "sum_ms": 14036.84858,
+          "max_ms": 18.888
+        },
+        "[Lidar->BodyCloud]": {
+          "calls": 9406,
+          "sum_ms": 49226.06588,
+          "max_ms": 225.609
+        },
+        "[Lidar->CloudWorld]": {
+          "calls": 9406,
+          "sum_ms": 49233.301600000006,
+          "max_ms": 225.61
+        },
+        "[Lidar->Odom]": {
+          "calls": 9406,
+          "sum_ms": 49210.83758,
+          "max_ms": 225.608
+        }
+      },
+      "trust_events": {
+        "early_precursor": 0,
+        "translation_oscillation": 0,
+        "suppression_release_3s": 0,
+        "speed_clamped": 0,
+        "hard_reanchor": 0,
+        "gicp_rejected": 0
+      }
+    },
+    "port": {
+      "bag_rc": "0",
+      "node_rc": "0",
+      "play_wall_s": "867",
+      "end_time": "2026-12-09T09:59:47+08:00",
+      "debug_frames": 9405,
+      "odom_records": 9400,
+      "first_bag_t": 1795338917.73,
+      "last_bag_t": 1795339858.23,
+      "duration_s": 940.5,
+      "start_xyz": [
+        -0.00102323945612,
+        0.00488750264049,
+        -0.00177294563036
+      ],
+      "end_xyz": [
+        12.8820905685,
+        -31.6442489624,
+        -48.7988243103
+      ],
+      "endpoint_distance_from_start_m": 59.57176077855776,
+      "max_speed_mps": 6.414805676676004,
+      "zmin_m": -48.8083457947,
+      "zmax_m": 6.28333425522,
+      "first_speed_gt2_relative_s": 892.0999999046326,
+      "first_z_lt_minus5_relative_s": 904.2999999523163,
+      "mean_iters": 3.0665603402445507,
+      "mean_effective_points": 669.7020733652313,
+      "mean_fit_residual_m": 0.032452974263980014,
+      "max_map_novelty_ratio": 1.0,
+      "timers": {
+        "[DeltaCorrect]": {
+          "calls": 9405,
+          "sum_ms": 137.5946354,
+          "max_ms": 0.0858
+        },
+        "[DownSample]": {
+          "calls": 9405,
+          "sum_ms": 697.6201090000001,
+          "max_ms": 0.30228
+        },
+        "[MapInsert]": {
+          "calls": 9273,
+          "sum_ms": 773.4676383,
+          "max_ms": 10.3291
+        },
+        "[MapTransform]": {
+          "calls": 9405,
+          "sum_ms": 10.803540604000002,
+          "max_ms": 0.04851
+        },
+        "[Observe]": {
+          "calls": 9405,
+          "sum_ms": 27270.417029999997,
+          "max_ms": 331.447
+        },
+        "[PublishBody]": {
+          "calls": 9405,
+          "sum_ms": 2.935349509,
+          "max_ms": 0.02893
+        },
+        "[Undistort]": {
+          "calls": 9405,
+          "sum_ms": 1883.728352,
+          "max_ms": 0.92345
+        },
+        "[UpdateMap]": {
+          "calls": 9273,
+          "sum_ms": 1065.6376662,
+          "max_ms": 10.5872
+        },
+        "[Anchor]Update": {
+          "calls": 9073,
+          "sum_ms": 15.177570264000002,
+          "max_ms": 5.1139
+        },
+        "[Dense]AnchorBody": {
+          "calls": 9405,
+          "sum_ms": 16224.606904999999,
+          "max_ms": 9.47023
+        },
+        "[IMU->TF]": {
+          "calls": 188125,
+          "sum_ms": 13843.507327099998,
+          "max_ms": 21.3816
+        },
+        "[Lidar->BodyCloud]": {
+          "calls": 9405,
+          "sum_ms": 50055.375239999994,
+          "max_ms": 332.966
+        },
+        "[Lidar->CloudWorld]": {
+          "calls": 9405,
+          "sum_ms": 50062.9974,
+          "max_ms": 332.967
+        },
+        "[Lidar->Odom]": {
+          "calls": 9405,
+          "sum_ms": 50041.481790000005,
+          "max_ms": 332.964
+        }
+      },
+      "trust_events": {
+        "early_precursor": 1,
+        "translation_oscillation": 4,
+        "suppression_release_3s": 3,
+        "speed_clamped": 25,
+        "hard_reanchor": 1,
+        "gicp_rejected": 14
+      }
+    }
+  },
+  "trajectory_comparison": {
+    "port_vs_original": {
+      "matched_poses": 9406,
+      "mean_m": 1.5687085218163328,
+      "median_m": 0.00395348347805865,
+      "p95_m": 1.602818762096672,
+      "max_m": 58.03777324291479,
+      "method": "nearest timestamp, same estimator frame, no alignment; not ATE"
+    }
+  }
+}

@@ -6,6 +6,19 @@
     # 直接喂 super_lio_node 也能跑（这就是本仓库统一参数格式的目的）。
     super_livo_visual:
         # ========================================================================
+        # 统一调试开关：设备实测默认关闭；debug.enable=true 后可用子项细分。
+        # perf=PROBE/耗时，frames=逐帧前端/因子，observations=观测转储，
+        # pose_csv=E2 位姿/轨迹 CSV。关闭总开关时不写任何调试 CSV。
+        # ========================================================================
+        debug.enable: false
+        debug.perf: false
+        debug.frames: false
+        debug.observations: false
+        debug.pose_csv: false
+        # CSV 输出目录：debug.pose_csv / debug.observations 打开时使用。
+        e2.dump_dir: ""
+
+        # ========================================================================
         # topic 订阅/发布（与 Super-LIO 及 bag 对齐，同方案 A）
         # ========================================================================
         image_topic: "/left_camera/image"
@@ -28,6 +41,9 @@
         cam_cx: 313.456795
         cam_cy: 261.399612
         cam_d: [-0.076160, 0.123001, -0.00113, 0.000251]
+        # 是否先去畸变再做针孔投影。Bright/Retail 官方 FL2 配置为 false
+        # （原始图 + 原 K）；只有确认标定与图像均为无畸变口径时才设 true。
+        image_undistort_enable: true
 
         # ========================================================================
         # 外参：相机-LiDAR（Rcl/Pcl）；LiDAR-IMU（extrinsic，可选，默认单位阵）
@@ -75,22 +91,35 @@
         # ========================================================================
         depth.pixel_radius: 3
         reproj.huber_delta: 1.0
+        # 注入质量是否再乘 1/(1+平均像素误差)。默认 false：日志 quality 不变，
+        # 注入只按有效点数和 est.visual_weight 缩放，避免大偏差帧在逐点 Huber
+        # 之外再被全局降权一次。true 可恢复旧行为。
+        reproj.quality_uses_residual: false
         reproj.min_constraints: 8
         reproj.max_pixel_error: 8.0
+        # 持久锚点失配状态机：连续 3 帧超过 12 px 后暂停该锚点，观察期
+        # variance×4 且不刷新 last_seen，回到门限内自动解除。设 0 完全关闭。
+        # 整帧超过 60% 活跃老锚点同时越线时豁免新隔离；已隔离点仍不发送。
+        reproj.mismatch_pixel_error: 12.0
+        reproj.mismatch_streak: 3
+        reproj.mismatch_variance_scale: 4.0
+        reproj.mismatch_global_fraction: 0.6
+        # 可选：隔离后仅用此前失配观测重三角化，当前帧只做留出验证。
+        # 默认关闭；只有独立历史多视和当前留出误差都通过才替换锚点。
+        reproj.recover_isolated_anchors: false
+        reproj.recovery_min_observations: 4
+        reproj.recovery_min_parallax_deg: 1.0
+        reproj.recovery_max_fit_p80_px: 4.0
+        reproj.recovery_max_fit_max_px: 8.0
+        reproj.recovery_max_holdout_px: 5.0
+        reproj.recovery_max_depth_m: 100.0
+        reproj.recovery_variance_scale: 4.0
         # 残差测量噪声：σ² = sigma_pix² + (f·sigma_anchor/z)²（栅格关联再加 pixel_radius²/3）。
         # sigma_anchor 是关键项——地图点带 LIO 漂移的系统误差，不能当精确真值。
         reproj.sigma_pix: 1.5
         reproj.sigma_anchor: 0.05
-        # LiDAR 先验强度（D2）：越小越信任 lio/odom，视觉修正越弱
-        update.prior_pos_sigma: 0.05
-        update.prior_rot_sigma: 0.02
-        # 速度先验（lio/odom 差分速度）：视觉是 pose_only，速度块没有任何观测，
-        # 关掉它 |v| 会随机游走发散（Retail_Street 130 s → 120 m/s）。0 = 关闭。
-        update.prior_vel_sigma: 0.25
-        # 物理绝对速度上限（m/s）。无条件生效（不依赖退化签名），只在状态速度越界时
-        # 限幅，是发散的最后兜底。要高于平台实际最高速度（本数据集 lio_max≈4 m/s），
-        # 否则会削掉真实运动。
-        guard.vel_abs_cap: 6.0
+        # 注意：单 ESKF 方案不再使用独立位姿/速度先验或速度限幅。
+        # 先验、IMU 传播与状态更新全部由 Super-LIO 宿主滤波器负责。
 
         # ========================================================================
         # MSCKF 多帧约束 MsckfConstraint（对应 gpt §3.3）
@@ -114,53 +143,16 @@
         photo.max_intensity_error: 40.0
 
         # ========================================================================
-        # 统一估计器 UnifiedEstimator（对应 gpt §3.4）
+        # 单 ESKF 视觉因子（在宿主同一次 LiDAR 迭代内累加）
         # ========================================================================
-        # 视觉注入总开关。2026-11 已修好，可安全打开：
-        #   ① IMU 加计 g 单位归一化；
-        #   ② propagate 补 Φ 协方差传播（速度/零偏/重力与位置耦合，恢复可观性）；
-        #   ③ 更新步长分块限幅；
-        #   ④ 重力状态冻结 + 幅值兜底；
-        #   ⑤ **残差测量噪声模型**（lv.sigma_pix / lv.sigma_anchor，msckf 同理）。
-        #      此前没有 R 阵，等价于宣称 σ=1 px 且地图点是精确真值：43 个特征在
-        #      z≈4 m 处给出 λ≈1e7，即 0.3 mm 的"等效位姿精度"，一帧就把位置协方差
-        #      压塌，之后先验再也拉不动（表现为状态冻结在初值、自身 odom 全零）。
-        #   ⑥ **信息量上限**：视觉每块信息不超过 min(κ·λmax(P⁻¹|该块), 1/σ_floor²)。
-        #      只用相对 κ 会被自指正反馈击穿（P 越小 cap 越大，实测 60s 漂到 149m）；
-        #      加上绝对下限后 σp 稳定钉在 floor 上、轨迹不再跑飞。
-        #   ⑦ visual_pose_only=true：视觉只改 rot/pos。视觉观测本质是"相对地图的
-        #      位姿"，对速度无独立信息，dx 的速度项全部来自 P 耦合；每帧哪怕只
-        #      限幅 0.05 m/s，600 帧也累积成 30 m/s → 经 Φ(pos←vel) 放大成百米漂移。
-        #
-        # 实测结论（bag2 全量，160 s）：
-        #   数值上已安全——不发散，轨迹范围 x[-15.3,3.5] y[-22.9,4.7] z[-0.5,0.4]，
-        #   与 lio/odom 偏差中位 0.099 m（视觉 OFF 时 0.131 m），对官方轨迹 APE 中位
-        #   0.27 m（OFF 同为 0.27 m），σp 稳定钉在 2 cm 下限，单帧修正 dxp≈0.1 mm。
-        #   但**质量收益无法证实**：两个"首尾房间鬼影偏转"指标都太粗——
-        #     ① ICP 残余 yaw：同一路 lio/odom 四次跑测出 8.07/8.43/8.88/11.53°（±1.7°）；
-        #     ② 出发腿/回程腿夹角：窗口 8/12/15/20 s 分别给 116.75/150.60/152.97/164.36°
-        #        （B 视觉ON），符号随窗口翻转，无法判定好坏。
-        #   结构性原因：LV 的三维锚点与 MSCKF 的关键帧位姿都取自 LIO 自建地图，
-        #   状态本就与地图自洽，视觉梯度自然趋零；要真正消 yaw 漂移需要回环/长基线重观测。
-        #   因此本开关的含义是"可以安全打开"，不是"打开就一定更好"。
+        # update.enable=false 只停止生成/投递视觉因子，LIO 主干与彩色输出照常运行。
         update.enable: true
         est.visual_weight: 1.0
-        est.visual_info_ratio: 1.0
+        # 单次因子相对宿主位姿协方差的信息倍率；退化时内部按 severity 最多×5。
+        est.visual_info_ratio: 3.0
+        # 绝对噪声地板：防止异常多特征把位姿协方差一次性压塌。
         est.visual_rot_sigma_floor: 0.005
-        est.visual_pos_sigma_floor: 0.02
-        est.visual_pose_only: true
-        est.estimate_extrinsics: false
-        est.gyro_noise: 0.001
-        est.acc_noise: 0.01
-        est.bias_gyro_noise: 0.00001
-        est.bias_acc_noise: 0.0001
-        est.initial_covariance: 1.0
-
-        # ========================================================================
-        # 延迟地图提交 MapCommitScheduler（对应 gpt §3.4）
-        # ========================================================================
-        scheduler.enable: true
-        scheduler.max_pending: 3
+        est.visual_pos_sigma_floor: 0.01
 
         # ========================================================================
         # 彩色点云（复用 pointcloud_colorizer，对应 gpt §2.4）
@@ -176,10 +168,20 @@
         color.bilinear: true
         color.keep_best_quality: true
         color.min_quality: 0.2
+        # 仅用当前帧 2D-3D 锚点优化取色旋转，不改轨迹/地图几何。
+        # 只有重投影中位误差下降 >=10% 且修正 <=1.15° 才采用；失败回退 LIO。
+        color.rotation_refine_enable: true
         # 相机位姿源（官方口径）。留空 = 与 odom_topic 同源（旧行为）；
         # 接官方 FAST-LIVO2 时填 /vio/odom_lidar：点云世界变换仍用 odom_topic 的
         # LIO 位姿，相机位姿改用 VIO 光度修正后的位姿。
         color.cam_odom_topic: ""
+        # true 时彩色图像投影与世界点累积都使用 cam_odom_topic；定位/视觉因子不变。
+        # 默认 false：外部相机位姿只影响图像采样，世界点仍按宿主 LIO 位姿累积。
+        color.cam_pose_for_map: false
+        # 可选 TUM 参考轨迹（timestamp tx ty tz qx qy qz qw），仅用于彩色；
+        # 非空时优先于 cam/pose 缓存，并要求与点云同一时钟和世界坐标系。
+        # 用于独立验证/展示时解耦定位轨迹与彩色建图轨迹，不参与 odom 或视觉因子。
+        color.reference_pose_csv: ""
 
         # ========================================================================
         # 彩色地图落盘（把跑完的彩色点云输出为 PCD）

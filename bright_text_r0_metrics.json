@@ -1,0 +1,44 @@
+[
+  {
+    "name": "gate8_full",
+    "path": "/home/ywj/slam_data/output/b_current_20261211/bright_current_full_gate8_r1/super_livo_visual_b_colored.pcd",
+    "points_valid": 8676922,
+    "wall_coverage": 0.7283574791742122,
+    "text_coverage": 0.9951072030279952,
+    "text_valid_pixels": 344936,
+    "grad_p50_on_strong": 147.00340270996094,
+    "grad_p90_on_strong": 279.1773681640625,
+    "strong_edge_fraction": 0.24832142774311755,
+    "orange_p50": -91.5,
+    "orange_p90": 4.5,
+    "orange_p99": 88.5
+  },
+  {
+    "name": "viocolor_full",
+    "path": "/home/ywj/slam_data/output/b_fl2_exports_20261211/bright_full_viocolor_r1/run/super_livo_visual_b_colored.pcd",
+    "points_valid": 5153765,
+    "wall_coverage": 0.6807053603766752,
+    "text_coverage": 0.9544733319485795,
+    "text_valid_pixels": 330851,
+    "grad_p50_on_strong": 133.03382873535156,
+    "grad_p90_on_strong": 263.0969543457031,
+    "strong_edge_fraction": 0.4012440645486941,
+    "orange_p50": -89.0,
+    "orange_p90": 7.0,
+    "orange_p99": 89.5
+  },
+  {
+    "name": "prophist_full",
+    "path": "/home/ywj/slam_data/output/b_fl2_exports_20261211/bright_full_gate8_prophist_color_r1/run/super_livo_visual_b_colored.pcd",
+    "points_valid": 7370388,
+    "wall_coverage": 0.72232252806954,
+    "text_coverage": 0.9901740174017402,
+    "text_valid_pixels": 343226,
+    "grad_p50_on_strong": 144.04165649414062,
+    "grad_p90_on_strong": 279.20494384765624,
+    "strong_edge_fraction": 0.2839936368456935,
+    "orange_p50": -91.0,
+    "orange_p90": 5.0,
+    "orange_p99": 89.0
+  }
+]

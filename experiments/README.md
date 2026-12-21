@@ -7,7 +7,8 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| [exp_records.md](exp_records.md) | **主线实验日志**（按编号追加，§1–§43）：每次改动的原因、命令、数据与结论 |
+| [exp_records.md](exp_records.md) | **主线实验日志**（按编号追加，当前至 §60）：每次改动的原因、命令、数据与结论；§55–§59 为四路在线 LIVO 产品、轨迹一致性和 Retail/Bright 完整回放 |
+| [paper_method_effectiveness_20261213.md](paper_method_effectiveness_20261213.md) | 论文方法移植的有效性复核：采样边界、LIO/IMU parity、guard、19D/RS 增广；区分已验证有效、仅可运行、无效/作废与未证实结论 |
 | [scripts/paper_matrix/](scripts/paper_matrix/) | **当前主线跑批**：四臂 `fl2 / a / b / sl` × 七个序列，1x 实时、统一探针、互斥与残留清理 |
 | [paper_compare/REPORT.md](paper_compare/REPORT.md) | 论文对比矩阵汇总（时效性 / 精度 / 成图） |
 | [fl2_img_ablation/](fl2_img_ablation/) | 官方 FAST-LIVO2 有/无图像消融（×3 轮） |

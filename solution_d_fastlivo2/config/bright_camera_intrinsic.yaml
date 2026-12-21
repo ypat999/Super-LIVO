@@ -1,0 +1,27 @@
+%YAML:1.0
+---
+# Bright_Screen_Wall / Retail_Street share calibration group 1, but the
+# Bright bag stores native 1280x1024 images. Keep full-resolution values here;
+# bright_visual_b.yaml also declares the same operating K explicitly.
+image_width: 1280
+image_height: 1024
+camera_matrix: !!opencv-matrix
+  rows: 3
+  cols: 3
+  dt: d
+  data: [1293.56944, 0.0, 626.91359,
+         0.0, 1293.3155, 522.799224,
+         0.0, 0.0, 1.0]
+dist_coeffs: !!opencv-matrix
+  rows: 1
+  cols: 4
+  dt: d
+  data: [-0.076160, 0.123001, -0.00113, 0.000251]
+fx: 1293.56944
+fy: 1293.3155
+cx: 626.91359
+cy: 522.799224
+k1: -0.076160
+k2: 0.123001
+p1: -0.00113
+p2: 0.000251

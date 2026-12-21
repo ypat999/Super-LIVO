@@ -1,0 +1,19 @@
+.vscode
+build
+devel
+log
+install
+./logs
+.catkin_workspace
+.catkin_tools
+src/CMakeLists.txt
+
+# 实验产物：debug CSV、日志、meta、params、图全部入库；
+# 不入库：点云（整批 2.6 GB）、逐帧轨迹 odom.csv（单 run 2~7 MB，158 个共 205 MB）、
+#         Python 字节码。
+exp/**/*.pcd
+*.pcd
+odom.csv
+exp/__pycache__/
+*.pyc
+**/roslog/

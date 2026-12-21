@@ -486,6 +486,8 @@ bool SlidingWindowEstimator::optimize() {
                   summary.initial_cost, summary.final_cost);
     LOG(INFO) << "[fp] solve=" << stat_solves_
               << " stage=" << (stage == EstStage::kVio ? "vio" : "vo")
+              << " solve_ms=" << stat_last_solve_ms_
+              << " iterations=" << static_cast<int>(summary.iterations.size())
               << " " << buf;
   }
 
@@ -723,8 +725,13 @@ bool SlidingWindowEstimator::reanchorLandmark(const LmPtr& lm,
   const Eigen::Vector3d p_new = T_c_w_new * p_w;
   const Eigen::Vector3d bearing_new =
       cam_.unprojectNormalized(uv_new.x(), uv_new.y());
-  const double depth = p_new.dot(bearing_new);
-  if (depth <= 0.05 || depth > lm->depth_max * 2.0 || depth < lm->depth_min * 0.5) {
+  // depth_min/max are optical-axis camera-z bounds, matching external LIO
+  // depth and candidate tracking gates. rho itself remains inverse radial
+  // distance because bearing_new is unit length.
+  const double radial_depth = p_new.dot(bearing_new);
+  const double depth = p_new.z();
+  if (radial_depth <= 0.05 || depth <= 0.0 ||
+      depth > lm->depth_max * 2.0 || depth < lm->depth_min * 0.5) {
     return false;
   }
   // 采样新 host 图案灰度
@@ -742,7 +749,7 @@ bool SlidingWindowEstimator::reanchorLandmark(const LmPtr& lm,
   // 更新地标
   lm->host = new_host->id;
   lm->bearing = bearing_new;
-  lm->rho = 1.0 / depth;
+  lm->rho = bearing_new.z() / depth;
   for (int k = 0; k < kPatternSize; ++k) lm->host_color[k] = color[k];
   lm->obs.erase(std::remove_if(lm->obs.begin(), lm->obs.end(),
                                [&](const Landmark::Obs& o) {

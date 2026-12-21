@@ -1,0 +1,32 @@
+{
+  "method": "file identity plus direct nearest-neighbor verification on a common visualization voxel; no alignment; not ATE",
+  "dataset": "home3 / build_map_record_home_3",
+  "segment": "approximately first 50 s of bag playback; not full 940.5 s map",
+  "runs": {
+    "map.pcd": {
+      "original": "/tmp/paper_ports/pcd_compare_20261210/superlio_ab_215654/original/map.pcd",
+      "port": "/tmp/paper_ports/pcd_compare_20261210/superlio_ab_215654/port/map.pcd",
+      "original_points": 7327679,
+      "port_points": 7327679,
+      "original_sha256": "0c03de7e9f195d120c56c72fda59db8b6162ff4a198b61979cc228df4954d931",
+      "port_sha256": "0c03de7e9f195d120c56c72fda59db8b6162ff4a198b61979cc228df4954d931",
+      "byte_identical": true,
+      "xyz_exactly_identical": true
+    },
+    "map_ori.pcd": {
+      "original": "/tmp/paper_ports/pcd_compare_20261210/superlio_ab_215654/original/map_ori.pcd",
+      "port": "/tmp/paper_ports/pcd_compare_20261210/superlio_ab_215654/port/map_ori.pcd",
+      "original_points": 7514789,
+      "port_points": 7514789,
+      "original_sha256": "4991bf9dcdd322c07ee43e40451755a7182791dde29819de3d7aedaaf50696ab",
+      "port_sha256": "4991bf9dcdd322c07ee43e40451755a7182791dde29819de3d7aedaaf50696ab",
+      "byte_identical": true,
+      "xyz_exactly_identical": true
+    }
+  },
+  "visualization": {
+    "voxel_size_m": 0.1,
+    "points": 42190,
+    "note": "Visualization copy only; identity hashes above refer to the full 0.25 m saved maps."
+  }
+}

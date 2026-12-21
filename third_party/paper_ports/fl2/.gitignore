@@ -1,0 +1,25 @@
+Log/*
+Log
+build/*
+port_build/
+port_install/
+install/
+log/
+launch/__pycache__/
+*.pyc
+
+# Local assistant/project notes
+CLAUDE.md
+
+# IDE-local settings
+.vscode/
+
+# Local utility scripts
+scripts/restamp_bag.py
+
+# Local documentation drafts and reports
+docs/
+docs/**/*report*
+docs/**/*.pdf
+docs/**/*.docx
+docs/**/*.pptx

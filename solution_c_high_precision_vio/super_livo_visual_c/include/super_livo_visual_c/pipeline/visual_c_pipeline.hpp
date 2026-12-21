@@ -32,6 +32,7 @@
 #include "super_livo_visual_c/backend/sliding_window.hpp"
 #include "super_livo_visual_c/camera/pinhole.hpp"
 #include "super_livo_visual_c/frontend/direct_tracker.hpp"
+#include "super_livo_visual_c/frontend/metric_tracking.hpp"
 #include "super_livo_visual_c/frontend/point_selector.hpp"
 #include "super_livo_visual_c/frontend/pyramid.hpp"
 #include "super_livo_visual_c/factor/reprojection_factor.hpp"
@@ -74,6 +75,16 @@ class VisualCPipeline {
   /// callee must copy or enqueue without blocking. Empty = no factor overhead.
   void setFactorCallback(FactorCallback cb);
   void setLogCallback(LogCallback cb);
+  /// Optional ROS-free query for an already validated LIO metric optical-axis
+  /// camera z at the CURRENT new-KF stamp and rectified pixel. Used only in
+  /// kVio for ref0 landmarks when depth.use_external_metric=true. The callback
+  /// must not mix world frames and should return promptly on the VIO worker.
+  void setExternalDepthCallback(ExternalDepthCallback cb);
+  /// Optional read-only LIO pose query. Setting it does not implicitly enable
+  /// metric mode; depth.lio_metric=true is still required. The callback runs on
+  /// the C worker and must return an interpolated pose, never extrapolate or
+  /// clamp, with out.stamp exactly equal to the requested stamp.
+  void setMetricPoseCallback(MetricPoseCallback cb);
 
   /// BGR 或灰度图；stamp 为真实采集时刻（header + img_time_offset）。
   void submitImage(const cv::Mat& image, double stamp,
@@ -107,6 +118,7 @@ class VisualCPipeline {
   void processFrame(const cv::Mat& gray8, double stamp);
   bool handleBootstrap(const cv::Mat& gray8, double stamp);
   void handleVoVio(const PyramidPtr& pyr, double stamp);
+  void handleLioMetric(const PyramidPtr& pyr, double stamp);
   /// 连续跟踪失败后重置滑窗/地标/bootstrap，重做初始化（世界系重新定义）。
   void resetToBootstrap();
   /// kVio 安全恢复（P2）：只重建视觉地图（地标池 / 观测图 / latest KF），
@@ -158,6 +170,21 @@ class VisualCPipeline {
   SelectorOptions selector_opt_;
   KeyframeOptions kf_opt_;
   StereoDepthOptions stereo_opt_;
+  // Candidate gate for existing landmarks. Normally identical to stereo_opt_;
+  // VC_SCALED_DEPTH_GATE can scale it with the alignment for an isolated test.
+  double track_min_depth_{0.4};
+  double track_max_depth_{30.0};
+  bool use_external_metric_depth_{false};
+  bool lio_metric_{false};
+  MetricTrackingOptions metric_opt_;
+  std::unique_ptr<MetricFrontend> metric_frontend_;
+  MetricPoseCallback metric_pose_cb_;
+  long metric_pose_miss_{0};
+  long metric_frame_count_{0};
+  long metric_snapshot_count_{0};
+  long metric_observation_count_{0};
+  bool depth_diag_csv_{false};
+  std::string depth_diag_csv_path_;
   BootstrapOptions bootstrap_opt_;
   // 后端
   EstimatorOptions est_opt_;
@@ -267,6 +294,24 @@ class VisualCPipeline {
   // ---- 统计 ----
   long stat_track_fail_{0};
   long stat_frames_published_{0};
+  // Explicit external-metric-depth diagnostics. selected counts only ref0
+  // candidates in the ordinary new-KF path (not mapping/reanchor/far-ref).
+  struct ExternalDepthStats {
+    long selected{0};
+    long query{0};
+    long external_valid{0};
+    long external_used{0};
+    long external_rejected_photo{0};
+    long metric_rejected{0};
+    long callback_miss{0};
+    long fallback_photo_success{0};
+    long ref0_created{0};
+  } ext_depth_stats_;
+  void writeDepthKfCsv(double stamp, KfId kf_id, int selected,
+                       const ExternalDepthStats& before,
+                       const ExternalDepthStats& after, int ref0_created,
+                       int ref1_created, int n_new, int n_new_vio,
+                       bool kf_committed, double base, double qmean);
   // ---- 跟踪失败分类统计（Task1）----
   long stat_track_ok_{0};
   long stat_reason_point_[static_cast<int>(TrackFailReason::kCount)]{};
@@ -319,6 +364,7 @@ class VisualCPipeline {
   OdomCallback odom_cb_;
   FactorCallback factor_cb_;
   LogCallback log_cb_;
+  ExternalDepthCallback external_depth_cb_;
   TumWriter tum_;
   std::uint64_t factor_sequence_{0};
   int factor_max_observations_{400};

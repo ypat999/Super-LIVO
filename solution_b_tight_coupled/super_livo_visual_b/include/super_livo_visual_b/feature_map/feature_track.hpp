@@ -35,16 +35,24 @@ struct FeatureTrack {
   /// 追加一次观测（自动保持时间升序，并按 kMaxObservations 裁剪过长历史）。
   void addObservation(const FeatureObservation& observation);
 
-  /// 轨迹内最大视差（度）。视差过小时三角化与航向约束都不可靠。
-  /// 观测数已被 kMaxObservations 限制，全量扫描最多 120 对；结果按缓存复用，追加观测时失效。
+  /// 无内参兼容入口：沿用历史实现，直接把像素坐标放入 (x, y, 1)。
+  /// 新代码若持有相机内参，应使用下面的带内参重载。
   double parallaxDeg() const;
 
-  /// 轨迹是否具备进入多帧约束的基本条件。
+  /// 使用针孔内参把像素归一化为 ((u-cx)/fx, (v-cy)/fy, 1) 后计算最大视差（度）。
+  /// fx/fy 无效时回退到无内参兼容路径；缓存按内参区分。
+  double parallaxDeg(double fx, double fy, double cx, double cy) const;
+
+  /// 轨迹是否具备进入多帧约束的基本条件（使用无内参视差，保持旧接口行为）。
   bool readyForConstraint(int min_observations, double min_parallax_deg) const;
 
  private:
   /// 最大视差缓存，-1 表示待重建。
   mutable double max_parallax_cache_{-1.0};
+  mutable double cache_fx_{0.0};
+  mutable double cache_fy_{0.0};
+  mutable double cache_cx_{0.0};
+  mutable double cache_cy_{0.0};
 };
 
 }  // namespace superlivo_b

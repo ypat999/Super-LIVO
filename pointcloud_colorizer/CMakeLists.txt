@@ -39,6 +39,13 @@ install(TARGETS ${PROJECT_NAME}
   INCLUDES DESTINATION include
 )
 
+if(BUILD_TESTING)
+  find_package(ament_cmake REQUIRED)
+  add_executable(test_occlusion_check test/test_occlusion_check.cpp)
+  target_link_libraries(test_occlusion_check ${PROJECT_NAME})
+  add_test(NAME test_occlusion_check COMMAND test_occlusion_check)
+endif()
+
 ament_export_include_directories(include)
 ament_export_dependencies(rclcpp Eigen3 OpenCV)
 ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)

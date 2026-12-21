@@ -1,0 +1,62 @@
+{
+  "root": "/home/ywj/git/Super-LIVO/.trae/specs/paper-method-completion-20261209/artifacts/pcd_comparison",
+  "pcd": [
+    {
+      "file": "fl2/original_49541points.pcd",
+      "points": 49541,
+      "colored": true
+    },
+    {
+      "file": "fl2/original_map.pcd",
+      "points": 49541,
+      "colored": true
+    },
+    {
+      "file": "fl2/original_to_port_off_distance.pcd",
+      "points": 49541,
+      "colored": true
+    },
+    {
+      "file": "fl2/port_aug_ACTIVE_85662points.pcd",
+      "points": 85662,
+      "colored": true
+    },
+    {
+      "file": "fl2/port_off_49496points.pcd",
+      "points": 49496,
+      "colored": true
+    },
+    {
+      "file": "fl2/port_off_map.pcd",
+      "points": 49496,
+      "colored": true
+    },
+    {
+      "file": "fl2/port_off_overlay_original_red_variant_cyan.pcd",
+      "points": 99037,
+      "colored": true
+    },
+    {
+      "file": "fl2/port_off_to_original_distance.pcd",
+      "points": 49496,
+      "colored": true
+    },
+    {
+      "file": "superlio/identical_overlay_red_original_cyan_port.pcd",
+      "points": 84380,
+      "colored": true
+    },
+    {
+      "file": "superlio/original_and_port_identical_0p10m.pcd",
+      "points": 42190,
+      "colored": true
+    }
+  ],
+  "html": [
+    {
+      "file": "superlio/SuperLIO_PCD_\u4e00\u81f4\u6027\u67e5\u770b.html",
+      "bytes": 7603259
+    }
+  ],
+  "status": "passed"
+}

@@ -28,10 +28,12 @@ struct ReprojectionObservation {
   double host_stamp{0.0};  // host KF 时间，用于查询固定的 host LIO 位姿
   Eigen::Vector2d uv{Eigen::Vector2d::Zero()};  // rectified pixel
   Eigen::Vector3d bearing{Eigen::Vector3d::UnitZ()};  // host camera unit ray
-  double rho{0.0};         // 1/depth [1/m]
+  double rho{0.0};         // inverse radial distance: p_c=bearing/rho [1/m]
   double quality{-1.0};    // [0,1] when available; negative = not evaluated
-  bool scale_valid{false}; // true only after metric VIO alignment/scale convergence
+  bool scale_valid{false}; // true only with validated metric geometry/depth
   bool depth_valid{true};  // false when an external metric depth source misses
+  std::uint64_t generation{0};  // C map generation for reset-safe retries
+  std::string depth_source;     // empty = legacy/unreported
   std::int64_t landmark_id{0};
 };
 
@@ -39,7 +41,14 @@ struct FactorSnapshot {
   double stamp{0.0};
   bool tracking_valid{false};
   bool scale_valid{false};
+  bool metric_anchored{false};
   std::uint64_t sequence{0};
+  std::uint64_t generation{0};
+  std::uint64_t lio_generation{0};
+  Eigen::Isometry3d T_w_i{Eigen::Isometry3d::Identity()};
+  // Extrinsic used to create this snapshot's host rays. Metric retries must
+  // keep it even if the live LIO extrinsic changes before publication.
+  Eigen::Isometry3d T_i_c{Eigen::Isometry3d::Identity()};
   std::vector<ReprojectionObservation> observations;
 };
 
@@ -199,7 +208,8 @@ inline ReprojectionFactor gateAndLinearizeReprojection(
   if (!obs.depth_valid) return reject("metric_depth_unavailable");
   if (!obs.scale_valid) return reject("scale_invalid");
 
-  const double depth = 1.0 / std::max(obs.rho, 1e-12);
+  const double depth = obs.bearing.normalized().z() /
+                       std::max(obs.rho, 1e-12);
   if (!(obs.rho > 1e-9) || !std::isfinite(depth) ||
       depth < opt.min_depth_m || depth > opt.max_depth_m) {
     return reject("invalid_scale_or_depth");
