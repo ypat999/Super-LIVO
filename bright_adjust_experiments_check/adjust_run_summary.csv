@@ -1,0 +1,8 @@
+run,label,n_valid_text_frames,text_res_mean,text_res_median,blue_mean,res_mean,improved_frames,worsened_frames,f306_text_res,f366_text_res,f786_text_res,f1206_text_res
+e0_baseline,baseline 0.03m/0.5deg,22,37.604,35.355,0.3278,8.918,0,0,28.13,55.19,58.46,68.48
+e1_clamp150_3,clamp 0.15m/3deg,22,34.608,32.212,0.3459,8.611,15,6,23.37,55.36,53.66,67.83
+e2_clamp_prior,clamp+prior 0.05m/1deg,22,34.426,31.715,0.3477,8.527,15,6,23.36,55.29,53.59,67.9
+e3_clamp_densepatch,clamp+densepatch,22,34.294,31.892,0.3498,8.473,14,7,21.07,56.52,52.21,68.71
+e4_clamp_eskf,clamp+map_sigma 0.01,22,36.905,35.295,0.3285,8.789,9,12,23.57,55.8,56.17,67.52
+e5_clamp_tau,clamp+tau 0.15s,22,34.964,32.177,0.3444,8.585,15,5,23.3,55.18,53.84,67.89
+e6_clamp_rms10,clamp+rms 10,22,34.608,32.212,0.3459,8.611,15,6,23.37,55.36,53.66,67.83
