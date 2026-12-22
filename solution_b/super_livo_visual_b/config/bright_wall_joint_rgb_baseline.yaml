@@ -1,7 +1,7 @@
 super_lio:
   ros__parameters:
-    # Bright_Screen_Wall 联合 RGB KLT 新基线配置（2026-12-22）。
-    # 在 E19 基线上启用三通道联合 KLT：
+    # Bright_Screen_Wall 联合 RGB KLT 基线配置（2026-12-23）。
+    # 在 E19 基线上只启用三通道联合 KLT，不启用时间平滑：
     #   RGB3 LK (window=31, max_level=3) + B 通道检测/验证/voxel patch map。
     # 实验记录见 docs/B_bright_e19_experiment_record_20261221.md 第 9 节。
     cam_model: Pinhole
@@ -42,6 +42,7 @@ super_lio:
     visual_lite.factor_pose_max_rot_rad: 0.05235987756
     visual_lite.factor_pose_prior_pos_sigma_m: 0.05
     visual_lite.factor_pose_prior_rot_sigma_rad: 0.01745329252
+    visual_lite.factor_pose_filter_tau_s: 0.0
     visual_lite.voxel_patch_insert_use_refined_world: true
 
     visual_lite.klt_color_channel: "joint"
