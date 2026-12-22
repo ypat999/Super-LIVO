@@ -1,0 +1,23 @@
+# Bright compatibility smoke only; not an accuracy acceptance profile.
+mapping_e:
+  calibration_yaml: /home/ywj/slam_data/livo_bag/Bright_Screen_Wall/calibration.yaml
+  extrinsic_yaml: /home/ywj/git/Super-LIVO/config/bright_fl2.yaml
+  calibration_group: first
+  undistort_images: true
+  time:
+    image_offset_s: 0.1
+    imu_offset_s: 0.0
+    lidar_offset_s: 0.0
+    use_exposure_midpoint: false
+  reconstruction:
+    rgb_voxel_size: 0.0
+    voxel_downsample: 0.0
+    spatial_dedup: false
+  optimization:
+    use_imu: false
+    use_lidar: true
+    use_visual: true
+    use_photometric: false
+    fix_first_pose: true
+    optimize_visual_landmarks: true
+    max_landmark_depth_sigma_m: 0.0

@@ -218,3 +218,64 @@ bash /home/ywj/slam_data/output/solution_b_production_20261220/run_b.sh \
 ```
 
 其他实验只需在 E19/E2 配置基础上修改第 5 节表中对应 `visual_lite.*` 参数。
+
+## 9. 2026-12-22：三通道联合 RGB KLT 优化
+
+### 9.1 实现与默认参数
+
+针对“三通道联合 KLT”的优化落在 `solution_b/super_livo_visual_b`：
+
+- `image_frontend.hpp`：联合路径直接对 `CV_8UC3` RGB 图像调用 `cv::calcOpticalFlowPyrLK`，三通道联合计算光度残差；新增可配置参数 `joint_lk_window`、`joint_lk_max_level`，默认 `31`、`3`。
+- `visual_b_app.cpp`：新增 `visual_lite.klt_joint_lk_window`、`visual_lite.klt_joint_lk_max_level`；联合模式下 `klt_patch_channel: auto` 默认使用 B 通道，以复用 B 通道检测、LSSD patch 验证和 voxel patch map。
+- `detectJointRgbCorners` 改为颜色结构张量求和（Di Zenzo 形式）作为可选联合检测路径；实测在当前 Bright 数据上弱于 B 通道 GFTT 检测，因此默认 `klt_joint_detect: single`、`klt_joint_verify: single`。
+- `voxel_patch_map.cpp` 保留可选的三通道 patch 支持，但 RGB patch map 实验效果变差，当前默认不启用。
+
+最终联合配置：
+```yaml
+visual_lite.klt_color_channel: "joint"
+visual_lite.klt_patch_channel: "b"
+visual_lite.klt_joint_detect: "single"
+visual_lite.klt_joint_verify: "single"
+visual_lite.klt_joint_lk_window: 31
+visual_lite.klt_joint_lk_max_level: 3
+```
+
+### 9.2 Bright 消融结果
+
+指标来自 `bright_verify_20261222` 各 run 的 `voxel_pose_refinement.csv` / `runtime_frames.csv`，全局 659 帧：
+
+| run | 配置摘要 | dx 中位 | dx max | dr max | rms 中位 | obs 总数 | 层间展宽 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| c1_klt_b | 单通道 B KLT（基线） | 2.520 cm | 9.628 cm | 1.047° | 3.440 px | 32729 | 3.0 cm |
+| c6_jointtrack_b | RGB3 LK w21/l3 + B 检测/验证/map | 2.866 cm | 11.793 cm | 1.635° | 3.417 px | 32590 | 3.3 cm |
+| c8_jointverify_b | c6 + RGB patch 验证 | 2.909 cm | 11.793 cm | 1.635° | 3.407 px | 32581 | 3.3 cm |
+| c14_joint_l4_b | RGB3 LK w21/l4 | 3.194 cm | 13.122 cm | 1.434° | 3.421 px | 32971 | 3.6 cm |
+| c15_joint_zenzo_rgbverify | 颜色结构张量检测 + RGB 验证 | 3.613 cm | 12.342 cm | 1.455° | 3.437 px | 32449 | 3.3 cm |
+| **c16_rgb_w31l3_b** | **RGB3 LK w31/l3 + B 检测/验证/map** | **2.390 cm** | **9.364 cm** | 1.303° | **3.369 px** | **32825** | **3.3 cm** |
+| c17_rgb_w31l3_rgbverify | c16 + RGB 验证 | 2.436 cm | 10.908 cm | 1.321° | 3.354 px | 32790 | 3.3 cm |
+| c18_rgb_w31l3_jointdet_bverify | c16 + 颜色结构张量检测 | 3.219 cm | 12.971 cm | 1.715° | 3.450 px | 32665 | 3.3 cm |
+| c19_rgb_w41l3_b | RGB3 LK w41/l3 | 2.570 cm | 12.428 cm | 1.356° | 3.445 px | 32934 | 3.3 cm |
+| c20_minimal_joint | 仅设 `klt_color_channel: joint`，走新默认 | 2.390 cm | 9.364 cm | 1.303° | 3.369 px | 32825 | 3.3 cm |
+
+结论：
+
+1. 窗口 `21→31` 明显改善 Bright 快速运动帧的联合追踪；`c16` 的 `dx` 中位、`dx max`、`rms` 中位和观测数均优于单通道 B 基线 `c1`，层间展宽 3.3 cm 与 B 基线 3.0 cm 接近（E19 为 3.6 cm）。
+2. 直接加到 4 层（`c14`）在离线平面真值上更准，但生产轨迹/层间一致性反而变差，因此最终保留 3 层 + 31 窗口。
+3. 联合检测/联合验证/窗口 41 单独叠加均未进一步改善全部指标；最终采用 B 检测/验证 + RGB3 联合 LK。
+4. `c20_minimal_joint` 验证了新默认参数无需额外消融覆盖即可复现 `c16`；重新运行 `final_joint_w31l3` 的 `lio.tum` 与 `c16` 完全一致。
+
+### 9.3 最终 Bright 运行与可视化
+
+- 输出目录：`/home/ywj/slam_data/output/solution_b_production_20261220/diag/bright_verify_20261222/final_joint_w31l3/`
+- dense PCD：`lio_dense_world.pcd`，**15,029,887 点**（230 MB），全量输出，未做体素降采样/空间去重，`split.rgb_voxel_size=0`。
+- 截图：
+  - `bright_wall_contact.png`（整墙 + 文字局部放大）
+  - `bright_wall_full.png`
+  - `bright_wall_zoom.png`
+- 复现（新基线配置已入库）：
+```bash
+bash /home/ywj/slam_data/output/solution_b_production_20261220/run_b.sh \
+  /home/ywj/git/Super-LIVO/solution_b/super_livo_visual_b/config/bright_wall_joint_rgb_baseline.yaml
+```
+- 本次验证 run 使用的 override：
+`/home/ywj/slam_data/output/solution_b_production_20261220/diag/bright_verify_20261222/final_joint_w31l3/override.yaml`

@@ -23,6 +23,121 @@ double percentile(const std::vector<double>& sorted, double q) {
   return sorted[lo] * (1.0 - w) + sorted[hi] * w;
 }
 
+bool sampleGrayBilinear(const cv::Mat& gray, double x, double y, double& intensity,
+                        double& gx, double& gy) {
+  if (x < 1.0 || y < 1.0 || x > static_cast<double>(gray.cols) - 2.0 ||
+      y > static_cast<double>(gray.rows) - 2.0) {
+    return false;
+  }
+  const int ix = static_cast<int>(std::floor(x));
+  const int iy = static_cast<int>(std::floor(y));
+  const double fx = x - static_cast<double>(ix);
+  const double fy = y - static_cast<double>(iy);
+  const double v00 = gray.at<std::uint8_t>(iy, ix);
+  const double v10 = gray.at<std::uint8_t>(iy, ix + 1);
+  const double v01 = gray.at<std::uint8_t>(iy + 1, ix);
+  const double v11 = gray.at<std::uint8_t>(iy + 1, ix + 1);
+  intensity = (1.0 - fx) * (1.0 - fy) * v00 + fx * (1.0 - fy) * v10 +
+              (1.0 - fx) * fy * v01 + fx * fy * v11;
+  gx = (1.0 - fy) * (v10 - v00) + fy * (v11 - v01);
+  gy = (1.0 - fx) * (v01 - v00) + fx * (v11 - v10);
+  return std::isfinite(intensity) && std::isfinite(gx) && std::isfinite(gy);
+}
+
+// 在固定参考 patch 与当前灰度 patch 之间做带 gain/bias 光度模型的
+// Gauss-Newton 平移精修（Huber 鲁棒核），从 ZNCC 亚像素峰出发继续收敛。
+bool refinePatchPhotometric(const cv::Mat& gray, const cv::Mat& tmpl, double init_u,
+                            double init_v, int iterations, double max_step_px,
+                            double max_shift_px, double& out_u, double& out_v) {
+  const int side = tmpl.rows;
+  if (side < 3 || tmpl.cols != side || tmpl.type() != CV_8UC1) return false;
+  const int half = side / 2;
+  const int count = side * side;
+  std::vector<double> t_vals(count), off_x(count), off_y(count);
+  int k = 0;
+  for (int iy = 0; iy < side; ++iy) {
+    const std::uint8_t* row = tmpl.ptr<std::uint8_t>(iy);
+    for (int ix = 0; ix < side; ++ix, ++k) {
+      t_vals[k] = static_cast<double>(row[ix]);
+      off_x[k] = static_cast<double>(ix - half);
+      off_y[k] = static_cast<double>(iy - half);
+    }
+  }
+  double u = init_u;
+  double v = init_v;
+  for (int iter = 0; iter < iterations; ++iter) {
+    double sum_i = 0.0, sum_t = 0.0, sum_ii = 0.0, sum_it = 0.0;
+    for (k = 0; k < count; ++k) {
+      double intensity = 0.0, gx = 0.0, gy = 0.0;
+      if (!sampleGrayBilinear(gray, u + off_x[k], v + off_y[k], intensity, gx, gy)) {
+        return false;
+      }
+      sum_i += intensity;
+      sum_t += t_vals[k];
+      sum_ii += intensity * intensity;
+      sum_it += intensity * t_vals[k];
+    }
+    const double inv_n = 1.0 / static_cast<double>(count);
+    const double var_i = sum_ii - sum_i * sum_i * inv_n;
+    const double cov_it = sum_it - sum_i * sum_t * inv_n;
+    double gain = 1.0;
+    double bias = 0.0;
+    if (var_i > 1e-3) {
+      gain = cov_it / var_i;
+      bias = (sum_t - gain * sum_i) * inv_n;
+      if (!std::isfinite(gain) || gain < 0.25 || gain > 4.0) {
+        gain = 1.0;
+        bias = (sum_t - sum_i) * inv_n;
+      }
+    } else {
+      bias = (sum_t - sum_i) * inv_n;
+    }
+    double h00 = 0.0, h01 = 0.0, h11 = 0.0, b0 = 0.0, b1 = 0.0;
+    for (k = 0; k < count; ++k) {
+      double intensity = 0.0, gx = 0.0, gy = 0.0;
+      if (!sampleGrayBilinear(gray, u + off_x[k], v + off_y[k], intensity, gx, gy)) {
+        return false;
+      }
+      gx *= gain;
+      gy *= gain;
+      const double residual = t_vals[k] - (gain * intensity + bias);
+      const double abs_r = std::abs(residual);
+      const double weight = abs_r <= 20.0 ? 1.0 : 20.0 / abs_r;
+      h00 += weight * gx * gx;
+      h01 += weight * gx * gy;
+      h11 += weight * gy * gy;
+      b0 += weight * gx * residual;
+      b1 += weight * gy * residual;
+    }
+    const double det = h00 * h11 - h01 * h01;
+    if (!std::isfinite(det) || det < 1e-4) return false;
+    double du = (h11 * b0 - h01 * b1) / det;
+    double dv = (-h01 * b0 + h00 * b1) / det;
+    if (!std::isfinite(du) || !std::isfinite(dv)) return false;
+    const double step = std::hypot(du, dv);
+    if (step > max_step_px) {
+      const double scale = max_step_px / step;
+      du *= scale;
+      dv *= scale;
+    }
+    double next_u = u + du;
+    double next_v = v + dv;
+    const double shift = std::hypot(next_u - init_u, next_v - init_v);
+    if (shift > max_shift_px) {
+      const double scale = max_shift_px / std::max(shift, 1e-9);
+      next_u = init_u + (next_u - init_u) * scale;
+      next_v = init_v + (next_v - init_v) * scale;
+    }
+    u = next_u;
+    v = next_v;
+    if (std::hypot(du, dv) < 1e-3) break;
+  }
+  if (!std::isfinite(u) || !std::isfinite(v)) return false;
+  out_u = u;
+  out_v = v;
+  return true;
+}
+
 }  // namespace
 
 VoxelPatchMap::VoxelPatchMap(const Options& options) : options_(options) {
@@ -125,7 +240,8 @@ void VoxelPatchMap::collectEntries(const Eigen::Matrix4d& T_wc, double fx,
 VoxelPatchMap::InsertStatus VoxelPatchMap::insert(
     int feature_id, const Eigen::Vector3d& p_world, const cv::Mat& gray,
     float u, float v, double stamp) {
-  if (gray.empty() || gray.type() != CV_8UC1 ||
+  if (gray.empty() || gray.depth() != CV_8U ||
+      (gray.channels() != 1 && gray.channels() != 3) ||
       !p_world.allFinite() || !std::isfinite(u) || !std::isfinite(v) ||
       !std::isfinite(stamp)) {
     return InsertStatus::kRejectedInvalid;
@@ -147,20 +263,25 @@ VoxelPatchMap::InsertStatus VoxelPatchMap::insert(
   cv::Scalar mean;
   cv::Scalar stddev;
   cv::meanStdDev(patch, mean, stddev);
-  const double texture_std = stddev[0];
+  double texture_std = stddev[0];
+  for (int c = 1; c < patch.channels(); ++c) {
+    texture_std = std::max(texture_std, stddev[c]);
+  }
   if (!std::isfinite(texture_std) ||
       texture_std < options_.min_texture_std) {
     return InsertStatus::kRejectedTexture;
   }
   int saturated = 0;
+  const int channels = patch.channels();
   for (int y = 0; y < patch.rows; ++y) {
     const std::uint8_t* row = patch.ptr<std::uint8_t>(y);
-    for (int x = 0; x < patch.cols; ++x) {
+    for (int x = 0; x < patch.cols * channels; ++x) {
       if (row[x] >= 250) ++saturated;
     }
   }
   const double saturated_ratio =
-      static_cast<double>(saturated) / static_cast<double>(side * side);
+      static_cast<double>(saturated) /
+      static_cast<double>(side * side * channels);
   if (saturated_ratio > options_.max_saturated_ratio) {
     return InsertStatus::kRejectedTexture;
   }
@@ -236,8 +357,9 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
   if (stats != nullptr) {
     stats->map_entries = static_cast<int>(entries_.size());
   }
-  if (gray.empty() || gray.type() != CV_8UC1 || !T_wc.allFinite() ||
-      !(fx > 0.0) || !(fy > 0.0) || entries_.empty()) {
+  if (gray.empty() || gray.depth() != CV_8U ||
+      (gray.channels() != 1 && gray.channels() != 3) ||
+      !T_wc.allFinite() || !(fx > 0.0) || !(fy > 0.0) || entries_.empty()) {
     if (stats != nullptr) {
       stats->match_ms = std::chrono::duration<double, std::milli>(
                             std::chrono::steady_clock::now() - t_start)
@@ -292,6 +414,7 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
   projected_entries.reserve(scan_entries.size());
   for (const Entry* entry_ptr : scan_entries) {
     const Entry& entry = *entry_ptr;
+    if (entry.patch.channels() != gray.channels()) continue;
     const Eigen::Vector3d p_c = R_cw * entry.p_world + t_cw;
     if (p_c.z() < options_.min_depth || p_c.z() > options_.max_depth) {
       continue;
@@ -448,6 +571,19 @@ std::vector<VoxelPatchMatch> VoxelPatchMap::match(
       };
       refined.x += offset(left, right);
       refined.y += offset(up, down);
+    }
+
+    if (options_.photometric_refine) {
+      double refined_u = refined.x;
+      double refined_v = refined.y;
+      if (refinePatchPhotometric(gray, tmpl, refined.x, refined.y,
+                                 options_.photometric_refine_iterations,
+                                 options_.photometric_refine_max_step_px,
+                                 options_.photometric_refine_max_shift_px,
+                                 refined_u, refined_v)) {
+        refined.x = static_cast<float>(refined_u);
+        refined.y = static_cast<float>(refined_v);
+      }
     }
 
     const double residual_px =

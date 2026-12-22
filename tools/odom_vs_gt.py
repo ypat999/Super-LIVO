@@ -228,12 +228,18 @@ def log_so3(R):
     return w * (th / (2.0 * np.sin(th)))
 
 
-def integrate_gyro(imu, t0, t1):
-    """陀螺积分 [t0,t1] → SO(3)（body 系增量旋转）。端点线性内插，梯形积分。"""
-    if imu is None or t1 <= t0:
-        return None
+def integrate_gyro_with_status(imu, t0, t1, max_gap_s=0.05):
+    """Integrate a complete gyro interval and report why it is unavailable.
+
+    A segment longer than max_gap_s invalidates the whole interval. Silently
+    skipping it would produce a plausible but incomplete delta rotation.
+    """
+    if imu is None:
+        return None, 'imu_unavailable'
+    if t1 <= t0:
+        return None, 'nonpositive_interval'
     if t0 < imu[0, 0] - 1e-3 or t1 > imu[-1, 0] + 1e-3:
-        return None
+        return None, 'outside_imu_coverage'
     i0, i1 = np.searchsorted(imu[:, 0], [t0, t1])
     ts = np.concatenate(([t0], imu[i0:i1, 0], [t1]))
     w0 = np.array([np.interp(t0, imu[:, 0], imu[:, k]) for k in (1, 2, 3)])
@@ -242,12 +248,19 @@ def integrate_gyro(imu, t0, t1):
     R = np.eye(3)
     for j in range(len(ts) - 1):
         dt = ts[j + 1] - ts[j]
-        if dt <= 0:
+        if dt < 0:
+            return None, 'nonmonotonic_imu_time'
+        if dt == 0:
             continue
-        if dt > 0.05:                           # 空洞，跳过该段（避免一次误差污染整段）
-            continue
+        if dt > max_gap_s:
+            return None, 'imu_gap_over_%.3fs' % max_gap_s
         R = R @ exp_so3(0.5 * (w[j] + w[j + 1]) * dt)
-    return R
+    return R, 'ok'
+
+
+def integrate_gyro(imu, t0, t1):
+    """Backward-compatible wrapper; incomplete/gappy intervals return None."""
+    return integrate_gyro_with_status(imu, t0, t1)[0]
 
 
 def pairs_at_dt(t, dt, tol=0.3):
@@ -284,9 +297,11 @@ def _rot_stats(e, tag):
              med=float(np.degrees(np.median(n))),
              p90=float(np.degrees(np.percentile(n, 90))),
              yaw_rms=float(np.degrees(np.sqrt(np.mean(ez ** 2)))),
-             yaw_med=float(np.degrees(np.median(ez))))
-    print('    %s n=%4d  |e| RMS=%.4f° 中位=%.4f° P90=%.4f°   |e_z|(偏航) RMS=%.4f° 中位=%.4f°' %
-          (tag, d['n'], d['rms'], d['med'], d['p90'], d['yaw_rms'], d['yaw_med']))
+             yaw_med=float(np.degrees(np.median(ez))),
+             yaw_p90=float(np.degrees(np.percentile(ez, 90))),
+             yaw_component='reference-frame z component of the fitted interval rotation-error log; not world-frame heading')
+    print('    %s n=%4d  |e| RMS=%.4f° 中位=%.4f° P90=%.4f°   |e_z|(参考系 z) RMS=%.4f° 中位=%.4f° P90=%.4f°' %
+          (tag, d['n'], d['rms'], d['med'], d['p90'], d['yaw_rms'], d['yaw_med'], d['yaw_p90']))
     return d
 
 
@@ -325,8 +340,16 @@ def rotation_interval_rpe(label, est, gt, imu, dts,
             continue
         dRe = np.array([log_so3(R[ii].T @ R[jj]) for ii, jj in zip(i, j)])
         if imu is not None:
-            dRi = [integrate_gyro(imu, t[ii], t[jj]) for ii, jj in zip(i, j)]
+            integration = [integrate_gyro_with_status(imu, t[ii], t[jj])
+                           for ii, jj in zip(i, j)]
+            dRi = [value for value, _ in integration]
+            reasons = {}
+            for _, reason in integration:
+                reasons[reason] = reasons.get(reason, 0) + 1
             keep = np.array([x is not None for x in dRi])
+            entry['imu_integration'] = dict(
+                max_internal_gap_s=0.05, rejected_reason_counts=reasons,
+                semantics='the entire interval is rejected if any internal gap exceeds the threshold')
             if keep.sum() < 20:
                 print('    Δt=%.2f s: IMU 可用区间过少' % dt)
                 entry['imu'] = dict(n_pairs=int(keep.sum()), reason='too few valid IMU intervals')
@@ -351,7 +374,8 @@ def rotation_interval_rpe(label, est, gt, imu, dts,
             # 时间偏移扫描：δ 同时平移两端，看误差谷底在哪（时钟错位会伪装成旋转误差）
             scan = []
             for off in scan_offsets:
-                dRo = [integrate_gyro(imu, t[ii] + off, t[jj] + off) for ii, jj in zip(i, j)]
+                dRo = [integrate_gyro_with_status(
+                    imu, t[ii] + off, t[jj] + off)[0] for ii, jj in zip(i, j)]
                 kp = np.array([x is not None for x in dRo])
                 if kp.sum() < 20:
                     scan.append((off, float('nan')))
@@ -744,6 +768,10 @@ def build_json_report(gt_path, gt, results, rpe_dts=DEFAULT_RPE_DTS,
                 'not_unaligned_drift': True,
                 'not_rotational_rpe': True},
             'rotation': {
+                'primary_short_interval_metric': '0.1 s interval rotation RPE when --rot-dt includes 0.1',
+                'required_statistics_deg': ['median', 'rms', 'p90', 'yaw_median', 'yaw_rms', 'yaw_p90'],
+                'yaw_semantics': 'absolute z component in the fitted rotation-error reference frame; not world heading',
+                'imu_integrity': 'reject the whole interval if any internal gyro gap exceeds 0.05 s',
                 'imu_reference_only_when_available': True,
                 'attitude_ate_computed': False,
                 'note': ('No attitude ATE is computed. GT attitude, if present, is used only '

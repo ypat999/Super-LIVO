@@ -2034,6 +2034,66 @@ class BLiteLIO : public LI2Sup::SuperLIO {
         param<double>(node, "visual_lite.klt_lssd_threshold", 0.55);
     frontend_options.refill_to_max_features =
         param<bool>(node, "visual_lite.klt_refill_to_max_features", true);
+    frontend_options.pose_prediction_enabled =
+        param<bool>(node, "visual_lite.klt_pose_prediction", false);
+    frontend_options.pose_prediction_fallback_standard =
+        param<bool>(node, "visual_lite.klt_pose_prediction_fallback", true);
+    frontend_options.pose_prediction_fallback_only =
+        param<bool>(node, "visual_lite.klt_pose_prediction_fallback_only", false);
+    frontend_options.forward_backward_check =
+        param<bool>(node, "visual_lite.klt_forward_backward_check", false);
+    {
+      const std::string channel =
+          param<std::string>(node, "visual_lite.klt_color_channel", "gray");
+      klt_color_channel_ = 0;
+      if (channel == "r" || channel == "R" || channel == "red") {
+        klt_color_channel_ = 1;
+      } else if (channel == "g" || channel == "G" || channel == "green") {
+        klt_color_channel_ = 2;
+      } else if (channel == "b" || channel == "B" || channel == "blue") {
+        klt_color_channel_ = 3;
+      } else if (channel == "joint" || channel == "rgb" ||
+                 channel == "rgb_joint") {
+        klt_color_channel_ = 4;
+      }
+    }
+    {
+      const std::string channel =
+          param<std::string>(node, "visual_lite.klt_patch_channel", "auto");
+      klt_patch_channel_ = 0;
+      if (channel == "r" || channel == "R" || channel == "red") {
+        klt_patch_channel_ = 1;
+      } else if (channel == "g" || channel == "G" || channel == "green") {
+        klt_patch_channel_ = 2;
+      } else if (channel == "b" || channel == "B" || channel == "blue") {
+        klt_patch_channel_ = 3;
+      } else if (channel == "auto") {
+        klt_patch_channel_ = (klt_color_channel_ == 4) ? 3 : 0;
+      } else if (channel == "joint" || channel == "rgb" ||
+                 channel == "rgb_joint") {
+        klt_patch_channel_ = 4;
+      }
+    }
+    frontend_options.rgb_joint_klt = (klt_color_channel_ == 4);
+    {
+      const std::string mode =
+          param<std::string>(node, "visual_lite.klt_joint_detect", "single");
+      frontend_options.rgb_joint_single_feature =
+          (mode == "single" || mode == "patch" || mode == "gray" ||
+           mode == "b");
+      const std::string verify =
+          param<std::string>(node, "visual_lite.klt_joint_verify", "single");
+      frontend_options.rgb_joint_single_verify =
+          (verify == "single" || verify == "patch" || verify == "gray" ||
+           verify == "b");
+      frontend_options.joint_lk_window =
+          param<int>(node, "visual_lite.klt_joint_lk_window", 31);
+      frontend_options.joint_lk_max_level =
+          param<int>(node, "visual_lite.klt_joint_lk_max_level", 3);
+    }
+    klt_pose_prediction_ = frontend_options.pose_prediction_enabled;
+    klt_pose_prediction_relative_ =
+        param<bool>(node, "visual_lite.klt_pose_prediction_relative", false);
     frontend_ = std::make_unique<superlivo_b::ImageFrontend>(
         frontend_options);
 
@@ -2087,6 +2147,19 @@ class BLiteLIO : public LI2Sup::SuperLIO {
           node, "visual_lite.voxel_patch_adaptive_search_min_px", 4);
       vo.adaptive_search_max_px = param<int>(
           node, "visual_lite.voxel_patch_adaptive_search_max_px", 16);
+      vo.photometric_refine = param<bool>(
+          node, "visual_lite.voxel_patch_photometric_refine", false);
+      vo.photometric_refine_iterations = std::max(
+          1, param<int>(node,
+                        "visual_lite.voxel_patch_photometric_refine_iterations", 4));
+      vo.photometric_refine_max_step_px = std::max(
+          0.05, param<double>(
+                    node, "visual_lite.voxel_patch_photometric_refine_max_step_px",
+                    0.5));
+      vo.photometric_refine_max_shift_px = std::max(
+          0.1, param<double>(
+                   node, "visual_lite.voxel_patch_photometric_refine_max_shift_px",
+                   1.0));
       voxel_patch_map_ = std::make_unique<superlivo_b::VoxelPatchMap>(vo);
     }
     factor_pose_options_.min_matches =
@@ -2184,6 +2257,15 @@ class BLiteLIO : public LI2Sup::SuperLIO {
         frame.gray = gray_cv->image.clone();
         frame.rgb = rgb_cv->image.clone();
       }
+      if (klt_color_channel_ > 0 && klt_color_channel_ <= 3 &&
+          !frame.rgb.empty()) {
+        cv::extractChannel(frame.rgb, frame.klt, klt_color_channel_ - 1);
+      } else if (klt_color_channel_ == 4 && klt_patch_channel_ >= 1 &&
+                 klt_patch_channel_ <= 3 && !frame.rgb.empty()) {
+        cv::extractChannel(frame.rgb, frame.klt, klt_patch_channel_ - 1);
+      } else {
+        frame.klt = frame.gray;
+      }
       frontend_->push(std::move(frame));
     } catch (const cv_bridge::Exception&) {
       ++image_conversion_failures_;
@@ -2278,10 +2360,69 @@ class BLiteLIO : public LI2Sup::SuperLIO {
     }
     last_processed_image_id_ = image.id;
 
-    std::string frontend_status;
-    const auto tracks = frontend_->track(image, frontend_status);
-
     BodyPose host{state.R.R_.cast<double>(), state.p.cast<double>()};
+    std::unordered_map<std::uint64_t, cv::Point2f> predicted_uv;
+    if (klt_pose_prediction_ && !prev_track_world_.empty()) {
+      BodyPose pred_source = host;
+      double pred_queried = image.exposure_stamp;
+      double pred_error = 0.0;
+      std::string pred_reason;
+      if (interpolateSourcePose(image.exposure_stamp, pred_source, pred_queried,
+                                pred_error, pred_reason)) {
+        if (voxel_use_host_pose_ && have_last_host_ &&
+            host_stamp - last_host_stamp_ > 1e-4 &&
+            host_stamp - last_host_stamp_ < 0.5) {
+          const double alpha = std::clamp(
+              (image.exposure_stamp - last_host_stamp_) /
+                  (host_stamp - last_host_stamp_), 0.0, 1.0);
+          BodyPose interp;
+          interp.p_wb = (1.0 - alpha) * last_host_p_wb_ + alpha * host.p_wb;
+          const Eigen::Quaterniond q0(last_host_R_wb_);
+          const Eigen::Quaterniond q1(host.R_wb);
+          interp.R_wb = q0.slerp(alpha, q1).toRotationMatrix();
+          pred_source = interp;
+        } else if (voxel_use_host_pose_) {
+          pred_source = host;
+        }
+        predicted_uv.reserve(prev_track_world_.size());
+        if (klt_pose_prediction_relative_) {
+          if (have_prev_source_pose_) {
+            BodyPose prev_source{prev_source_R_, prev_source_p_};
+            for (const auto& [track_id, p_w] : prev_track_world_) {
+              const auto uv_it = prev_track_uv_.find(track_id);
+              if (uv_it == prev_track_uv_.end()) continue;
+              const auto proj_pred = superlivo_b::projectWorldPoint(
+                  pred_source, extrinsic_, p_w, intrinsics_, options_.min_depth,
+                  0);
+              const auto proj_prev = superlivo_b::projectWorldPoint(
+                  prev_source, extrinsic_, p_w, intrinsics_, options_.min_depth,
+                  0);
+              if (!proj_pred.valid || !proj_prev.valid) continue;
+              const Eigen::Vector2d duv = proj_pred.uv - proj_prev.uv;
+              predicted_uv.emplace(
+                  track_id, uv_it->second + cv::Point2f(
+                                               static_cast<float>(duv.x()),
+                                               static_cast<float>(duv.y())));
+            }
+          }
+        } else {
+          for (const auto& [track_id, p_w] : prev_track_world_) {
+            const auto proj = superlivo_b::projectWorldPoint(
+                pred_source, extrinsic_, p_w, intrinsics_, options_.min_depth,
+                0);
+            if (!proj.valid) continue;
+            predicted_uv.emplace(
+                track_id, cv::Point2f(static_cast<float>(proj.uv.x()),
+                                      static_cast<float>(proj.uv.y())));
+          }
+        }
+      }
+    }
+    std::string frontend_status;
+    const auto tracks =
+        frontend_->track(image, frontend_status, predicted_uv);
+    prev_track_world_.clear();
+    prev_track_uv_.clear();
     BodyPose source;
     double source_error = 0.0;
     std::string time_reason;
@@ -2706,14 +2847,19 @@ class BLiteLIO : public LI2Sup::SuperLIO {
     bool color_has_pose_delta = false;
     Eigen::Matrix3d color_R_delta = Eigen::Matrix3d::Identity();
     Eigen::Vector3d color_t_delta = Eigen::Vector3d::Zero();
-    if (voxel_patch_map_ && mode_ == "enabled" && !image.gray.empty()) {
+    const bool joint_rgb_patch =
+        klt_color_channel_ == 4 && klt_patch_channel_ == 4;
+    const cv::Mat& patch_image =
+        joint_rgb_patch ? image.rgb
+                        : (image.klt.empty() ? image.gray : image.klt);
+    if (voxel_patch_map_ && mode_ == "enabled" && !patch_image.empty()) {
       superlivo_b::VoxelPatchMap::MatchStats voxel_stats;
       Eigen::Matrix4d T_wc = Eigen::Matrix4d::Identity();
       T_wc.block<3, 3>(0, 0) = source.R_wb * extrinsic_.R_bc;
       T_wc.block<3, 1>(0, 3) =
           source.p_wb + source.R_wb * extrinsic_.t_bc;
       auto voxel_matches = voxel_patch_map_->match(
-          image.gray, T_wc, intrinsics_.fx, intrinsics_.fy, intrinsics_.cx,
+          patch_image, T_wc, intrinsics_.fx, intrinsics_.fy, intrinsics_.cx,
           intrinsics_.cy, &voxel_stats);
 
       superlivo_b::VoxelPoseRefinement refinement;
@@ -2731,7 +2877,7 @@ class BLiteLIO : public LI2Sup::SuperLIO {
              static_cast<int>(voxel_matches.size()) < reloc_min_matches)) {
           superlivo_b::VoxelPatchMap::MatchStats reloc_stats;
           auto reloc_matches = voxel_patch_map_->match(
-              image.gray, T_wc, intrinsics_.fx, intrinsics_.fy,
+              patch_image, T_wc, intrinsics_.fx, intrinsics_.fy,
               intrinsics_.cx, intrinsics_.cy, &reloc_stats,
               factor_pose_relocalize_search_radius_,
               factor_pose_relocalize_max_residual_px_);
@@ -2797,7 +2943,7 @@ class BLiteLIO : public LI2Sup::SuperLIO {
           p_insert = color_R_delta * p_insert + color_t_delta;
         }
         const auto status = voxel_patch_map_->insert(
-            static_cast<int>(track.track_id), p_insert, image.gray,
+            static_cast<int>(track.track_id), p_insert, patch_image,
             track.uv.x, track.uv.y, image.exposure_stamp);
         if (status == superlivo_b::VoxelPatchMap::InsertStatus::kInserted) {
           ++inserted;
@@ -2969,6 +3115,16 @@ class BLiteLIO : public LI2Sup::SuperLIO {
       }
     }
 
+    prev_track_world_ = matched_world;
+    prev_track_uv_.clear();
+    for (const auto& track : tracks) {
+      if (prev_track_world_.find(track.track_id) != prev_track_world_.end()) {
+        prev_track_uv_[track.track_id] = track.uv;
+      }
+    }
+    prev_source_R_ = source.R_wb;
+    prev_source_p_ = source.p_wb;
+    have_prev_source_pose_ = true;
     if (output_) {
       output_->photometric_candidates += result.photometric_candidate_patches;
       output_->photometric_accepted += result.photometric_accepted_patches;
@@ -3097,6 +3253,8 @@ class BLiteLIO : public LI2Sup::SuperLIO {
   double track_sigma_px_{1.5};
   bool undistort_images_{true};
   int rgb_remap_interp_{2};
+  int klt_color_channel_{0};
+  int klt_patch_channel_{0};
   cv::Mat undistort_map1_;
   cv::Mat undistort_map2_;
   double max_propagation_gap_s_{0.02};
@@ -3124,6 +3282,13 @@ class BLiteLIO : public LI2Sup::SuperLIO {
   double factor_pose_relocalize_max_residual_px_{0.0};
   int factor_pose_relocalize_min_matches_{0};
   bool voxel_patch_insert_use_refined_world_{true};
+  bool klt_pose_prediction_{false};
+  bool klt_pose_prediction_relative_{false};
+  std::unordered_map<std::uint64_t, Eigen::Vector3d> prev_track_world_;
+  std::unordered_map<std::uint64_t, cv::Point2f> prev_track_uv_;
+  Eigen::Matrix3d prev_source_R_{Eigen::Matrix3d::Identity()};
+  Eigen::Vector3d prev_source_p_{Eigen::Vector3d::Zero()};
+  bool have_prev_source_pose_{false};
   bool factor_pose_filter_has_{false};
   double factor_pose_filter_last_stamp_{0.0};
   Eigen::Matrix3d factor_pose_filtered_R_{Eigen::Matrix3d::Identity()};

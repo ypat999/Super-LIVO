@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>super_livo_mapping_e</name>
+  <version>0.1.0</version>
+  <description>Solution E: offline high-precision multi-frame LiDAR-visual-inertial mapping and reconstruction</description>
+  <maintainer email="ywj@example.com">ywj</maintainer>
+  <license>GPL-2.0-or-later</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>cv_bridge</depend>
+  <depend>rosbag2_cpp</depend>
+  <depend>rosbag2_storage</depend>
+  <depend>livox_ros_driver2</depend>
+
+  <depend>eigen</depend>
+  <depend>libopencv-dev</depend>
+  <depend>libceres-dev</depend>
+  <depend>libpcl-all-dev</depend>
+  <depend>libyaml-cpp-dev</depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

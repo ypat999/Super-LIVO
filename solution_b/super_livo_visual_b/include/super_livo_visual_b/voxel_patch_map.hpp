@@ -55,6 +55,11 @@ class VoxelPatchMap {
     double adaptive_search_m{0.0};    ///< >0 时按深度自适应搜索窗口（米）
     int adaptive_search_min_px{4};    ///< 自适应搜索半径下限（像素）
     int adaptive_search_max_px{16};   ///< 自适应搜索半径上限（像素）
+    // 半直接法：在 ZNCC 亚像素峰基础上用 patch 光度 Gauss-Newton 继续精修中心。
+    bool photometric_refine{false};
+    int photometric_refine_iterations{4};
+    double photometric_refine_max_step_px{0.5};
+    double photometric_refine_max_shift_px{1.0};
   };
 
   enum class InsertStatus : std::uint8_t {

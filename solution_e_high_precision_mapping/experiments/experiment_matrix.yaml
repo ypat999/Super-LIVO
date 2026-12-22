@@ -1,0 +1,49 @@
+schema: super_livo_mapping_e/experiment_matrix/v1
+updated: 2026-12-14
+datasets:
+  bright:
+    path: /home/ywj/slam_data/livo_bag/Bright_Screen_Wall
+    status: AVAILABLE
+    purpose: [E00, E03, E04, E05, E06, E09]
+    calibration: /home/ywj/slam_data/livo_bag/Bright_Screen_Wall/calibration.yaml
+  retail:
+    path: /home/ywj/slam_data/livo_bag/Retail_Street
+    status: AVAILABLE
+    purpose: [E00, E04, E05, E09, E10]
+    calibration: /home/ywj/slam_data/livo_bag/Retail_Street/avia.yaml
+  rtk_slam:
+    path: null
+    status: MISSING_INPUT
+    purpose: [absolute_position, known_geometry]
+    note: 需提供 Bag、全站仪参考点及时间/坐标系说明；稀疏点不是稠密 GT。
+  ntu_viral:
+    path: null
+    status: MISSING_INPUT
+    purpose: [degeneracy, E10]
+  custom_indoor:
+    path: null
+    status: MISSING_INPUT
+    purpose: [planes, edges, repeat_scan]
+  custom_building:
+    path: null
+    status: MISSING_INPUT
+    purpose: [geometry, multi_view_color]
+stages:
+  e00_data_audit: {required: true, gate: deterministic_observable_timestamps}
+  e01_factor_tests: {required: true, gate: finite_difference_jacobians}
+  e02_synthetic_recovery: {required: true, gate: perturbed_pose_recovery}
+  e03_fixed_observations: {required: true, gate: heldout_improvement_without_tracking_reselection}
+  e04_geometry_ba: {required: true, gate: stable_geometry_benefit}
+  e05_visual_geometry: {required: false, gate: independent_visual_information}
+  e06_photometric: {required: false, gate: heldout_texture_improvement}
+  e07_calibration: {required: false, gate: observability_and_heldout_improvement}
+  e08_global: {required: false, gate: verified_loop_and_rebuildable_map}
+  e09_reconstruction: {required: true, gate: source_preserving_complete_pcd}
+  e10_comparison: {required: false, gate: repeated_multidataset_independent_evidence}
+comparison:
+  trajectory_alignment: [none, SE3]
+  map_scale_fitting: false
+  default_pcd_voxel_size: 0.0
+  spatial_dedup: false
+  repeats_formal: 3
+  superiority_claim_allowed: false
