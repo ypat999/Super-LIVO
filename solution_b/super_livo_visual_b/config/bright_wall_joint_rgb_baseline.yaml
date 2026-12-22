@@ -1,0 +1,52 @@
+super_lio:
+  ros__parameters:
+    # Bright_Screen_Wall 联合 RGB KLT 新基线配置（2026-12-22）。
+    # 在 E19 基线上启用三通道联合 KLT：
+    #   RGB3 LK (window=31, max_level=3) + B 通道检测/验证/voxel patch map。
+    # 实验记录见 docs/B_bright_e19_experiment_record_20261221.md 第 9 节。
+    cam_model: Pinhole
+    cam_width: 1280
+    cam_height: 1024
+    cam_scale: 1.0
+    cam_fx: 1293.56944
+    cam_fy: 1293.3155
+    cam_cx: 626.91359
+    cam_cy: 522.799224
+    cam_d0: -0.076160
+    cam_d1: 0.123001
+    cam_d2: -0.00113
+    cam_d3: 0.000251
+
+    visual_lite.mode: "enabled"
+    visual_lite.output_dir: "/home/ywj/slam_data/output/solution_b_production_20261220/diag/bright_joint_rgb_baseline_20261222"
+    visual_lite.offline_bag: "/home/ywj/slam_data/livo_bag/Bright_Screen_Wall"
+    visual_lite.offline_duration_s: 67.0
+    visual_lite.offline_drain_each_lidar: true
+    visual_lite.offline_lidar_type: livox_custom
+    visual_lite.image_topic: /left_camera/image
+    visual_lite.img_time_offset: 0.1
+    visual_lite.fx: 1293.56944
+    visual_lite.fy: 1293.3155
+    visual_lite.cx: 626.91359
+    visual_lite.cy: 522.799224
+    visual_lite.width: 1280
+    visual_lite.height: 1024
+    visual_lite.Rcl: [0.00610193, -0.999863, -0.0154172,
+                      -0.00615449, 0.0153796, -0.999863,
+                      0.999962, 0.00619598, -0.0060598]
+    visual_lite.Pcl: [0.0194384, 0.104689, -0.0251952]
+    visual_lite.dump_photometric_samples: false
+    visual_lite.dump_voxel_pose_refinement: true
+    visual_lite.record_body_xyz: true
+    visual_lite.factor_pose_max_pos_m: 0.15
+    visual_lite.factor_pose_max_rot_rad: 0.05235987756
+    visual_lite.factor_pose_prior_pos_sigma_m: 0.05
+    visual_lite.factor_pose_prior_rot_sigma_rad: 0.01745329252
+    visual_lite.voxel_patch_insert_use_refined_world: true
+
+    visual_lite.klt_color_channel: "joint"
+    visual_lite.klt_patch_channel: "b"
+    visual_lite.klt_joint_detect: "single"
+    visual_lite.klt_joint_verify: "single"
+    visual_lite.klt_joint_lk_window: 31
+    visual_lite.klt_joint_lk_max_level: 3
