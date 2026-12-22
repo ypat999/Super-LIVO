@@ -1,0 +1,34 @@
+{
+  "imu_rows": 5249,
+  "tum_rows": 293,
+  "compared_stamps": 290,
+  "imu_time_min_max": [
+    946685438.210006,
+    946685467.266451
+  ],
+  "nearest_dt_s_percentiles": [
+    -0.0048940181732177734,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "imu_minus_tum_translation_m_percentiles": [
+    0.0001831096433731911,
+    0.0023334928143891004,
+    0.006436604522383634,
+    0.008364079832971778,
+    0.012959033691595467,
+    0.018705755110350008
+  ],
+  "imu_minus_tum_rotation_deg_percentiles": [
+    0.00678396089545715,
+    0.10714130400417646,
+    0.24896051571454828,
+    0.27815394750670197,
+    0.33743485444905186,
+    0.45102179258937275
+  ],
+  "note": "High-rate callback prediction need not equal the scan propagation snapshot. Use only after validating timestamp and pose semantics."
+}

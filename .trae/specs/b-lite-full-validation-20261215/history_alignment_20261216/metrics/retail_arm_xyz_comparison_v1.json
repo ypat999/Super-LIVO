@@ -1,0 +1,40 @@
+{
+  "schema": "arm_ordered_xyz_comparison_v1",
+  "dataset": "retail",
+  "points": 28606587,
+  "photo_off_exact_fraction": 0.0013353218264031289,
+  "photo_off_point_displacement_m_percentiles": [
+    0.0,
+    0.01439170168874667,
+    0.03391287963082374,
+    0.04126323063101662,
+    0.05671783280438698,
+    0.3048915584960889
+  ],
+  "photo_geometry_point_displacement_m_percentiles": [
+    0.0,
+    0.014035019081196871,
+    0.03311627251962605,
+    0.04005311941331957,
+    0.05440703777737259,
+    0.30451425648510905
+  ],
+  "pose": {
+    "photo_vs_off_translation_m_p50_p90_max": [
+      0.007635874184751391,
+      0.029442064876641014,
+      0.03255280372300638,
+      0.043759680984740305,
+      0.06360597543097274
+    ],
+    "photo_vs_off_rotation_deg_p50_p90_max": [
+      0.09719748257337749,
+      0.19840747051830226,
+      0.2295436589826189,
+      0.2997150878580067,
+      0.41098749919563377
+    ]
+  },
+  "per_scan_count": 1348,
+  "scope": "Same ordered point stream; direct displacement includes both pose and associative trajectory changes. Not ATE."
+}

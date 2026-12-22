@@ -399,6 +399,14 @@ class VisualPipeline {
   std::size_t stat_drop_no_image_{0};
   std::size_t stat_drop_pose_{0};
   std::size_t stat_deferred_{0};
+  bool online_knn_enable_{false};
+  int online_knn_max_views_{3};
+  int online_knn_min_views_{2};
+  double online_knn_history_window_s_{2.0};
+  double online_knn_view_interval_s_{0.5};
+  std::size_t stat_online_knn_views_{0};
+  std::size_t stat_online_knn_fused_points_{0};
+  std::size_t stat_online_knn_skipped_{0};
 
   // ==========================================================================
   // 线程化设施（与 VisualBNode 完全一致）

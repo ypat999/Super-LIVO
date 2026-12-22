@@ -3456,4 +3456,145 @@ grad_p90 252.008（252.389），与 r11 基本一致。Bright 交付仍暂不切
   且 Bright 变化处于回放波动内，不采纳，保持 `pre_dedup_px=3`、`min_distance_px=5`。
 - 所有候选 run `node_exit=0`，完整 PCD 已落盘 `runs/<tag>`（无降采样/空间去重）；
   代码开关与自适应参数默认关闭，A 生产默认行为未改变；`test_voxel_patch_map` 通过。
+## 45. B-Lite 完整验证、全量彩色 PCD 与历史对齐否定结果（2026-12-16～17）
+
+**范围与提交边界。** 本节对应 `solution_b_lite/super_livo_visual_b_lite`、
+`.trae/specs/b-lite-colored-map-esfk-20261215/`、
+`.trae/specs/b-lite-full-validation-20261215/` 和
+`.trae/documents/b_lite_design_plan.md`。本轮推送的是 B-Lite 实现、评估工具、
+诊断脚本/小指标和进度文档；不包含 A 的四路产品、C/E 新实现、D 改动或并行
+Super-LIO 工作区中的其他实验。完整 PCD、body 缓存、tracks、优化位姿和
+recolored PCD 留在实验盘，不进入 Git。
+
+**正式实验根。**
+`/home/ywj/slam_data/output/b_lite_20261214/full_validation_20261215`
+实际指向 `/mnt/c/Users/ypat/bma_workspaces/b_lite_full_validation_20261215`。
+冻结 app/core/LIO 哈希、源码快照、运行参数、逐 run 审计和复算脚本均在该目录。
+诊断二进制与 formal app 的来源链限制仍按 full-validation Task 1 保留，
+不把后续“轨迹/PCD 等价”的诊断回放冒充 formal 原二进制逐样本证明。
+
+### 45.1 完整三臂、NTU 真值和 B4
+
+- Bright/Retail 的 `off/geometry/photo` 各两次，加 NTU 三臂，共 **15/15 PASS**；
+  同臂重复 TUM 位置差为 0，这是确定性重复，不是独立统计方差。
+- NTU `eee_03` 严格闭 GT bracket：n=1380/1653，覆盖 83.4846%，
+  评估区间 150.685 s。位置 ATE RMSE：off **10.049661 m**、
+  geometry **10.049520 m**、photo **10.048564 m**。
+  差异为毫米级，不能宣称显著视觉收益。该值经过 scale-1 SE(3) 对齐，
+  不是无对齐漂移；GT 无姿态，不计算姿态 ATE。
+- B4 最终裁决 `NO_GO_NO_NEW_GATE_OR_WEIGHT_CHANGE`。没有根据这些结果扫描权重、
+  门限或时间偏移。Bright/Retail/NTU 的覆盖和信息投影限制见
+  `metrics/b4_gate_decision_img01.json` 及 full-validation Task 7。
+- B5 仍为部分完成：Bright 有完整共同 body 重建，Retail/NTU 只有部分覆盖；
+  后补的内部 `body_xyz` 被确认实际写出 `point.world`，误标缓存已明确拒绝。
+  不得把 final-host/world 重建称为完整 per-point re-deskew。
+
+### 45.2 全量彩色 PCD 与显示问题
+
+`color_full_20261216/` 的正式 photo r1 复核：
+
+| 数据集 | 扫描/位姿 | 总点数 | alpha=255 | alpha=0 | 其他 alpha / 非有限 XYZ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bright | 660 / 660 | 14,665,863 | 8,878,493 | 5,787,370 | 0 / 0 |
+| Retail | 1348 / 1348 | 28,606,587 | 18,219,111 | 10,387,476 | 0 / 0 |
+
+两者 TUM 与正式 run 全序列相等，全部 XYZ/RGBA 逐点相等；无体素降采样、
+空间合并、去重，保留跨帧重复投影点和 alpha=0 的 XYZ。
+`split.rgb_voxel_size=0`。预览的 stride、像素 z-buffer 和评价网格不修改 PCD。
+
+用户截图中的大量黑点包含 alpha=0、RGB=(0,0,0) 的未着色点；忽略 alpha 的查看器
+会把它们画成黑色。`render_alpha_display_comparison.py` 仅在诊断绘图时跳过 alpha=0。
+交付可用 `solution_b_lite/.../tools/export_rgb255_view.py` 另存 alpha=255 视图，
+原始全量 PCD 不动。隐藏 alpha=0 后画面更干净，但 Retail 招牌白字边缘仍有毛边，
+所以 alpha 不是全部原因，alpha 视图也不是几何/颜色对齐修复。
+
+### 45.3 历史位姿与扫描几何归因
+
+- Bright `history_patch_20261216/bright_body_evidence_v1/bright_photo_body_r1`
+  与正式彩色 run 的 TUM 逐字节相同，14,665,863 点 XYZ/RGBA 完全相同；
+  660 个扫描偏移匹配 PCD，抽样 body `.xyz` 与 PCD XYZ 完全一致，
+  因而 `valid_for_scan_level_attribution=true`。
+  Retail 对应证据为 `evidence_replay_20261216/body/retail_photo_body_full_r1`。
+- Retail 原始 1355 条 `/livox/lidar`、32,520,000 点时间戳检查：
+  `negative_steps=0`，不支持“点时间非单调使单向 IMU 区间游标走错”的主因假设。
+- old-host R/t 与同扫描 TUM 基本一致；但 dense 路径还会使用 `T_pred/T_corrected`
+  再计算 LIO delta，不能把 PCD 当成 TUM 直接变换 body 点。
+- 视觉 before/after 平移修正 P50/P90/max：Bright 约
+  1.98/4.11/8.41 mm，Retail 约 2.30/5.37/12.43 mm；旋转 P50/P90/max：
+  Bright 约 0.0906/0.1916/0.7357°，Retail 约 0.0915/0.1716/0.4258°。
+- `apply_visual_forward_to_scans.py` 将 `T_after·T_before⁻¹` 正向作用到扫描，
+  Bright 同格法向 std 中位 **5.41→5.61 mm**，Retail 白字无实质改善，P90 略增。
+  因此“把视觉后验修正再正向补到所有历史扫描”不是已验证修复。
+- photo vs off 同序世界点位移中位/P90：Bright 18.92/35.33 mm，
+  Retail 14.39/33.91 mm。视觉确有厘米级影响，但不能据此认定它是唯一主因；
+  这些位移及 ON/OFF 轨迹差都不是 ATE。
+- Bright 主屏扫描内 10 cm 格 std 中位/P90 为 3.31/5.71 mm，
+  跨扫描同格中位 std 为 5.41 mm；约 13.3% 的远端峰位于法向后方约 1.5 m，
+  主要是其他结构，不能全算成同一墙面的连续漂移层。
+- 邻域外推平面代理：Bright 中位/P90 **0.87/2.41 cm**、>6 cm **0.18%**；
+  Retail **1.03/2.87 cm**、**0.56%**；FL2 参考 **0.86/2.72 cm**、**0.45%**。
+  局部几何量级接近，不排除缓慢全局弯曲、绝对漂移或颜色错位。
+  同尺度颜色椒盐：FL2 **5.49%**、Bright **13.60%**、Retail **33.58%**；
+  不是颜色真值精度。
+
+### 45.4 历史 BA / FL2 位姿替换：局部像素改善不等于地图修复
+
+`ba_bk_fixedlm_trackholdout_v3`：1800 tracks、184 keyframes、33,734 observations，
+整条 track 留出；80 nfev 后未完全收敛，robust cost 122035.8→93652.0。
+未见轨迹重投影中位 **2.6985→2.4381 px**、P90 **4.8253→4.1216 px**；
+位姿修正中位约 0.131°/1.61 cm。
+
+应用到 Retail 招牌 500–1050 扫描后，白色字标 10 cm 格：
+
+- 深度 P10–90 range 中位 **2.23→3.47 cm**；
+- 跨扫描帧中位 std 约 **9.11→15.54 mm**；
+- 帧中位范围扩大到约 −63～+22 mm。
+
+因此当前 BA **不得上线，也不得称为历史散乱点云修复**。优化未完全收敛，
+不能据此永久否定所有 BA；只能否定该数据、位姿基准和模型的当前结果。
+此前 `ba_bk_fixedlm_v2` 整帧留出中位误差比 0.9742，也不足以证明泛化。
+
+FL2 `--absolute-poses` 实验确实移动了扫描 XYZ；Retail 白字法向 std
+1.90→1.85 cm，基本无改善。全段刚性对齐后 LIO/FL2 位姿差 P50/P90 约
+3.65/5.55 cm（0.0365/0.0555 m），旋转约
+0.239/0.336°，未见米级分叉；FL2 不是独立真值。
+
+短窗 `/lio/imu/odom` 共 5249 条、290 个扫描时刻比较，相对 TUM 平移差
+中位/P90 约 2.33/6.44 mm、旋转约 0.107/0.249°；只覆盖开头约 30 s，
+且未证明等于扫描区间的 `propagate_states_`。招牌 tracks 与该窗口无重叠，
+`tracks_probe300` 又含大量错误深度关联，二者都不能用于招牌 pose basis 终判。
+
+### 45.5 当前裁决和后续门槛
+
+本轮没有修改在线权重、门限、图像时间偏移、标定或默认历史 patch，
+也没有覆盖正式 `runs_img01`、既有证据或旧 run。两个无效的 slerp/deltaoff
+回放目录此前经用户明确授权删除，因为冻结 `liblio.so` 不读取对应开关，
+它们不构成有效 A/B；其余数据保留。
+
+后续若继续历史对齐，先取得招牌时段且语义验证过的传播状态，使用已筛选的
+`tracks_bk500_1050_worldfix`。新方法必须同时满足：
+
+1. 未见轨迹重投影改善；
+2. 回扫描后法向分层和深度 range 下降；
+3. 颜色重投影、有效着色覆盖不退化；
+4. 通过完整 Bright/Retail 回放和全量 PCD 审计。
+
+若先处理颜色，则在**同一份 XYZ、同一顺序和点数**上分别比较原相对深度容差、
+固定绝对深度容差、小邻域深度一致性/边缘拒绝及曝光归一化；不得用体素化、
+空间去重或删除 alpha=0 点制造“变干净”。截至本提交，尚无新的在线位姿或颜色修复
+通过上述门槛；正式交付仍是 §45.2 的全量原始 PCD 和可选 alpha=255 视图。
+
+**仓库内证据索引。**
+`.trae/specs/b-lite-full-validation-20261215/history_alignment_20261216/`
+保存 13 个关键脚本、16 个 JSON、6 个 TXT 指标及 2 张 alpha 显示对比图；大文件的原始路径保留在 JSON 和本文。
+完整设计与执行状态见 `.trae/documents/b_lite_design_plan.md` 2026-12-16～17 节
+及 full-validation tasks Task 10。
+
+**推送前构建验证（不是新回放）。** Super-LIO B 依赖提交
+`adb7aff01d61baa0a32099e6e4eb755302a8f548`（基于 `0a32508` + 冻结 B 接口补丁，
+分支 `b-lite-progress-20261217`），外层 gitlink 同步到该提交。加载
+`livox_ros_driver2` 后 Release 构建成功，B-Lite CTest **10/10 PASS**；
+评估器 11 项、Patch 可视化 14 项、PCD 导出 7 项也通过。
+详见 `replay/build_verification_20261217.json`。本次未用新二进制重跑数据集，
+因此不新增轨迹、PCD、ATE 或画质结论，也不替换正式 run 的冻结二进制哈希。
 

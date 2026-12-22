@@ -61,6 +61,7 @@ class LioRgbNode {
     if (output_path_.empty()) {
       throw std::runtime_error("split.rgb_pcd_path must be non-empty");
     }
+    native_world_ = param<bool>(*node_, "split.rgb_native_world", false);
     image_offset_ = param<double>(*node_, "time_offset.img_time_offset", 0.1);
     undistort_ = param<bool>(*node_, "split.rgb_undistort", true);
     image_frame_tol_ = param<double>(*node_, "split.rgb_image_frame_tol_s", 0.01);
@@ -68,8 +69,25 @@ class LioRgbNode {
     dense_cloud_topic_ = param<std::string>(*node_, "split.rgb_dense_cloud_topic", "");
     dense_tol_ = param<double>(*node_, "split.rgb_dense_match_tol_s", 0.02);
     dense_wait_s_ = param<double>(*node_, "split.rgb_dense_wait_s", 1.0);
+    pose_wait_s_ = param<double>(*node_, "split.rgb_pose_wait_s",
+                                 native_world_ ? 2.0 : 0.0);
     max_frames_ = static_cast<size_t>(
         param<int>(*node_, "split.rgb_history_frames", 400));
+    image_queue_capacity_ = static_cast<size_t>(
+        param<int>(*node_, "split.rgb_image_queue", 100));
+    image_qos_depth_ = static_cast<size_t>(
+        param<int>(*node_, "split.rgb_image_qos_depth", 20));
+    image_reliable_ = param<bool>(*node_, "split.rgb_image_reliable", false);
+    frame_qos_depth_ = static_cast<size_t>(
+        param<int>(*node_, "split.rgb_frame_qos_depth", 20));
+    pose_qos_depth_ = static_cast<size_t>(
+        param<int>(*node_, "split.rgb_pose_qos_depth", 50));
+    dense_qos_depth_ = static_cast<size_t>(
+        param<int>(*node_, "split.rgb_dense_qos_depth", 20));
+    if (image_queue_capacity_ == 0 || image_qos_depth_ == 0 ||
+        frame_qos_depth_ == 0 || pose_qos_depth_ == 0 || dense_qos_depth_ == 0) {
+      throw std::runtime_error("RGB queue capacities must be positive");
+    }
 
     Eigen::Matrix3d R_il = Eigen::Matrix3d::Identity();
     Eigen::Vector3d t_il = Eigen::Vector3d::Zero();
@@ -106,12 +124,32 @@ class LioRgbNode {
     T_ic_ = fast_livo_split::cameraFromImuExtrinsic(
         T_il_.linear(), T_il_.translation(), R_cl_, P_cl_);
 
+    const std::string native_pose_trace = param<std::string>(
+        *node_, "split.rgb_native_pose_trace", "");
+    if (native_world_ && !native_pose_trace.empty()) {
+      native_pose_trace_.open(native_pose_trace, std::ios::out | std::ios::trunc);
+      if (native_pose_trace_) {
+        native_pose_trace_ << std::setprecision(17)
+            << "image_time,frame_cut,host_stamp,sequence,pose_source,pose_dt_s,"
+               "T_wi_tx,T_wi_ty,T_wi_tz\n";
+      }
+    }
+
     loadCamera();
 
     fast_livo_split::RgbMapAccumulator::RgbMapOptions options;
-    options.voxel_size = param<double>(*node_, "split.rgb_voxel_size", 0.02);
+    options.voxel_size = param<double>(*node_, "split.rgb_voxel_size", 0.0);
     options.max_depth_m = param<double>(*node_, "split.rgb_max_depth_m", 80.0);
     options.average_colors = param<bool>(*node_, "split.rgb_average_colors", true);
+    options.native_world = native_world_;
+    options.color_crop_ratio = param<double>(
+        *node_, "split.rgb_color_crop_ratio", 1.0);
+    options.min_pixel_margin = param<int>(
+        *node_, "split.rgb_min_pixel_margin", native_world_ ? 3 : 1);
+    if (!(options.color_crop_ratio > 0.0 &&
+          options.color_crop_ratio <= 1.0)) {
+      throw std::runtime_error("rgb_color_crop_ratio must be in (0,1]");
+    }
     if (!std::isfinite(options.voxel_size) || options.voxel_size < 0.0 ||
         !std::isfinite(options.max_depth_m) || options.max_depth_m < 0.0) {
       throw std::runtime_error(
@@ -133,21 +171,24 @@ class LioRgbNode {
     }
 
     frame_sub_ = node_->create_subscription<fast_livo_split_msgs::msg::LioFrame>(
-        frame_topic_, rclcpp::QoS(20).best_effort(),
+        frame_topic_, rclcpp::QoS(frame_qos_depth_).best_effort(),
         [this](fast_livo_split_msgs::msg::LioFrame::ConstSharedPtr msg) {
           onFrame(msg);
         });
     if (pose_source_ == "odom") {
       pose_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
-          pose_topic_, rclcpp::QoS(50).best_effort(),
+          pose_topic_, rclcpp::QoS(pose_qos_depth_).best_effort(),
           [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) { onPose(msg); });
     }
+    rclcpp::QoS image_qos(image_qos_depth_);
+    if (image_reliable_) image_qos.reliable();
+    else image_qos.best_effort();
     image_sub_ = node_->create_subscription<sensor_msgs::msg::Image>(
-        image_topic_, rclcpp::QoS(20).best_effort(),
+        image_topic_, image_qos,
         [this](sensor_msgs::msg::Image::ConstSharedPtr msg) { onImage(msg); });
     if (!dense_cloud_topic_.empty()) {
       dense_cloud_sub_ = node_->create_subscription<sensor_msgs::msg::PointCloud2>(
-          dense_cloud_topic_, rclcpp::QoS(20).best_effort(),
+          dense_cloud_topic_, rclcpp::QoS(dense_qos_depth_).best_effort(),
           [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
             onDenseCloud(msg);
           });
@@ -158,7 +199,7 @@ class LioRgbNode {
       RCLCPP_INFO(node_->get_logger(),
                   "[lio-rgb] frames=%lu poses=%lu images=%lu colored=%lu "
                   "voxels=%zu no_frame=%lu no_pose=%lu time_mismatch=%lu bad_cloud=%lu "
-                  "dense_used=%lu dense_fallback=%lu",
+                  "image_queue_drop=%lu dense_used=%lu dense_fallback=%lu",
                   static_cast<unsigned long>(frames_received_.load()),
                   static_cast<unsigned long>(poses_received_.load()),
                   static_cast<unsigned long>(images_received_.load()),
@@ -168,6 +209,7 @@ class LioRgbNode {
                   static_cast<unsigned long>(no_pose_.load()),
                   static_cast<unsigned long>(time_mismatch_.load()),
                   static_cast<unsigned long>(bad_cloud_.load()),
+                  static_cast<unsigned long>(image_queue_drops_.load()),
                   static_cast<unsigned long>(dense_used_.load()),
                   static_cast<unsigned long>(dense_fallback_.load()));
     });
@@ -339,7 +381,10 @@ class LioRgbNode {
 
   void onImage(const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
     std::lock_guard<std::mutex> lock(image_mutex_);
-    if (images_.size() >= 100) images_.pop_front();
+    if (images_.size() >= image_queue_capacity_) {
+      images_.pop_front();
+      ++image_queue_drops_;
+    }
     images_.push_back(msg);
     ++images_received_;
   }
@@ -447,11 +492,70 @@ class LioRgbNode {
       if (!images_.empty()) images_.pop_front();
       return;
     }
-    if (pose_source_ == "odom" && !findPose(pose_time, T_wi_post)) {
-      ++no_pose_;
-      std::lock_guard<std::mutex> lock(image_mutex_);
-      if (!images_.empty()) images_.pop_front();
-      return;
+    int native_pose_source = 0;
+    double native_pose_dt_s = 0.0;
+    if (pose_source_ == "odom") {
+      if (native_world_) {
+        // FL2's image-cut state and next LIO host often share the same stamp.
+        // Accept the supplied image-state stream at either exact timestamp,
+        // choosing the nearest instead of forcing frame.image_cut_time.
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto candidates = poses_;
+        const double cut_time = fast_livo_split::frameImageCutTime(frame);
+        bool found = false;
+        double best_dt = pose_tol_;
+        for (const double candidate_time : {cut_time, pose_time}) {
+          for (const auto& p : candidates) {
+            const double dt = std::abs(p.stamp - candidate_time);
+            if (dt <= best_dt) {
+              best_dt = dt;
+              T_wi_post = p.T_wi;
+              native_pose_source = candidate_time == cut_time ? 1 : 2;
+              native_pose_dt_s = dt;
+              found = true;
+            }
+          }
+        }
+        if (!found) {
+          const auto now = std::chrono::steady_clock::now();
+          auto wait_it = pose_wait_started_.find(frame.sequence);
+          if (wait_it == pose_wait_started_.end()) {
+            wait_it = pose_wait_started_.emplace(frame.sequence, now).first;
+          }
+          if (std::chrono::duration<double>(now - wait_it->second).count() <
+              pose_wait_s_) {
+            return;
+          }
+          double nearest_dt = std::numeric_limits<double>::infinity();
+          double nearest_stamp = 0.0;
+          for (const double candidate_time : {cut_time, pose_time}) {
+            for (const auto& p : candidates) {
+              const double dt = std::abs(p.stamp - candidate_time);
+              if (dt < nearest_dt) {
+                nearest_dt = dt;
+                nearest_stamp = p.stamp;
+              }
+            }
+          }
+          RCLCPP_WARN_THROTTLE(
+              node_->get_logger(), *node_->get_clock(), 2000,
+              "[native-pose-miss] seq=%lu cut=%.6f host=%.6f nearest_dt_ms=%.3f "
+              "nearest=%.6f poses=%zu",
+              static_cast<unsigned long>(frame.sequence), cut_time, pose_time,
+              nearest_dt * 1000.0, nearest_stamp, candidates.size());
+          ++no_pose_;
+          pose_wait_started_.erase(frame.sequence);
+          std::lock_guard<std::mutex> lock(image_mutex_);
+          if (!images_.empty()) images_.pop_front();
+          return;
+        }
+        pose_wait_started_.erase(frame.sequence);
+      } else if (!findPose(pose_time, T_wi_post)) {
+        ++no_pose_;
+        std::lock_guard<std::mutex> lock(image_mutex_);
+        if (!images_.empty()) images_.pop_front();
+        return;
+      }
     }
 
     cv::Mat image;
@@ -487,6 +591,26 @@ class LioRgbNode {
       image = std::move(undistorted);
     }
 
+    if (native_world_ && native_pose_trace_) {
+      native_pose_trace_ << image_time << ',' << fast_livo_split::frameImageCutTime(frame)
+                          << ',' << pose_time << ',' << frame.sequence << ','
+                          << native_pose_source << ',' << native_pose_dt_s << ','
+                          << T_wi_post.translation().x() << ','
+                          << T_wi_post.translation().y() << ','
+                          << T_wi_post.translation().z() << '\n';
+      native_pose_trace_.flush();
+    }
+
+    const Eigen::Isometry3d T_il_frame =
+        frame.state.has_extrinsic_il
+            ? fast_livo_split::frameExtrinsicIl(frame)
+            : T_il_;
+    if (!T_il_frame.matrix().allFinite()) {
+      ++bad_cloud_;
+      std::lock_guard<std::mutex> lock(image_mutex_);
+      if (!images_.empty()) images_.pop_front();
+      return;
+    }
     std::vector<Eigen::Vector3d> p_world, p_lidar;
     std::vector<bool> has_lidar;
     fast_livo_split::CloudI dense_body;
@@ -496,9 +620,17 @@ class LioRgbNode {
       p_world.reserve(dense_body.size());
       p_lidar.reserve(dense_body.size());
       has_lidar.reserve(dense_body.size());
+      const Eigen::Isometry3d T_wi_scan =
+          fast_livo_split::frameImuPose(frame);
+      const Eigen::Isometry3d T_wl_scan = T_wi_scan * T_il_frame;
       for (const auto& p : dense_body.points) {
-        p_world.emplace_back(p.x, p.y, p.z);  // unused when has_lidar=true
         p_lidar.emplace_back(p.x, p.y, p.z);
+        if (native_world_) {
+          const Eigen::Vector3d pw = T_wl_scan * Eigen::Vector3d(p.x, p.y, p.z);
+          p_world.emplace_back(pw);
+        } else {
+          p_world.emplace_back(p.x, p.y, p.z);  // unused when has_lidar=true
+        }
         has_lidar.push_back(true);
       }
       ++dense_used_;
@@ -516,16 +648,6 @@ class LioRgbNode {
         p_lidar.emplace_back(p.point_b.x, p.point_b.y, p.point_b.z);
         has_lidar.push_back(exists);
       }
-    }
-    const Eigen::Isometry3d T_il_frame =
-        frame.state.has_extrinsic_il
-            ? fast_livo_split::frameExtrinsicIl(frame)
-            : T_il_;
-    if (!T_il_frame.matrix().allFinite()) {
-      ++bad_cloud_;
-      std::lock_guard<std::mutex> lock(image_mutex_);
-      if (!images_.empty()) images_.pop_front();
-      return;
     }
     T_ic_ = fast_livo_split::cameraFromImuExtrinsic(
         T_il_frame.linear(), T_il_frame.translation(), R_cl_, P_cl_);
@@ -584,7 +706,7 @@ class LioRgbNode {
     RCLCPP_INFO(node_->get_logger(),
                 "[lio-rgb] saved %s points=%zu projected=%lu frames=%lu "
                 "poses=%lu no_frame=%lu no_pose=%lu time_mismatch=%lu "
-                "dense_used=%lu dense_fallback=%lu",
+                "image_queue_drop=%lu dense_used=%lu dense_fallback=%lu",
                 output_path_.c_str(), cloud->size(),
                 static_cast<unsigned long>(projected_points_.load()),
                 static_cast<unsigned long>(frames_received_.load()),
@@ -592,6 +714,7 @@ class LioRgbNode {
                 static_cast<unsigned long>(no_frame_.load()),
                 static_cast<unsigned long>(no_pose_.load()),
                 static_cast<unsigned long>(time_mismatch_.load()),
+                static_cast<unsigned long>(image_queue_drops_.load()),
                 static_cast<unsigned long>(dense_used_.load()),
                 static_cast<unsigned long>(dense_fallback_.load()));
   }
@@ -600,14 +723,16 @@ class LioRgbNode {
   std::string frame_topic_, image_topic_, pose_topic_, pose_source_, output_path_;
   double image_offset_{0.1}, image_frame_tol_{0.01}, pose_tol_{0.003};
   std::string dense_cloud_topic_;
-  double dense_tol_{0.02}, dense_wait_s_{1.0};
+  double dense_tol_{0.02}, dense_wait_s_{1.0}, pose_wait_s_{0.0};
   fast_livo_split::DenseBodyCloudCache dense_cache_;
   std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> dense_wait_started_;
+  std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> pose_wait_started_;
   double fx_{646.78472}, fy_{646.65775}, cx_{313.456795}, cy_{261.399612};
   cv::Mat dist_coeffs_, map1_, map2_;
   bool undistort_{true}, undistort_maps_ready_{false};
+  bool native_world_{false};
   int expected_width_{1280}, expected_height_{1024};
-  double voxel_size_{0.02};
+  double voxel_size_{0.0};
   size_t max_frames_{400};
   Eigen::Isometry3d T_il_{Eigen::Isometry3d::Identity()};
   Eigen::Matrix3d R_cl_{Eigen::Matrix3d::Identity()};
@@ -628,9 +753,13 @@ class LioRgbNode {
   std::deque<StampedPose> poses_;
   std::deque<sensor_msgs::msg::Image::ConstSharedPtr> images_;
   std::atomic<uint64_t> frames_received_{0}, poses_received_{0}, images_received_{0};
+  size_t image_queue_capacity_{100}, image_qos_depth_{20};
+  bool image_reliable_{false};
+  size_t frame_qos_depth_{20}, pose_qos_depth_{50}, dense_qos_depth_{20};
   std::atomic<uint64_t> projected_points_{0}, no_frame_{0}, no_pose_{0};
-  std::atomic<uint64_t> time_mismatch_{0}, bad_cloud_{0};
+  std::atomic<uint64_t> time_mismatch_{0}, bad_cloud_{0}, image_queue_drops_{0};
   std::atomic<uint64_t> dense_used_{0}, dense_fallback_{0};
+  std::ofstream native_pose_trace_;
   bool saved_{false};
 };
 

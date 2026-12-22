@@ -22,6 +22,14 @@
 > Retail 与 Bright 的完整结果见 [§A 四路在线 LIVO 产品](#a-四路在线-livo-产品2026-12-16)。
 > 方案 C 的新增调参、因子注入和回放实验仍暂停，既有代码、数据与回归记录保留。
 
+> **当前状态（2026-12-17）**：B-Lite 已完成 Bright/Retail 全量彩色 PCD 复核与 NTU
+> 完整三臂评估，15/15 运行通过完整性审计；严格 GT 口径下三臂 ATE 均约 10.05 m，
+> 尚不能证明视觉精度收益。历史 BA 虽降低未见轨迹重投影，但应用到扫描后招牌分层恶化，
+> **不是已验证的位姿修复**。正式全量 PCD 保留且不做体素化/去重，黑点中的 alpha=0
+> 可通过单独视图隐藏。详见 [B-Lite 进度与证据](#b-lite-全量验证与历史对齐进度2026-12-17)
+> 和 [实验总账 §45](experiments/exp_records.md)。方案 C 的新增调参、因子注入和回放实验
+> 仍暂停，既有代码、数据与回归记录保留。
+
 ## 特性
 
 - **两套视觉方案 + 官方对照，统一单进程部署**：`visual_a_app` / `visual_b_app` 各自一个进程、一个
@@ -262,6 +270,39 @@ Bright 4 mm 墙面文字覆盖率三组均约 0.988，strong-edge fraction 为
 0.7128 / 0.7350 / 0.7660（02/03/04）。这是同口径图像一致性指标，不是独立真值
 ATE；不同运行的点集和队列负载不同，也不能把全部差异归因于某一个参数。
 详细运行目录、SHA-256、门限和局限见 [experiments/exp_records.md §55–§59](experiments/exp_records.md)。
+## B-Lite 全量验证与历史对齐进度（2026-12-17）
+
+B-Lite 是独立于旧 `solution_b_tight_coupled` 的轻量实验包，代码、配置和测试见
+[solution_b_lite/super_livo_visual_b_lite](solution_b_lite/super_livo_visual_b_lite/)，
+完整设计与执行状态见 [B-Lite 设计计划](.trae/documents/b_lite_design_plan.md)。
+
+本轮已归档：
+
+- Bright/Retail `off/geometry/photo` 各两次及 NTU 三臂，共 15/15 完整性审计通过；
+  NTU 严格 GT bracket 的位置 ATE RMSE 分别约 10.050/10.050/10.049 m，
+  视觉差异仅毫米级，不能据此宣称精度收益。
+- Bright 正式彩色 PCD 660 扫描、14,665,863 点；Retail 1348 扫描、28,606,587 点。
+  TUM、XYZ、RGBA 与正式 run 全量等价，保留重复投影点和 alpha=0 的 XYZ，
+  **不做体素降采样、空间合并或去重**。
+- 视觉正向历史修正、FL2 绝对位姿替换和 track-holdout BA 回扫描均未改善招牌分层；
+  BA 的未见轨迹重投影改善不能替代几何验收，因此没有作为在线修复合入。
+- 关键脚本和小型指标位于
+  [history_alignment_20261216](.trae/specs/b-lite-full-validation-20261215/history_alignment_20261216/)；
+  大型 PCD/逐扫描缓存仍在实验盘，路径和限制见
+  [实验总账 §45](experiments/exp_records.md) 与
+  [Task 10](.trae/specs/b-lite-full-validation-20261215/tasks.md)。
+
+如需只显示已着色点，使用
+`python3 solution_b_lite/super_livo_visual_b_lite/tools/export_rgb255_view.py <输入.pcd> <输出.pcd>`。
+该工具逐记录复制 alpha=255 的点，不重染、不合并、不改变坐标；输出是单独视图，
+不要覆盖原始全量 PCD。
+
+**构建依赖注意**：B-Lite 需要 Super-LIO 的 B 系列扩展接口（`PostDeltaExternalObserve`、
+`onDenseCloudPose`、扫描传播状态、drain 等）以及 `LIVOX_SUPPORT`。编译前必须先加载
+`livox_ros_driver2` 所在工作区和匹配的 `super_lio` 安装环境，再配置 B-Lite；
+若 CMake 缓存中 `livox_ros_driver2_DIR-NOTFOUND`，Super-LIO 会关闭
+`offlineFeedLivoxCustom` 等接口，导致 B-Lite 编译失败。不要混用其他实验工作区的
+旧 `liblio.so` 或旧头文件。
 
 ## 参数文件规范（ROS 2 params YAML）
 

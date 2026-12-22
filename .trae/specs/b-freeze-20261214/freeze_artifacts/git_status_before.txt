@@ -1,0 +1,142 @@
+ M ".trae/rules/\350\276\223\345\207\272\347\202\271\344\272\221.md"
+ M .trae/specs/b-accuracy-cleanup/tasks.md
+ M .trae/specs/c-long-term-metric-intervention/review.md
+ M .trae/specs/c-long-term-metric-intervention/tasks.md
+ M .trae/specs/paper-method-completion-20261209/tasks.md
+ M .trae/specs/paper-method-completion-20261209/verification_index.json
+ M debug-bright-pcd-drift.md
+ M experiments/README.md
+ M pointcloud_colorizer/include/pointcloud_colorizer/colorizer_pipeline.hpp
+ M pointcloud_colorizer/src/colorizer_pipeline.cpp
+ M solution_a_lightweight/super_livo_visual_a/src/pipeline/visual_pipeline.cpp
+ M solution_b_tight_coupled/super_livo_visual_b/CMakeLists.txt
+ M solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/visual_pipeline.hpp
+ M solution_b_tight_coupled/super_livo_visual_b/src/pipeline/visual_pipeline.cpp
+ D solution_c_high_precision_vio/README.md
+ D solution_c_high_precision_vio/docs/iter4_01_track_fail_classification.png
+ D solution_c_high_precision_vio/docs/iter4_02_exposure_depth_normalization.png
+ D solution_c_high_precision_vio/docs/iter4_03_imu_rotation_gate.png
+ D solution_c_high_precision_vio/docs/track_fail_iter4.png
+ D solution_c_high_precision_vio/gpt_solution_c.md
+ D solution_c_high_precision_vio/super_livo_visual_c/CMakeLists.txt
+ D solution_c_high_precision_vio/super_livo_visual_c/ITERATION_LOG.md
+ D solution_c_high_precision_vio/super_livo_visual_c/config/visual_c_params.yaml
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/backend/affine_prior.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/backend/ceres_compat.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/backend/imu_factor.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/backend/marginalization.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/backend/photometric_factor.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/backend/se3_param.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/backend/sliding_window.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/bridge/lio_depth_history.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/bridge/lio_factor_bridge.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/camera/pinhole.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/factor/factor_mailbox.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/factor/reprojection_factor.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/frontend/direct_tracker.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/frontend/metric_tracking.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/frontend/point_selector.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/frontend/pyramid.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/geometry/projection.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/geometry/se3.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/imu/imu_buffer.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/imu/preintegration.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/init/vio_aligner.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/init/visual_bootstrap.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/keyframe/keyframe_selector.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/map/stereo_depth.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/pipeline/visual_c_pipeline.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/trajectory/tum_writer.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/include/super_livo_visual_c/types.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c/launch/run_c.launch.py
+ D solution_c_high_precision_vio/super_livo_visual_c/package.xml
+ D solution_c_high_precision_vio/super_livo_visual_c/src/app/visual_c_app.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/backend/marginalization.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/backend/sliding_window.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/camera/pinhole.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/frontend/direct_tracker.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/frontend/metric_tracking.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/frontend/point_selector.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/frontend/pyramid.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/imu/preintegration.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/init/vio_aligner.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/init/visual_bootstrap.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/map/stereo_depth.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/src/pipeline/visual_c_pipeline.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_camera.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_direct_tracker.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_external_depth.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_init_aligner.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_jacobians.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_lio_depth_history.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_lio_factor_bridge.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_marginalization.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_metric_tracking.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_preintegration.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_pyramid.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_reprojection_factor.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c/tests/test_se3.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c_bridge/CMakeLists.txt
+ D solution_c_high_precision_vio/super_livo_visual_c_bridge/config/disable_other_camera_intrinsic.yaml
+ D solution_c_high_precision_vio/super_livo_visual_c_bridge/config/visual_c_bridge.yaml
+ D solution_c_high_precision_vio/super_livo_visual_c_bridge/package.xml
+ D solution_c_high_precision_vio/super_livo_visual_c_bridge/src/visual_c_lio_app.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c_bridge/tests/test_eskf_update.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/.gitignore
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/CMakeLists.txt
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/README.md
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/config/c_split_retail.yaml
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/include/super_livo_visual_c_split_bridge/c_factor_conversion.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/include/super_livo_visual_c_split_bridge/fl2_pose6_updater.hpp
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/package.xml
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/scripts/probe_factor_publisher.py
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/scripts/probe_live_factor.py
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/scripts/run_group.sh
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/scripts/run_matrix.sh
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/scripts/summarize_group.py
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/scripts/summarize_matrix.py
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/src/c_factor_exporter.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/src/fl2_c_lio_node.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/src/super_c_lio_node.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/tests/test_c_factor_conversion.cpp
+ D solution_c_high_precision_vio/super_livo_visual_c_split_bridge/tests/test_pose6_updater.cpp
+ M solution_d_fastlivo2/README.md
+ M solution_d_fastlivo2/config/bright_visual_b.yaml
+ M solution_d_fastlivo2/launch/compose.launch.py
+ M solution_d_fastlivo2/scripts/fl2_experiment.py
+ M solution_d_fastlivo2/scripts/record_lio_points.py
+ M solution_d_fastlivo2/scripts/test_fl2_experiment_config.py
+ M solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/rgb_map_accumulator.hpp
+ M solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_match.hpp
+ M solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp
+ M solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_rgb_node.cpp
+ M solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp
+ M solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_rgb_map_accumulator.cpp
+ M solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_match.cpp
+ M solution_d_fastlivo2/ws_src/visual_factor_adapters/src/a_pipeline_factor_exporter.cpp
+ M solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp
+ M solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_lio_reset_export.cpp
+ m third_party/FAST-LIVO2-ROS2
+ M third_party/paper_ports/fl2/CMakeLists.txt
+ M third_party/paper_ports/fl2/include/vio.h
+ M third_party/paper_ports/fl2/src/LIVMapper.cpp
+ M third_party/paper_ports/fl2/src/vio.cpp
+?? (deprecated)solution_c_high_precision_vio/
+?? .trae/documents/online_knn_realtime_plan.md
+?? .trae/skills/
+?? .trae/specs/b-freeze-20261214/
+?? .trae/specs/paper-method-completion-20261209/artifacts/tr54_parity/realbag_v2/
+?? bright_r5_same_xyz_lio_vio.jpg
+?? bright_r5_vio_color_compare.jpg
+?? bright_reliable_vio_full_compare.jpg
+?? bright_vio_color_attempts_summary_20261213.md
+?? debug-intrawall-drift.md
+?? debug-map-offset.md
+?? experiments/paper_method_effectiveness_20261213.md
+?? online_knn_fixed_end.jpg
+?? online_knn_orange_text.png
+?? solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/online_view_fusion.hpp
+?? solution_b_tight_coupled/super_livo_visual_b/tests/test_online_view_fusion.cpp
+?? solution_d_fastlivo2/scripts/recolor_scan_pose_variants.py
+?? third_party/paper_ports/fl2/include/vio_sampling.hpp
+?? third_party/paper_ports/fl2/tests/vio_sampling_test.cpp

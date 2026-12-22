@@ -7,9 +7,63 @@
 #include <string>
 #include <vector>
 
+#include <Eigen/Dense>
 #include <Eigen/Geometry>
 
 namespace fast_livo_split {
+
+// Image-time pose linearization and scan-time point geometry are different.
+// Strict mode keeps an interpolated/reused scan's points at their original
+// reference pose; exact cuts have identical image and scan poses.
+inline Eigen::Isometry3d vioPointGeometryPose(
+    const Eigen::Isometry3d& T_wi_image,
+    const Eigen::Isometry3d& T_wi_scan,
+    bool preserve_scan_geometry) {
+  return preserve_scan_geometry ? T_wi_scan : T_wi_image;
+}
+
+struct VioScanGeometry {
+  Eigen::Vector3d point_w{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d point_i{Eigen::Vector3d::Zero()};
+  Eigen::Matrix3d point_crossmat{Eigen::Matrix3d::Zero()};
+  Eigen::Vector3d normal_w{Eigen::Vector3d::Zero()};
+  Eigen::Matrix3d var_nostate{Eigen::Matrix3d::Zero()};
+  Eigen::Matrix3d body_var_i{Eigen::Matrix3d::Zero()};
+};
+
+// Pure scan geometry shared by the VIO adapter and regression tests. T_wi_scan
+// is the reference pose of the already-deskewed body point, T_msg_wl is the
+// source world-normal pose, and T_il maps LiDAR body to IMU. image pose affects
+// the result only in legacy mode; strict mode keeps physical scan geometry.
+inline VioScanGeometry vioScanGeometry(
+    const Eigen::Vector3d& point_b, const Eigen::Vector3d& source_normal_w,
+    bool has_normal, const Eigen::Matrix3d& body_var_lidar,
+    const Eigen::Isometry3d& T_wi_image,
+    const Eigen::Isometry3d& T_msg_wl,
+    const Eigen::Isometry3d& T_wi_scan,
+    const Eigen::Isometry3d& T_il, bool preserve_scan_geometry) {
+  const Eigen::Isometry3d T_wi_geometry = vioPointGeometryPose(
+      T_wi_image, T_wi_scan, preserve_scan_geometry);
+  const Eigen::Matrix3d R_wl = T_wi_geometry.linear() * T_il.linear();
+  const Eigen::Vector3d t_wl = T_wi_geometry * T_il.translation();
+  VioScanGeometry out;
+  out.point_w = R_wl * point_b + t_wl;
+  out.point_i = T_il * point_b;
+  out.point_crossmat << Eigen::Matrix3d::Zero();
+  const Eigen::Vector3d& p = out.point_i;
+  out.point_crossmat << 0.0, -p.z(), p.y(),
+                        p.z(), 0.0, -p.x(),
+                       -p.y(), p.x(), 0.0;
+  if (has_normal && source_normal_w.allFinite() && source_normal_w.norm() > 1e-9) {
+    const Eigen::Matrix3d R_normal_delta =
+        R_wl * T_msg_wl.linear().transpose();
+    out.normal_w = R_normal_delta * source_normal_w;
+    out.normal_w.normalize();
+  }
+  out.var_nostate = R_wl * body_var_lidar * R_wl.transpose();
+  out.body_var_i = T_il.linear() * body_var_lidar * T_il.linear().transpose();
+  return out;
+}
 
 struct VioPoseMatch {
   bool ok{false};

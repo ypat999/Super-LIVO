@@ -1,0 +1,25 @@
+laserMapping:
+  ros__parameters:
+    # NTU VIRAL eee_03 / OS1-16 + VN100 + left grayscale camera.
+    # Sources: third_party/FAST-LIVO2-ROS2/config/NTU_VIRAL.yaml and
+    # camera_NTU_VIRAL.yaml; visual_a_ntu.yaml documents the same Rcl/Pcl.
+    cam_model: Pinhole
+    cam_width: 752
+    cam_height: 480
+    scale: 1.0
+    cam_fx: 425.0258563372763
+    cam_fy: 426.7976260903337
+    cam_cx: 386.0151866550880
+    cam_cy: 241.9130336743440
+    cam_d0: -0.288105327549552
+    cam_d1: 0.074578284234601
+    cam_d2: 0.0007784489598138802
+    cam_d3: -0.0002277853975035461
+
+    visual_lite.image_topic: /left/image_raw
+    visual_lite.img_time_offset: 0.0
+    visual_lite.Rcl: [0.0218308, 0.99976, -0.00201407,
+                      -0.0131205, 0.00230088, 0.999911,
+                      0.999676, -0.0218025, 0.0131676]
+    visual_lite.Pcl: [0.122993, 0.0398643, -0.0577101]
+    visual_lite.offline_lidar_type: pointcloud2

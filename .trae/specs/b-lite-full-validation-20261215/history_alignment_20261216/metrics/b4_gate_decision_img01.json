@@ -1,0 +1,518 @@
+{
+  "schema": "b4_gate_decision_v1",
+  "datasets": {
+    "bright": {
+      "runs": {
+        "geometry": {
+          "runs": [
+            "bright_geometry_r1",
+            "bright_geometry_r2"
+          ],
+          "analyzed_frames": 86,
+          "information_rows": 1084,
+          "modality_rows": 1084,
+          "matrix_mismatches": 0,
+          "photo_weak_fraction": {
+            "n": 86,
+            "median": 0.0,
+            "p05": 0.0,
+            "p95": 0.0
+          },
+          "geom_weak_fraction": {
+            "n": 86,
+            "median": 0.02423976776093635,
+            "p05": 0.009321391163245088,
+            "p95": 0.0439981690335036
+          },
+          "photo_weak_to_lidar_ratio_by_axis": [
+            {
+              "axis": 0,
+              "median": 0.0,
+              "p05": 0.0,
+              "p95": 0.0
+            },
+            {
+              "axis": 1,
+              "median": 0.0,
+              "p05": 0.0,
+              "p95": 0.0
+            },
+            {
+              "axis": 2,
+              "median": 0.0,
+              "p05": 0.0,
+              "p95": 0.0
+            }
+          ],
+          "weak_prior_variance_reduction_by_axis": [
+            {
+              "axis": 0,
+              "median": 0.0029239609671577907,
+              "p05": 0.0012985522138364977,
+              "p95": 0.013030997999464571
+            },
+            {
+              "axis": 1,
+              "median": 0.002704649379751487,
+              "p05": 0.0013903149212890337,
+              "p95": 0.004597485269442751
+            },
+            {
+              "axis": 2,
+              "median": 0.0027073212344812143,
+              "p05": 0.0001492103338213402,
+              "p95": 0.0066320590765328044
+            }
+          ],
+          "photo_weak_to_lidar_ratio_by_axis_reliable_frame_count": 86,
+          "photo_weak_to_lidar_ratio_by_axis_reliable_median_by_axis": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "weak_prior_variance_reduction_by_axis_reliable_frame_count": 86,
+          "weak_prior_variance_reduction_by_axis_reliable_median_by_axis": [
+            0.0029239609671577907,
+            0.002704649379751487,
+            0.0027073212344812143
+          ]
+        },
+        "photo": {
+          "runs": [
+            "bright_photo_r1",
+            "bright_photo_r2"
+          ],
+          "analyzed_frames": 94,
+          "information_rows": 1084,
+          "modality_rows": 1084,
+          "matrix_mismatches": 0,
+          "photo_weak_fraction": {
+            "n": 94,
+            "median": 0.03140273828618469,
+            "p05": 0.008128129967354422,
+            "p95": 0.04925078255149486
+          },
+          "geom_weak_fraction": {
+            "n": 94,
+            "median": 0.027099140341552717,
+            "p05": 0.0074908774198782216,
+            "p95": 0.04640524489511329
+          },
+          "photo_weak_to_lidar_ratio_by_axis": [
+            {
+              "axis": 0,
+              "median": 25.891093163197066,
+              "p05": 3.0827873208456626,
+              "p95": 280.0549333689819
+            },
+            {
+              "axis": 1,
+              "median": 22.345932110330455,
+              "p05": 2.8884484244140025,
+              "p95": 163.82962789654707
+            },
+            {
+              "axis": 2,
+              "median": 10.580113640321054,
+              "p05": 0.9638054032998368,
+              "p95": 83.90729082256478
+            }
+          ],
+          "weak_prior_variance_reduction_by_axis": [
+            {
+              "axis": 0,
+              "median": 0.1971409625986361,
+              "p05": 0.10014157705640002,
+              "p95": 0.427454203725094
+            },
+            {
+              "axis": 1,
+              "median": 0.18510327136531385,
+              "p05": 0.07860192613934192,
+              "p95": 0.42539635487180677
+            },
+            {
+              "axis": 2,
+              "median": 0.31586883770308616,
+              "p05": 0.13273511209138447,
+              "p95": 0.8205441873245785
+            }
+          ],
+          "photo_weak_to_lidar_ratio_by_axis_reliable_frame_count": 94,
+          "photo_weak_to_lidar_ratio_by_axis_reliable_median_by_axis": [
+            25.891093163197066,
+            22.345932110330455,
+            10.580113640321054
+          ],
+          "weak_prior_variance_reduction_by_axis_reliable_frame_count": 94,
+          "weak_prior_variance_reduction_by_axis_reliable_median_by_axis": [
+            0.1971409625986361,
+            0.18510327136531385,
+            0.31586883770308616
+          ]
+        },
+        "off": {
+          "runs": [
+            "bright_off_r1",
+            "bright_off_r2"
+          ],
+          "analyzed_frames": 0,
+          "information_rows": 0,
+          "modality_rows": 0,
+          "matrix_mismatches": 0,
+          "photo_weak_fraction": null,
+          "geom_weak_fraction": null,
+          "photo_weak_to_lidar_ratio_by_axis": null,
+          "weak_prior_variance_reduction_by_axis": null
+        }
+      },
+      "coverage_note": "Only a small subset of visual frames has valid joint LIO information; do not generalize from it."
+    },
+    "ntu": {
+      "runs": {
+        "geometry": {
+          "runs": [
+            "ntu_geometry_r1"
+          ],
+          "analyzed_frames": 24,
+          "information_rows": 1649,
+          "modality_rows": 1649,
+          "matrix_mismatches": 0,
+          "photo_weak_fraction": {
+            "n": 24,
+            "median": 0.0,
+            "p05": 0.0,
+            "p95": 0.0
+          },
+          "geom_weak_fraction": {
+            "n": 24,
+            "median": 0.0030684312242409764,
+            "p05": 0.0007615259520857047,
+            "p95": 0.014534652002958766
+          },
+          "photo_weak_to_lidar_ratio_by_axis": [
+            {
+              "axis": 0,
+              "median": 0.0,
+              "p05": 0.0,
+              "p95": 0.0
+            },
+            {
+              "axis": 1,
+              "median": 0.0,
+              "p05": 0.0,
+              "p95": 0.0
+            },
+            {
+              "axis": 2,
+              "median": 0.0,
+              "p05": 0.0,
+              "p95": 0.0
+            }
+          ],
+          "weak_prior_variance_reduction_by_axis": [
+            {
+              "axis": 0,
+              "median": 0.02652031302614428,
+              "p05": 0.008394759600430603,
+              "p95": 0.060577566721278904
+            },
+            {
+              "axis": 1,
+              "median": 0.019943228706049462,
+              "p05": 0.003223099549794071,
+              "p95": 0.04031750004712765
+            },
+            {
+              "axis": 2,
+              "median": 0.009285027250025606,
+              "p05": 0.0035506462772964325,
+              "p95": 0.019292590879903104
+            }
+          ],
+          "photo_weak_to_lidar_ratio_by_axis_reliable_frame_count": 24,
+          "photo_weak_to_lidar_ratio_by_axis_reliable_median_by_axis": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "weak_prior_variance_reduction_by_axis_reliable_frame_count": 24,
+          "weak_prior_variance_reduction_by_axis_reliable_median_by_axis": [
+            0.02652031302614428,
+            0.019943228706049462,
+            0.009285027250025606
+          ]
+        },
+        "photo": {
+          "runs": [
+            "ntu_photo_r1"
+          ],
+          "analyzed_frames": 23,
+          "information_rows": 1649,
+          "modality_rows": 1649,
+          "matrix_mismatches": 0,
+          "photo_weak_fraction": {
+            "n": 23,
+            "median": 0.003103686483934752,
+            "p05": 0.0009002818576941152,
+            "p95": 0.01741900733035802
+          },
+          "geom_weak_fraction": {
+            "n": 23,
+            "median": 0.003003981059051458,
+            "p05": 0.0008868145882890865,
+            "p95": 0.015190238547401588
+          },
+          "photo_weak_to_lidar_ratio_by_axis": [
+            {
+              "axis": 0,
+              "median": 3.0736378491290366,
+              "p05": 0.16203580405758716,
+              "p95": 13.84544195259733
+            },
+            {
+              "axis": 1,
+              "median": 0.7789302645556726,
+              "p05": 0.019390123828031607,
+              "p95": 5.803144051645941
+            },
+            {
+              "axis": 2,
+              "median": 0.5236623707144089,
+              "p05": 0.00807739820907126,
+              "p95": 2.17993671395849
+            }
+          ],
+          "weak_prior_variance_reduction_by_axis": [
+            {
+              "axis": 0,
+              "median": 0.19334223448077545,
+              "p05": 0.05162149791747645,
+              "p95": 0.4480285970398345
+            },
+            {
+              "axis": 1,
+              "median": 0.12586990444618715,
+              "p05": 0.02996788775281878,
+              "p95": 0.2737114230040066
+            },
+            {
+              "axis": 2,
+              "median": 0.051150097965830046,
+              "p05": 0.005131934503996228,
+              "p95": 0.30511871921036204
+            }
+          ],
+          "photo_weak_to_lidar_ratio_by_axis_reliable_frame_count": 23,
+          "photo_weak_to_lidar_ratio_by_axis_reliable_median_by_axis": [
+            3.0736378491290366,
+            0.7789302645556726,
+            0.5236623707144089
+          ],
+          "weak_prior_variance_reduction_by_axis_reliable_frame_count": 23,
+          "weak_prior_variance_reduction_by_axis_reliable_median_by_axis": [
+            0.19334223448077545,
+            0.12586990444618715,
+            0.051150097965830046
+          ]
+        },
+        "off": {
+          "runs": [
+            "ntu_off_r1"
+          ],
+          "analyzed_frames": 0,
+          "information_rows": 0,
+          "modality_rows": 0,
+          "matrix_mismatches": 0,
+          "photo_weak_fraction": null,
+          "geom_weak_fraction": null,
+          "photo_weak_to_lidar_ratio_by_axis": null,
+          "weak_prior_variance_reduction_by_axis": null
+        }
+      },
+      "coverage_note": "Only a small subset of visual frames has valid joint LIO information; do not generalize from it."
+    },
+    "retail": {
+      "runs": {
+        "geometry": {
+          "runs": [
+            "retail_geometry_r1",
+            "retail_geometry_r2"
+          ],
+          "analyzed_frames": 1930,
+          "information_rows": 1932,
+          "modality_rows": 1932,
+          "matrix_mismatches": 0,
+          "photo_weak_fraction": {
+            "n": 1930,
+            "median": 0.0,
+            "p05": 0.0,
+            "p95": 0.0
+          },
+          "geom_weak_fraction": {
+            "n": 1930,
+            "median": 0.003856437165738184,
+            "p05": 0.0015855501907646077,
+            "p95": 0.009910943133471156
+          },
+          "photo_weak_to_lidar_ratio_by_axis": [
+            {
+              "axis": 0,
+              "median": 0.0,
+              "p05": 0.0,
+              "p95": 0.0
+            },
+            {
+              "axis": 1,
+              "median": 0.0,
+              "p05": 0.0,
+              "p95": 0.0
+            },
+            {
+              "axis": 2,
+              "median": 0.0,
+              "p05": 0.0,
+              "p95": 0.0
+            }
+          ],
+          "weak_prior_variance_reduction_by_axis": [
+            {
+              "axis": 0,
+              "median": 0.0014830323499606312,
+              "p05": 0.000445425902817342,
+              "p95": 0.006080698199001537
+            },
+            {
+              "axis": 1,
+              "median": 0.0018799489217430376,
+              "p05": 0.0004332646085470956,
+              "p95": 0.005217974464075353
+            },
+            {
+              "axis": 2,
+              "median": 0.0035035623123319416,
+              "p05": 0.0009177780588951306,
+              "p95": 0.010700753617452846
+            }
+          ],
+          "photo_weak_to_lidar_ratio_by_axis_reliable_frame_count": 1930,
+          "photo_weak_to_lidar_ratio_by_axis_reliable_median_by_axis": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "weak_prior_variance_reduction_by_axis_reliable_frame_count": 1930,
+          "weak_prior_variance_reduction_by_axis_reliable_median_by_axis": [
+            0.0014830323499606312,
+            0.0018799489217430376,
+            0.0035035623123319416
+          ]
+        },
+        "photo": {
+          "runs": [
+            "retail_photo_r1",
+            "retail_photo_r2"
+          ],
+          "analyzed_frames": 1930,
+          "information_rows": 1932,
+          "modality_rows": 1932,
+          "matrix_mismatches": 0,
+          "photo_weak_fraction": {
+            "n": 1930,
+            "median": 0.005853429607407833,
+            "p05": 0.002347915030055811,
+            "p95": 0.014697569312514402
+          },
+          "geom_weak_fraction": {
+            "n": 1930,
+            "median": 0.004335079422969028,
+            "p05": 0.0018910700212754167,
+            "p95": 0.010349012129518447
+          },
+          "photo_weak_to_lidar_ratio_by_axis": [
+            {
+              "axis": 0,
+              "median": 1.959012211197482,
+              "p05": 0.4384475413364362,
+              "p95": 13.124815325450209
+            },
+            {
+              "axis": 1,
+              "median": 1.453159676602643,
+              "p05": 0.3347410174945473,
+              "p95": 10.74446132699265
+            },
+            {
+              "axis": 2,
+              "median": 1.7119126570668113,
+              "p05": 0.3701886916265829,
+              "p95": 5.815071802895585
+            }
+          ],
+          "weak_prior_variance_reduction_by_axis": [
+            {
+              "axis": 0,
+              "median": 0.21180924701435597,
+              "p05": 0.05815326057515794,
+              "p95": 0.6199246305254201
+            },
+            {
+              "axis": 1,
+              "median": 0.16566268674361595,
+              "p05": 0.04917582361429852,
+              "p95": 0.6028040820203375
+            },
+            {
+              "axis": 2,
+              "median": 0.1804122819909455,
+              "p05": 0.061554809287843106,
+              "p95": 0.32809906795835725
+            }
+          ],
+          "photo_weak_to_lidar_ratio_by_axis_reliable_frame_count": 1930,
+          "photo_weak_to_lidar_ratio_by_axis_reliable_median_by_axis": [
+            1.959012211197482,
+            1.453159676602643,
+            1.7119126570668113
+          ],
+          "weak_prior_variance_reduction_by_axis_reliable_frame_count": 1930,
+          "weak_prior_variance_reduction_by_axis_reliable_median_by_axis": [
+            0.21180924701435597,
+            0.16566268674361595,
+            0.1804122819909455
+          ]
+        },
+        "off": {
+          "runs": [
+            "retail_off_r1",
+            "retail_off_r2"
+          ],
+          "analyzed_frames": 0,
+          "information_rows": 0,
+          "modality_rows": 0,
+          "matrix_mismatches": 0,
+          "photo_weak_fraction": null,
+          "geom_weak_fraction": null,
+          "photo_weak_to_lidar_ratio_by_axis": null,
+          "weak_prior_variance_reduction_by_axis": null
+        }
+      },
+      "coverage_note": "Broad per-frame joint coverage in this dataset, but subspace energy still does not prove statistical independence or actual gain."
+    }
+  },
+  "source_b4": "/home/ywj/slam_data/output/b_lite_20261214/full_validation_20261215/metrics/b4_observability_img01.json",
+  "decision": "NO_GO_NO_NEW_GATE_OR_WEIGHT_CHANGE",
+  "decision_rule": [
+    "Require nonzero, numerically closed photo information.",
+    "Require adequate joint LIO/vision frame coverage in every dataset; sparse Bright/NTU coverage cannot establish a general weak-direction policy.",
+    "Require actual state/holdout and independent NTU evidence consistent with a weak-direction benefit; matrix energy alone is insufficient.",
+    "If any condition fails, retain current code and do not scan gates/weights."
+  ],
+  "final_rationale": [
+    "All analyzed matrices satisfy closure and old-H checks; geometry-only photo blocks are zero.",
+    "Bright and NTU joint coverage is sparse, so a universal weak-direction gate is not supported.",
+    "Retail has broad coverage but no independent position ground truth; energy/projection and holdout changes are not proof of ATE gain.",
+    "NTU Leica ATE/RPE differences between geometry and photo are negligible relative to the observed errors, providing no evidence for a new weak-direction policy.",
+    "No weight, threshold or gate was tuned. Current estimator code remains unchanged by B4 analysis."
+  ]
+}

@@ -107,6 +107,7 @@ def generate_launch_description():
         "'", visual_offset_arg, "' if '", visual_offset_arg,
         "' != '' else ('0.1' if '", source, "' == 'superlio' else '", offset, "')"])
     frame_topic = LaunchConfiguration("frame_topic")
+    vio_frame_topic = LaunchConfiguration("vio_frame_topic")
     image_time_topic = LaunchConfiguration("image_time_topic")
     super_world_cloud = LaunchConfiguration("super_world_cloud")
     inject = LaunchConfiguration("inject")
@@ -142,6 +143,9 @@ def generate_launch_description():
         "' != '' else '", LaunchConfiguration("camera_intrinsic_yaml"), "'"])
     rgb_camera_scale = LaunchConfiguration("rgb_camera_scale")
     rgb_pose_source_arg = LaunchConfiguration("rgb_pose_source")
+    rgb_native_world = LaunchConfiguration("rgb_native_world")
+    rgb_color_crop_ratio = LaunchConfiguration("rgb_color_crop_ratio")
+    rgb_min_pixel_margin = LaunchConfiguration("rgb_min_pixel_margin")
     rgb_pose_source = PythonExpression([
         "'", rgb_pose_source_arg, "' if '", rgb_pose_source_arg,
         "' != 'auto' else ('frame' if '", source, "' == 'superlio' else 'odom')"])
@@ -211,6 +215,7 @@ def generate_launch_description():
         "super_livo_visual": common_visual,
         "time_offset": {"img_time_offset": offset},
         "split": {"frame_topic": frame_topic,
+                  "vio_frame_topic": vio_frame_topic,
                   "image_topic": LaunchConfiguration("image_topic"),
                   "imu_topic": LaunchConfiguration("imu_topic"),
                   "factor_topic": factor_topic,
@@ -250,7 +255,10 @@ def generate_launch_description():
                                "rgb_camera_scale": rgb_camera_scale,
                                "rgb_undistort": rgb_undistort,
                                "rgb_voxel_size": rgb_voxel_size,
-                               "rgb_max_depth_m": rgb_max_depth_m},
+                               "rgb_max_depth_m": rgb_max_depth_m,
+                               "rgb_native_world": rgb_native_world,
+                               "rgb_color_crop_ratio": rgb_color_crop_ratio,
+                               "rgb_min_pixel_margin": rgb_min_pixel_margin},
                      "time_offset": {"img_time_offset": rgb_image_offset}}],
         output="screen")
     vio = TimerAction(period=3.0, actions=[Node(
@@ -258,6 +266,10 @@ def generate_launch_description():
         condition=IfCondition(run_fl2_vio),
         parameters=[cfg, cam, split_cfg, extra_overrides,
                     {"split": {"frame_topic": frame_topic,
+                               "vio_frame_topic": vio_frame_topic,
+                               "vio_preserve_scan_geometry": ParameterValue(
+                                   LaunchConfiguration("vio_preserve_scan_geometry"),
+                                   value_type=bool),
                                "image_time_topic": image_time_topic,
                                "factor_topic": factor_topic,
                                "rgb_dense_cloud_topic": rgb_dense_cloud_topic,
@@ -274,6 +286,19 @@ def generate_launch_description():
             description="A/B/C image capture offset; empty=0.1 for superlio, "
                         "same as img_time_offset for fl2/ros"),
         DeclareLaunchArgument("frame_topic", default_value="/lio/fl2/frame"),
+        DeclareLaunchArgument("vio_frame_topic", default_value="",
+                              description="Optional lightweight LioFrame topic "
+                                          "for fl2_vio_node only; empty=frame_topic"),
+        DeclareLaunchArgument("vio_preserve_scan_geometry", default_value="true",
+                              description="Reuse old points at their original scan "
+                                          "pose instead of moving them to image time"),
+        DeclareLaunchArgument("point_record_dir", default_value="",
+                              description="Optional in-process C++ LioFrame XYZ/body "
+                                          "diagnostic capture directory"),
+        DeclareLaunchArgument("lio_points_stride", default_value="2",
+                              description="Record every Nth LioFrame when point_record_dir is set"),
+        DeclareLaunchArgument("state_stage_csv", default_value="",
+                              description="Optional fixed-ring LIO/visual state stage CSV"),
         DeclareLaunchArgument("image_topic", default_value="/left_camera/image"),
         DeclareLaunchArgument("imu_topic", default_value="/livox/imu"),
         DeclareLaunchArgument("camera_intrinsic_yaml", default_value=""),
@@ -389,12 +414,17 @@ def generate_launch_description():
         DeclareLaunchArgument("rgb_undistort", default_value="true",
                               description="Undistort images with the OpenCV K/D before "
                                           "pinhole projection; false reproduces raw FL2"),
-        DeclareLaunchArgument("rgb_voxel_size", default_value="0.02",
+        DeclareLaunchArgument("rgb_voxel_size", default_value="0.0",
                               description="World voxel size; 0 keeps every accepted "
                                           "projected observation without merging"),
         DeclareLaunchArgument("rgb_max_depth_m", default_value="80.0",
                               description="Maximum camera depth; 0 removes the far "
                                           "limit while retaining z>0 and image bounds"),
+        DeclareLaunchArgument("rgb_native_world", default_value="false",
+                              description="Project unchanged world XYZ with the "
+                                          "image-time pose, matching native FL2"),
+        DeclareLaunchArgument("rgb_color_crop_ratio", default_value="1.0"),
+        DeclareLaunchArgument("rgb_min_pixel_margin", default_value="1"),
         OpaqueFunction(function=validate_composition,
                        args=[source, visual, inject, enable_fl2_vio,
                              fl2_b_inject_arg, rgb_pcd_path,
@@ -425,6 +455,12 @@ def generate_launch_description():
                                          parity_native_image_input, value_type=bool)},
                           "split": {"vio_update_en": False,
                                     "frame_topic": frame_topic,
+                                    "vio_frame_topic": vio_frame_topic,
+                                    "point_record_dir": LaunchConfiguration("point_record_dir"),
+                                    "point_record_stride": ParameterValue(
+                                        LaunchConfiguration("lio_points_stride"),
+                                        value_type=int),
+                                    "state_stage_csv": LaunchConfiguration("state_stage_csv"),
                                     "image_time_topic": image_time_topic,
                                     "fl2_b_inject": fl2_inject,
                                     "factor_topic": factor_topic,

@@ -29,6 +29,8 @@ find_package(livox_ros_driver2 QUIET)
 
 add_library(fast_livo_split_types
   src/message_conversion.cpp
+  src/diagnostic_point_recorder.cpp
+  src/state_stage_recorder.cpp
 )
 target_include_directories(fast_livo_split_types PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -183,6 +185,15 @@ if(BUILD_TESTING)
   add_executable(test_vio_match tests/test_vio_match.cpp)
   target_link_libraries(test_vio_match fast_livo_split_types Eigen3::Eigen)
   add_test(NAME test_vio_match COMMAND test_vio_match)
+
+  add_executable(test_diagnostic_point_recorder tests/test_diagnostic_point_recorder.cpp)
+  target_link_libraries(test_diagnostic_point_recorder fast_livo_split_types)
+  ament_target_dependencies(test_diagnostic_point_recorder fast_livo_split_msgs)
+  add_test(NAME test_diagnostic_point_recorder COMMAND test_diagnostic_point_recorder)
+
+  add_executable(test_state_stage_recorder tests/test_state_stage_recorder.cpp)
+  target_link_libraries(test_state_stage_recorder fast_livo_split_types)
+  add_test(NAME test_state_stage_recorder COMMAND test_state_stage_recorder)
 
   if(fast_livo_FOUND AND cv_bridge_FOUND)
     add_executable(test_vio_parity_codec tests/test_vio_parity_codec.cpp)

@@ -30,19 +30,27 @@ inline Eigen::Isometry3d cameraFromImuExtrinsic(
   return T_cl * T_il.inverse();
 }
 
-// Deterministic voxel accumulator for colored world points. The key is the
-// integer voxel coordinate; the first valid observation wins, while later
-// observations may update the color through a running average.
+// Colored world-point accumulator. With voxel_size > 0 the key is the integer
+// voxel coordinate, the first valid observation wins, and later observations
+// may update the color through a running average. With voxel_size == 0 every
+// accepted observation is appended unchanged and no spatial merging occurs.
 class RgbMapAccumulator {
  public:
   struct RgbMapOptions {
     // voxel_size > 0 merges by world voxel; 0 keeps every accepted projected
     // observation (including repeated points across scans). max_depth_m <= 0
     // disables the maximum-depth gate; the positive camera-z check remains.
-    double voxel_size = 0.02;
+    // Zero is the delivery default: preserve every accepted observation.
+    double voxel_size = 0.0;
     double max_depth_m = 80.0;
     int min_pixel_margin = 1;
     bool average_colors = true;
+    // true: preserve each scan's original world XYZ and project with the
+    // image-time T_wi_vio, matching native publish_frame_world(). false keeps
+    // the legacy color-only behavior (T_wi_vio also moves output geometry and
+    // projection remains in the scan camera frame).
+    bool native_world = false;
+    double color_crop_ratio = 1.0;
   };
 
   RgbMapAccumulator() = default;
@@ -100,11 +108,18 @@ class RgbMapAccumulator {
       }
       if (!p_l.allFinite()) continue;
       const Eigen::Vector3d p_i = T_il * p_l;
-      const Eigen::Vector3d p_w = R_wi_vio * p_i + t_wi_vio;
+      Eigen::Vector3d p_w = R_wi_vio * p_i + t_wi_vio;
+      Eigen::Vector3d p_c = R_ci_ * p_i + P_ci_;
+      if (options_.native_world) {
+        // Native FL2 colors unchanged world points with the image-time pose.
+        // Do not move XYZ to that pose or project in the scan camera frame.
+        if (!points_world[i].allFinite()) continue;
+        p_w = points_world[i];
+        const Eigen::Vector3d p_image_i =
+            T_wi_vio.linear().transpose() * (p_w - t_wi_vio);
+        p_c = R_ci_ * p_image_i + P_ci_;
+      }
       if (!p_w.allFinite()) continue;
-
-      // Camera convention: p_c = R_ci * p_i + P_ci.
-      const Eigen::Vector3d p_c = R_ci_ * p_i + P_ci_;
       if (!p_c.allFinite() || p_c.z() <= 0.1 ||
           (options_.max_depth_m > 0.0 && p_c.z() > options_.max_depth_m)) {
         continue;
@@ -132,6 +147,14 @@ class RgbMapAccumulator {
       if (u < margin || v < margin ||
           u > width_ - 1 - margin || v > height_ - 1 - margin) {
         continue;
+      }
+      if (options_.color_crop_ratio < 1.0) {
+        const double roi_hw = 0.5 * width_ * options_.color_crop_ratio;
+        const double roi_hh = 0.5 * height_ * options_.color_crop_ratio;
+        if (u < 0.5 * width_ - roi_hw || u > 0.5 * width_ + roi_hw ||
+            v < 0.5 * height_ - roi_hh || v > 0.5 * height_ + roi_hh) {
+          continue;
+        }
       }
       const int u0 = static_cast<int>(std::floor(u));
       const int v0 = static_cast<int>(std::floor(v));
