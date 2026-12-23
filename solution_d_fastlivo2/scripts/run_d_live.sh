@@ -1,1 +1,1 @@
-../../third_party/FAST-LIVO2-ROS2/scripts/run_d_live.sh
+../../third_party/paper_ports/fl2/scripts/run_d_live.sh

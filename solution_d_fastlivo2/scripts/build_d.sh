@@ -1,1 +1,1 @@
-../../third_party/FAST-LIVO2-ROS2/scripts/build_d.sh
+../../third_party/paper_ports/fl2/scripts/build_d.sh

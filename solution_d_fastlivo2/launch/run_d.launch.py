@@ -1,1 +1,1 @@
-../../third_party/FAST-LIVO2-ROS2/launch/mapping_mid360_hik.launch.py
+../../third_party/paper_ports/fl2/launch/mapping_mid360_hik.launch.py

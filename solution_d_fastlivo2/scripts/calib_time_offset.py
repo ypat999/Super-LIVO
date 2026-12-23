@@ -1,1 +1,1 @@
-../../third_party/FAST-LIVO2-ROS2/scripts/calib_time_offset.py
+../../third_party/paper_ports/fl2/scripts/calib_time_offset.py
