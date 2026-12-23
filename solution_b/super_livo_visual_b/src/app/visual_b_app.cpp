@@ -18,6 +18,7 @@
 
 #include <cv_bridge/cv_bridge.h>
 #include <opencv2/calib3d.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <pcl/io/pcd_io.h>
 #include <pcl/kdtree/kdtree_flann.h>
@@ -37,6 +38,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -2205,6 +2207,46 @@ class BLiteLIO : public LI2Sup::SuperLIO {
         std::max(1, param<int>(node, "visual_lite.association_map_stride", 3));
     association_max_map_points_ = static_cast<std::size_t>(std::max(
         1000, param<int>(node, "visual_lite.association_max_map_points", 60000)));
+    // 深度聚类/时间连续性/法向门控的 3D 关联选项（默认关闭，保持旧行为）。
+    association_depth_aware_ =
+        param<bool>(node, "visual_lite.association_depth_aware", false);
+    association_radius_px_ =
+        std::max(2.0, param<double>(node, "visual_lite.association_radius_px",
+                                    6.0));
+    association_depth_cluster_tol_m_ =
+        std::max(0.002, param<double>(
+                            node, "visual_lite.association_depth_cluster_tol_m",
+                            0.02));
+    association_depth_max_spread_m_ =
+        std::max(0.005, param<double>(
+                            node, "visual_lite.association_depth_max_spread_m",
+                            0.06));
+    association_depth_min_points_ =
+        std::max(1, param<int>(node, "visual_lite.association_depth_min_points",
+                               2));
+    association_temporal_depth_tol_m_ =
+        std::max(0.01, param<double>(
+                           node, "visual_lite.association_temporal_depth_tol_m",
+                           0.10));
+    association_require_temporal_ =
+        param<bool>(node, "visual_lite.association_require_temporal", false);
+    association_prefer_front_ =
+        param<bool>(node, "visual_lite.association_prefer_front", true);
+    association_normal_gating_ =
+        param<bool>(node, "visual_lite.association_normal_gating", false);
+    association_normal_radius_px_ =
+        std::max(6.0, param<double>(node,
+                                    "visual_lite.association_normal_radius_px",
+                                    15.0));
+    association_normal_min_cos_ =
+        std::clamp(param<double>(node,
+                                 "visual_lite.association_normal_min_cos", 0.8),
+                   0.0, 1.0);
+    association_normal_max_plane_ratio_ =
+        std::clamp(param<double>(
+                       node, "visual_lite.association_normal_max_plane_ratio",
+                       0.2),
+                   0.0, 1.0);
     voxel_use_host_pose_ =
         param<bool>(node, "visual_lite.voxel_use_host_pose", false);
     if ((voxel_patch_enabled_ || factor_pose_enabled_) && output_) {
@@ -2231,6 +2273,80 @@ class BLiteLIO : public LI2Sup::SuperLIO {
                "source_R_colmajor9,source_p3,color_R_colmajor9,color_p3,"
                "R_delta_colmajor9,t_delta3,inserted,map_entries\n"
             << std::setprecision(12);
+      }
+    }
+    // 诊断：逐帧导出 KLT 帧间匹配点与对应去畸变图像，供离线连线可视化。
+    // 默认关闭；开启后写入 <output_dir>/klt_debug/，不影响跟踪与 PCD。
+    dump_klt_matches_ = param<bool>(node, "visual_lite.dump_klt_matches", false);
+    if (dump_klt_matches_ && output_) {
+      klt_dump_dir_ = output_->dir / "klt_debug";
+      std::filesystem::create_directories(klt_dump_dir_ / "images");
+      klt_dump_stream_.open(klt_dump_dir_ / "klt_matches.csv",
+                            std::ios::out | std::ios::trunc);
+      if (klt_dump_stream_.is_open()) {
+        klt_dump_stream_
+            << "frame,image_id,prev_image_id,exposure_stamp,host_stamp,"
+               "track_id,anchor_id,age,quality,prev_u,prev_v,cur_u,cur_v\n"
+            << std::setprecision(9);
+      }
+    }
+    // 启动阶段在线估计图像与 LIO 轨迹之间的时间偏差：以名义曝光时间为基准，
+    // 用 KLT 当前像素与上一帧关联世界点投影的残差扫描标量偏移；有效帧足够后锁定。
+    temporal_bias_enabled_ =
+        param<bool>(node, "visual_lite.temporal_bias.enabled", true);
+    temporal_bias_min_frames_ = std::max(
+        4, param<int>(node, "visual_lite.temporal_bias.min_frames", 20));
+    temporal_bias_max_frames_ = std::max(
+        temporal_bias_min_frames_,
+        param<int>(node, "visual_lite.temporal_bias.max_frames", 40));
+    temporal_bias_max_wait_frames_ = std::max(
+        temporal_bias_max_frames_,
+        param<int>(node, "visual_lite.temporal_bias.max_wait_frames", 200));
+    temporal_bias_min_tracks_ = std::max(
+        4, param<int>(node, "visual_lite.temporal_bias.min_tracks", 25));
+    temporal_bias_min_flow_px_ = param<double>(
+        node, "visual_lite.temporal_bias.min_flow_px", 0.8);
+    temporal_bias_min_curve_range_px_ = param<double>(
+        node, "visual_lite.temporal_bias.min_curve_range_px", 0.10);
+    temporal_bias_min_improvement_px_ = param<double>(
+        node, "visual_lite.temporal_bias.min_improvement_px", 0.05);
+    temporal_bias_max_best_residual_px_ = std::max(
+        0.5, param<double>(node, "visual_lite.temporal_bias.max_best_residual_px",
+                           3.0));
+    temporal_bias_min_ms_ = param<double>(
+        node, "visual_lite.temporal_bias.search_min_ms", -15.0);
+    temporal_bias_max_ms_ = param<double>(
+        node, "visual_lite.temporal_bias.search_max_ms", 25.0);
+    temporal_bias_step_ms_ = std::max(
+        0.25, param<double>(node, "visual_lite.temporal_bias.search_step_ms", 1.0));
+    temporal_bias_max_stability_ms_ = param<double>(
+        node, "visual_lite.temporal_bias.max_stability_ms", 2.5);
+    max_pose_extrapolation_s_ = std::max(
+        0.0, param<double>(node, "visual_lite.temporal_bias.max_pose_extrapolation_s",
+                           0.04));
+    pose_extrapolation_enabled_ =
+        param<bool>(node, "visual_lite.temporal_bias.extrapolate_pose", true);
+    if (!temporal_bias_enabled_) pose_extrapolation_enabled_ = false;
+    temporal_bias_grid_.clear();
+    if (temporal_bias_max_ms_ > temporal_bias_min_ms_) {
+      for (double ms = temporal_bias_min_ms_;
+           ms <= temporal_bias_max_ms_ + 1e-6; ms += temporal_bias_step_ms_) {
+        temporal_bias_grid_.push_back(ms * 1e-3);
+      }
+    }
+    if (temporal_bias_grid_.size() < 3) {
+      temporal_bias_enabled_ = false;
+    }
+    if (temporal_bias_enabled_ && output_) {
+      temporal_bias_stream_.open(output_->dir / "temporal_bias.csv",
+                                 std::ios::out | std::ios::trunc);
+      if (temporal_bias_stream_.is_open()) {
+        temporal_bias_stream_
+            << "frame,image_id,header_stamp,host_stamp,accepted,reason,"
+               "n_pairs,median_flow_px,frame_best_dt_ms,frame_best_res_px,"
+               "frame_zero_res_px,curve_range_px,aggregate_best_dt_ms,"
+               "aggregate_improvement_px,applied_bias_ms,locked\n"
+            << std::setprecision(9);
       }
     }
   }
@@ -2276,6 +2392,35 @@ class BLiteLIO : public LI2Sup::SuperLIO {
     if (mode_ == "disabled") return;
     auto state = eskf()->GetSysState();
     const double host_stamp = state.timestamp;
+    extrap_base_R_ = state.R.R_.cast<double>();
+    extrap_base_p_ = state.p.cast<double>();
+    extrap_base_v_ = state.v.cast<double>();
+    extrap_base_time_ = state.timestamp;
+    extrap_omega_.setZero();
+    {
+      const auto& pstates = currentPropagationStates();
+      if (!pstates.empty()) {
+        const auto& last = pstates.back();
+        extrap_base_time_ = last.time;
+        extrap_base_R_ = last.R.cast<double>();
+        extrap_base_p_ = last.p.cast<double>();
+        if (pstates.size() >= 2) {
+          const auto& prev = pstates[pstates.size() - 2];
+          const double dt = last.time - prev.time;
+          if (dt > 1e-9) {
+            const Eigen::Matrix3d R_last = last.R.cast<double>();
+            const Eigen::Matrix3d R_prev = prev.R.cast<double>();
+            const Eigen::AngleAxisd delta_R(R_last * R_prev.transpose());
+            if (std::abs(delta_R.angle()) > 1e-12) {
+              extrap_omega_ = delta_R.axis() * (delta_R.angle() / dt);
+            }
+            extrap_base_v_ =
+                (last.p.cast<double>() - prev.p.cast<double>()) / dt;
+          }
+        }
+      }
+    }
+    extrap_context_valid_ = true;
     const std::uint64_t epoch = mapEpoch();
     const RuntimeVelocityState pre_visual = frame_runtime_enabled_
         ? readRuntimeVelocityState(*eskf(), true) : RuntimeVelocityState{};
@@ -2327,6 +2472,10 @@ class BLiteLIO : public LI2Sup::SuperLIO {
       claim_wait = frontend_->queueStats().last_claim_wait_s;
     }
     if (image.id == last_processed_image_id_) {
+      if (temporal_bias_locked_) {
+        image.exposure_stamp =
+            image.header_stamp + image_offset_ + temporal_bias_s_;
+      }
       superlivo_b::VisualUpdateResult empty;
       empty.lio_frame = currentFrameNumber();
       BodyPose duplicate_source;
@@ -2359,6 +2508,10 @@ class BLiteLIO : public LI2Sup::SuperLIO {
       return;
     }
     last_processed_image_id_ = image.id;
+    if (temporal_bias_locked_) {
+      image.exposure_stamp =
+          image.header_stamp + image_offset_ + temporal_bias_s_;
+    }
 
     BodyPose host{state.R.R_.cast<double>(), state.p.cast<double>()};
     std::unordered_map<std::uint64_t, cv::Point2f> predicted_uv;
@@ -2421,7 +2574,33 @@ class BLiteLIO : public LI2Sup::SuperLIO {
     std::string frontend_status;
     const auto tracks =
         frontend_->track(image, frontend_status, predicted_uv);
-    prev_track_world_.clear();
+    updateTemporalBias(image, tracks, host, host_stamp);
+    if (temporal_bias_locked_) {
+      image.exposure_stamp =
+          image.header_stamp + image_offset_ + temporal_bias_s_;
+    }
+    if (dump_klt_matches_ && klt_dump_stream_.is_open()) {
+      for (const auto& track : tracks) {
+        if (!track.has_previous_uv) continue;
+        klt_dump_stream_ << currentFrameNumber() << "," << image.id << ","
+                         << last_klt_dump_image_id_ << ","
+                         << image.exposure_stamp << "," << host_stamp << ","
+                         << track.track_id << "," << track.anchor_id << ","
+                         << track.age << "," << track.quality << ","
+                         << track.previous_uv.x << "," << track.previous_uv.y
+                         << "," << track.uv.x << "," << track.uv.y << "\n";
+      }
+      if (!image.rgb.empty()) {
+        cv::Mat bgr;
+        cv::cvtColor(image.rgb, bgr, cv::COLOR_RGB2BGR);
+        char name[64];
+        std::snprintf(name, sizeof(name), "img_%08llu.jpg",
+                      static_cast<unsigned long long>(image.id));
+        cv::imwrite((klt_dump_dir_ / "images" / name).string(), bgr,
+                    {cv::IMWRITE_JPEG_QUALITY, 92});
+      }
+      last_klt_dump_image_id_ = image.id;
+    }
     prev_track_uv_.clear();
     BodyPose source;
     double source_error = 0.0;
@@ -2486,8 +2665,8 @@ class BLiteLIO : public LI2Sup::SuperLIO {
     set.image_id = image.id;
     set.lio_frame = currentFrameNumber();
     set.map_epoch = epoch;
-    set.time = {image.header_stamp, image_offset_, image.exposure_stamp,
-                source_stamp, host_stamp};
+    set.time = {image.header_stamp, image_offset_ + temporal_bias_s_,
+                image.exposure_stamp, source_stamp, host_stamp};
     set.extrinsic = extrinsic_;
     set.intrinsics = intrinsics_;
     set.has_relative_motion = true;
@@ -2753,73 +2932,298 @@ class BLiteLIO : public LI2Sup::SuperLIO {
         matched_world[obs.observation_id] = obs.p_w;
       }
     } else if (cloud && !cloud->empty()) {
-      // Match KLT pixels to projections of current scan points. The associated
-      // LiDAR point only supplies depth; the world point is placed on the
-      // tracked pixel's camera ray so that the template center and the 3D
-      // anchor are consistent (no lateral projection offset).
-      std::vector<std::optional<ReprojectionObservation>> best_per_track(
-          tracks.size());
-      std::vector<double> best_distance(tracks.size(), 6.0);
-      for (std::size_t point_index = 0; point_index < cloud->size();
-           point_index += static_cast<std::size_t>(observation_stride_)) {
-        const auto& p = cloud->points[point_index];
-        if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
-            !std::isfinite(p.z)) {
-          continue;
-        }
-        const Eigen::Vector3d p_b(p.x, p.y, p.z);
-        // scan_undistort_full_ is already deskewed to the scan-end/host body
-        // frame. Its fixed world point uses the host posterior; only the
-        // projection source pose moves to image time.
-        const Eigen::Vector3d p_w =
-            superlivo_b::deskewedBodyPointToWorld(host, p_b);
-        const auto projection = superlivo_b::projectWorldPoint(
-            source, extrinsic_, p_w, intrinsics_, options_.min_depth, 0);
-        if (!projection.valid) continue;
+      if (!association_depth_aware_) {
+        // Match KLT pixels to projections of current scan points. The associated
+        // LiDAR point only supplies depth; the world point is placed on the
+        // tracked pixel's camera ray so that the template center and the 3D
+        // anchor are consistent (no lateral projection offset).
+        std::vector<std::optional<ReprojectionObservation>> best_per_track(
+            tracks.size());
+        std::vector<double> best_distance(tracks.size(), 6.0);
+        for (std::size_t point_index = 0; point_index < cloud->size();
+             point_index += static_cast<std::size_t>(observation_stride_)) {
+          const auto& p = cloud->points[point_index];
+          if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
+              !std::isfinite(p.z)) {
+            continue;
+          }
+          const Eigen::Vector3d p_b(p.x, p.y, p.z);
+          // scan_undistort_full_ is already deskewed to the scan-end/host body
+          // frame. Its fixed world point uses the host posterior; only the
+          // projection source pose moves to image time.
+          const Eigen::Vector3d p_w =
+              superlivo_b::deskewedBodyPointToWorld(host, p_b);
+          const auto projection = superlivo_b::projectWorldPoint(
+              source, extrinsic_, p_w, intrinsics_, options_.min_depth, 0);
+          if (!projection.valid) continue;
 
-        std::size_t best_track = tracks.size();
-        double nearest_distance = 6.0;
-        for (std::size_t ti = 0; ti < tracks.size(); ++ti) {
-          const double distance =
-              (projection.uv -
-               Eigen::Vector2d(tracks[ti].uv.x, tracks[ti].uv.y))
-                  .norm();
-          if (distance < nearest_distance) {
-            nearest_distance = distance;
-            best_track = ti;
+          std::size_t best_track = tracks.size();
+          double nearest_distance = 6.0;
+          for (std::size_t ti = 0; ti < tracks.size(); ++ti) {
+            const double distance =
+                (projection.uv -
+                 Eigen::Vector2d(tracks[ti].uv.x, tracks[ti].uv.y))
+                    .norm();
+            if (distance < nearest_distance) {
+              nearest_distance = distance;
+              best_track = ti;
+            }
+          }
+          if (best_track == tracks.size()) continue;
+          const auto& track = tracks[best_track];
+          ReprojectionObservation obs;
+          obs.p_w = pixel_ray_point(
+              source, Eigen::Vector2d(track.uv.x, track.uv.y), p_w);
+          obs.uv_observed = {track.uv.x, track.uv.y};
+          obs.anchor_id = track.anchor_id;
+          obs.observation_id = track.track_id;
+          obs.map_epoch = epoch;
+          obs.map_covariance_declared = true;
+          obs.sigma_world =
+              map_sigma_m_ * map_sigma_m_ * Eigen::Matrix3d::Identity();
+          obs.sigma_track_px = track_sigma_px_;
+          obs.sigma_association_px = 0.5;
+          obs.quality = track.quality;
+          obs.anchor_source = 1;
+          if (!best_per_track[best_track].has_value() ||
+              nearest_distance < best_distance[best_track]) {
+            best_distance[best_track] = nearest_distance;
+            best_per_track[best_track] = obs;
           }
         }
-        if (best_track == tracks.size()) continue;
-        const auto& track = tracks[best_track];
-        ReprojectionObservation obs;
-        obs.p_w = pixel_ray_point(
-            source, Eigen::Vector2d(track.uv.x, track.uv.y), p_w);
-        obs.uv_observed = {track.uv.x, track.uv.y};
-        obs.anchor_id = track.anchor_id;
-        obs.observation_id = track.track_id;
-        obs.map_epoch = epoch;
-        obs.map_covariance_declared = true;
-        obs.sigma_world =
-            map_sigma_m_ * map_sigma_m_ * Eigen::Matrix3d::Identity();
-        obs.sigma_track_px = track_sigma_px_;
-        obs.sigma_association_px = 0.5;
-        obs.quality = track.quality;
-        obs.anchor_source = 1;
-        if (!best_per_track[best_track].has_value() ||
-            nearest_distance < best_distance[best_track]) {
-          best_distance[best_track] = nearest_distance;
-          best_per_track[best_track] = obs;
+        for (std::size_t ti = 0; ti < best_per_track.size(); ++ti) {
+          if (!best_per_track[ti]) continue;
+          auto obs = *best_per_track[ti];
+          obs.quality = tracks[ti].quality;
+          set.observations.push_back(obs);
+          matched_world[obs.observation_id] =
+              voxel_anchor_ray_
+                  ? pixel_ray_point(source, obs.uv_observed, obs.p_w)
+                  : obs.p_w;
         }
-      }
-      for (std::size_t ti = 0; ti < best_per_track.size(); ++ti) {
-        if (!best_per_track[ti]) continue;
-        auto obs = *best_per_track[ti];
-        obs.quality = tracks[ti].quality;
-        set.observations.push_back(obs);
-        matched_world[obs.observation_id] =
-            voxel_anchor_ray_
-                ? pixel_ray_point(source, obs.uv_observed, obs.p_w)
-                : obs.p_w;
+      } else {
+        // 深度感知关联：对每个 KLT 像素收集投影邻域内的多个 LiDAR 点，
+        // 按深度聚类后结合上一帧预测深度/前表面/局部法向选择，避免在倾斜
+        // 视角下用单个最近 2D 点误选立体字侧面或背景深度。
+        struct AssocCandidate {
+          double depth{0.0};
+          double pixel_dist{0.0};
+          Eigen::Vector3d p_w{Eigen::Vector3d::Zero()};
+        };
+        struct AssocCluster {
+          std::vector<AssocCandidate> pts;
+          double median_depth{0.0};
+          double spread{0.0};
+          double min_dist{0.0};
+        };
+        const double assoc_radius = association_radius_px_;
+        std::vector<std::vector<AssocCandidate>> candidates(tracks.size());
+        std::vector<std::vector<AssocCandidate>> normal_candidates;
+        if (association_normal_gating_) normal_candidates.resize(tracks.size());
+        for (std::size_t point_index = 0; point_index < cloud->size();
+             point_index += static_cast<std::size_t>(observation_stride_)) {
+          const auto& p = cloud->points[point_index];
+          if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
+              !std::isfinite(p.z)) {
+            continue;
+          }
+          const Eigen::Vector3d p_b(p.x, p.y, p.z);
+          const Eigen::Vector3d p_w =
+              superlivo_b::deskewedBodyPointToWorld(host, p_b);
+          const auto projection = superlivo_b::projectWorldPoint(
+              source, extrinsic_, p_w, intrinsics_, options_.min_depth, 0);
+          if (!projection.valid) continue;
+          const double depth = projection.p_c.z();
+          if (!std::isfinite(depth)) continue;
+          for (std::size_t ti = 0; ti < tracks.size(); ++ti) {
+            const double distance =
+                (projection.uv -
+                 Eigen::Vector2d(tracks[ti].uv.x, tracks[ti].uv.y))
+                    .norm();
+            if (distance <= assoc_radius) {
+              candidates[ti].push_back({depth, distance, p_w});
+            }
+            if (association_normal_gating_ &&
+                distance <= association_normal_radius_px_) {
+              normal_candidates[ti].push_back({depth, distance, p_w});
+            }
+          }
+        }
+        const auto make_clusters =
+            [&](std::vector<AssocCandidate>& cand) {
+              std::vector<AssocCluster> clusters;
+              if (cand.empty()) return clusters;
+              std::sort(cand.begin(), cand.end(),
+                        [](const AssocCandidate& a, const AssocCandidate& b) {
+                          return a.depth < b.depth;
+                        });
+              std::size_t i = 0;
+              while (i < cand.size()) {
+                std::size_t j = i + 1;
+                while (j < cand.size() &&
+                       cand[j].depth - cand[j - 1].depth <=
+                           association_depth_cluster_tol_m_) {
+                  ++j;
+                }
+                AssocCluster cl;
+                cl.pts.assign(cand.begin() + static_cast<std::ptrdiff_t>(i),
+                              cand.begin() + static_cast<std::ptrdiff_t>(j));
+                cl.median_depth = cl.pts[cl.pts.size() / 2].depth;
+                cl.spread = cl.pts.back().depth - cl.pts.front().depth;
+                cl.min_dist = cl.pts.front().pixel_dist;
+                for (const auto& c : cl.pts) {
+                  cl.min_dist = std::min(cl.min_dist, c.pixel_dist);
+                }
+                clusters.push_back(std::move(cl));
+                i = j;
+              }
+              return clusters;
+            };
+        const auto plane_normal = [](const std::vector<AssocCandidate>& pts,
+                                     Eigen::Vector3d& normal,
+                                     double& ratio) -> bool {
+          if (pts.size() < 4) return false;
+          Eigen::Vector3d mean = Eigen::Vector3d::Zero();
+          for (const auto& c : pts) mean += c.p_w;
+          mean /= static_cast<double>(pts.size());
+          Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
+          for (const auto& c : pts) {
+            const Eigen::Vector3d d = c.p_w - mean;
+            cov += d * d.transpose();
+          }
+          Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(cov);
+          if (es.info() != Eigen::Success) return false;
+          const Eigen::Vector3d ev = es.eigenvalues();
+          if (!(ev(1) > 1e-10)) return false;
+          ratio = ev(0) / ev(1);
+          normal = es.eigenvectors().col(0);
+          if (!normal.allFinite() || normal.norm() < 1e-9) return false;
+          normal.normalize();
+          return true;
+        };
+        const Eigen::Matrix3d R_wc = source.R_wb * extrinsic_.R_bc;
+        const Eigen::Vector3d p_wc =
+            source.p_wb + source.R_wb * extrinsic_.t_bc;
+        for (std::size_t ti = 0; ti < tracks.size(); ++ti) {
+          const auto& track = tracks[ti];
+          auto clusters = make_clusters(candidates[ti]);
+          std::vector<AssocCluster> valid;
+          for (auto& cl : clusters) {
+            if (cl.pts.size() >=
+                    static_cast<std::size_t>(association_depth_min_points_) &&
+                cl.spread <= association_depth_max_spread_m_) {
+              valid.push_back(std::move(cl));
+            }
+          }
+          if (valid.empty()) continue;
+
+          bool has_prev = false;
+          double z_pred = 0.0;
+          const auto prev_it = prev_track_world_.find(track.track_id);
+          if (prev_it != prev_track_world_.end()) {
+            const Eigen::Vector3d p_c =
+                R_wc.transpose() * (prev_it->second - p_wc);
+            if (std::isfinite(p_c.z()) && p_c.z() > options_.min_depth) {
+              has_prev = true;
+              z_pred = p_c.z();
+            }
+          }
+          int chosen = -1;
+          if (has_prev) {
+            double best_diff = std::numeric_limits<double>::infinity();
+            for (std::size_t k = 0; k < valid.size(); ++k) {
+              const double diff =
+                  std::abs(valid[k].median_depth - z_pred);
+              if (diff < best_diff) {
+                best_diff = diff;
+                chosen = static_cast<int>(k);
+              }
+            }
+            if (best_diff > association_temporal_depth_tol_m_) chosen = -1;
+          }
+          if (chosen < 0) {
+            if (has_prev && association_require_temporal_) continue;
+            if (association_prefer_front_) {
+              double best_depth =
+                  std::numeric_limits<double>::infinity();
+              for (std::size_t k = 0; k < valid.size(); ++k) {
+                if (valid[k].median_depth < best_depth) {
+                  best_depth = valid[k].median_depth;
+                  chosen = static_cast<int>(k);
+                }
+              }
+            } else {
+              std::size_t best_count = 0;
+              double best_dist = std::numeric_limits<double>::infinity();
+              for (std::size_t k = 0; k < valid.size(); ++k) {
+                if (valid[k].pts.size() > best_count ||
+                    (valid[k].pts.size() == best_count &&
+                     valid[k].min_dist < best_dist)) {
+                  best_count = valid[k].pts.size();
+                  best_dist = valid[k].min_dist;
+                  chosen = static_cast<int>(k);
+                }
+              }
+            }
+          }
+          if (chosen < 0) continue;
+          const auto& sel = valid[static_cast<std::size_t>(chosen)];
+
+          if (association_normal_gating_) {
+            auto nclusters = make_clusters(normal_candidates[ti]);
+            int dom = -1;
+            std::size_t dom_count = 0;
+            for (std::size_t k = 0; k < nclusters.size(); ++k) {
+              if (nclusters[k].pts.size() > dom_count) {
+                dom_count = nclusters[k].pts.size();
+                dom = static_cast<int>(k);
+              }
+            }
+            Eigen::Vector3d n_sel = Eigen::Vector3d::Zero();
+            Eigen::Vector3d n_dom = Eigen::Vector3d::Zero();
+            double ratio_sel = 1.0;
+            double ratio_dom = 1.0;
+            const bool ok_sel = plane_normal(sel.pts, n_sel, ratio_sel);
+            const bool ok_dom =
+                dom >= 0 &&
+                plane_normal(nclusters[static_cast<std::size_t>(dom)].pts,
+                             n_dom, ratio_dom);
+            if (ok_sel && ok_dom &&
+                ratio_sel <= association_normal_max_plane_ratio_ &&
+                ratio_dom <= association_normal_max_plane_ratio_ &&
+                std::abs(n_sel.dot(n_dom)) <
+                    association_normal_min_cos_) {
+              continue;
+            }
+          }
+
+          std::size_t best_pt = 0;
+          for (std::size_t k = 1; k < sel.pts.size(); ++k) {
+            if (sel.pts[k].pixel_dist < sel.pts[best_pt].pixel_dist) {
+              best_pt = k;
+            }
+          }
+          const auto& cand = sel.pts[best_pt];
+          ReprojectionObservation obs;
+          obs.p_w = pixel_ray_point(
+              source, Eigen::Vector2d(track.uv.x, track.uv.y), cand.p_w);
+          obs.uv_observed = {track.uv.x, track.uv.y};
+          obs.anchor_id = track.anchor_id;
+          obs.observation_id = track.track_id;
+          obs.map_epoch = epoch;
+          obs.map_covariance_declared = true;
+          obs.sigma_world =
+              map_sigma_m_ * map_sigma_m_ * Eigen::Matrix3d::Identity();
+          obs.sigma_track_px = track_sigma_px_;
+          obs.sigma_association_px = 0.5;
+          obs.quality = track.quality;
+          obs.anchor_source = 1;
+          set.observations.push_back(obs);
+          matched_world[obs.observation_id] =
+              voxel_anchor_ray_
+                  ? pixel_ray_point(source, obs.uv_observed, obs.p_w)
+                  : obs.p_w;
+        }
       }
     }
 
@@ -3124,6 +3528,9 @@ class BLiteLIO : public LI2Sup::SuperLIO {
     }
     prev_source_R_ = source.R_wb;
     prev_source_p_ = source.p_wb;
+    prev_source_stamp_ = source_stamp;
+    prev_shift_v_ = extrap_base_v_;
+    prev_shift_omega_ = extrap_omega_;
     have_prev_source_pose_ = true;
     if (output_) {
       output_->photometric_candidates += result.photometric_candidate_patches;
@@ -3217,9 +3624,34 @@ class BLiteLIO : public LI2Sup::SuperLIO {
   }
 
  private:
-  bool interpolateSourcePose(double stamp, BodyPose& pose,
-                             double& queried_stamp, double& error,
-                             std::string& reason) {
+  static double medianVectorNorm(
+      const std::vector<Eigen::Vector2d>& values) {
+    if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
+    std::vector<double> xs;
+    std::vector<double> ys;
+    xs.reserve(values.size());
+    ys.reserve(values.size());
+    for (const auto& v : values) {
+      xs.push_back(v.x());
+      ys.push_back(v.y());
+    }
+    const double mx = medianOf(std::move(xs));
+    const double my = medianOf(std::move(ys));
+    return std::sqrt(mx * mx + my * my);
+  }
+
+  static double medianOf(std::vector<double> values) {
+    if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
+    const size_t mid = values.size() / 2;
+    std::nth_element(values.begin(), values.begin() + mid, values.end());
+    const double hi = values[mid];
+    if (values.size() % 2 == 1) return hi;
+    const double lo =
+        *std::max_element(values.begin(), values.begin() + mid);
+    return 0.5 * (lo + hi);
+  }
+
+  bool loadPoseSamples(std::string& reason) {
     const auto& states = currentPropagationStates();
     std::vector<superlivo_b::runtime::TimedPoseSample> samples;
     samples.reserve(states.size());
@@ -3230,9 +3662,33 @@ class BLiteLIO : public LI2Sup::SuperLIO {
       sample.p_wb = state.p.cast<double>();
       samples.push_back(sample);
     }
-    std::string load_reason;
-    if (!pose_buffer_.load(std::move(samples), load_reason)) {
-      reason = load_reason;
+    pose_front_time_ = samples.empty() ? 0.0 : samples.front().time;
+    pose_back_time_ = samples.empty() ? 0.0 : samples.back().time;
+    return pose_buffer_.load(std::move(samples), reason);
+  }
+
+  bool queryPoseFromLoaded(double stamp, BodyPose& pose,
+                           double& queried_stamp, double& error,
+                           std::string& reason) {
+    if (pose_extrapolation_enabled_ && extrap_context_valid_ &&
+        !currentPropagationStates().empty() &&
+        stamp > pose_back_time_ + 1e-9) {
+      const double dt = stamp - extrap_base_time_;
+      if (dt >= 0.0 && dt <= max_pose_extrapolation_s_ + 1e-9) {
+        Eigen::Matrix3d dR = Eigen::Matrix3d::Identity();
+        const double wnorm = extrap_omega_.norm();
+        if (wnorm > 1e-12) {
+          dR = Eigen::AngleAxisd(wnorm * dt, extrap_omega_ / wnorm)
+                   .toRotationMatrix();
+        }
+        pose.R_wb = dR * extrap_base_R_;
+        pose.p_wb = extrap_base_p_ + extrap_base_v_ * dt;
+        queried_stamp = stamp;
+        error = 0.0;
+        reason = "EXTRAPOLATED";
+        return true;
+      }
+      reason = "EXTRAPOLATION_OUT_OF_RANGE";
       return false;
     }
     const auto result = pose_buffer_.query(stamp);
@@ -3243,8 +3699,367 @@ class BLiteLIO : public LI2Sup::SuperLIO {
     return result.ok;
   }
 
+  void finalizeTemporalBias(double bias_s, const char* reason) {
+    temporal_bias_s_ = bias_s;
+    temporal_bias_locked_ = true;
+    std::fprintf(stderr,
+                 "[temporal_bias] locked bias=%.3fms reason=%s frames_seen=%d "
+                 "accepted=%zu\n",
+                 bias_s * 1e3, reason, temporal_bias_frames_seen_,
+                 temporal_bias_accepted_);
+    if (temporal_bias_stream_.is_open()) temporal_bias_stream_.flush();
+  }
+
+  void updateTemporalBias(const ImageFrame& image,
+                          const std::vector<superlivo_b::TrackedPixel>& tracks,
+                          const BodyPose& host, double host_stamp) {
+    if (!temporal_bias_enabled_ || temporal_bias_locked_) return;
+    ++temporal_bias_frames_seen_;
+
+    auto log_row = [&](bool accepted, const char* reason,
+                       std::size_t n_pairs, double median_flow_px,
+                       double frame_best_ms, double frame_best_res_px,
+                       double frame_zero_res_px, double curve_range_px,
+                       double aggregate_best_ms,
+                       double aggregate_improvement_px) {
+      if (!temporal_bias_stream_.is_open()) return;
+      const double applied_ms =
+          temporal_bias_locked_ ? temporal_bias_s_ * 1e3 : 0.0;
+      temporal_bias_stream_
+          << temporal_bias_frames_seen_ << ',' << image.id << ','
+          << image.header_stamp << ',' << host_stamp << ','
+          << (accepted ? 1 : 0) << ",\"" << reason << "\"," << n_pairs
+          << ',' << median_flow_px << ',' << frame_best_ms << ','
+          << frame_best_res_px << ',' << frame_zero_res_px << ','
+          << curve_range_px << ',' << aggregate_best_ms << ','
+          << aggregate_improvement_px << ',' << applied_ms << ','
+          << (temporal_bias_locked_ ? 1 : 0) << '\n';
+      temporal_bias_stream_.flush();
+    };
+
+    const auto reject = [&](const char* reason, std::size_t n_pairs,
+                            double median_flow_px, double best_ms = 0.0,
+                            double best_res = 0.0, double zero_res = 0.0,
+                            double range = 0.0, double agg_ms = 0.0,
+                            double agg_improvement = 0.0) {
+      if (temporal_bias_max_wait_frames_ > 0 &&
+          temporal_bias_frames_seen_ >= temporal_bias_max_wait_frames_) {
+        finalizeTemporalBias(0.0, "LOCKED_FALLBACK_MAX_WAIT");
+        log_row(false, "LOCKED_FALLBACK_MAX_WAIT", n_pairs, median_flow_px,
+                best_ms, best_res, zero_res, range, agg_ms,
+                agg_improvement);
+        return;
+      }
+      log_row(false, reason, n_pairs, median_flow_px, best_ms, best_res,
+              zero_res, range, agg_ms, agg_improvement);
+    };
+
+    if (!have_prev_source_pose_) {
+      reject("NO_PREV_SOURCE", 0,
+             std::numeric_limits<double>::quiet_NaN());
+      return;
+    }
+    const auto cloud = currentUndistortedBodyCloud();
+    if (!cloud || cloud->empty()) {
+      reject("NO_CLOUD", 0, std::numeric_limits<double>::quiet_NaN());
+      return;
+    }
+    struct Pair {
+      Eigen::Vector3d p_w;
+      Eigen::Vector2d flow_uv;
+    };
+    struct GridPoint {
+      double u;
+      double v;
+      Eigen::Vector3d p_w;
+    };
+    const double cell_px = 4.0;
+    const auto cellKey = [](int ix, int iy) -> std::int64_t {
+      return (static_cast<std::int64_t>(ix) << 32) |
+             static_cast<std::int64_t>(static_cast<std::uint32_t>(iy));
+    };
+    std::unordered_map<std::int64_t, std::vector<GridPoint>> grid;
+    const std::size_t cloud_step =
+        cloud->size() > 40000 ? cloud->size() / 40000 : 1;
+    grid.reserve(cloud->size() / cloud_step / 2 + 64);
+    const BodyPose prev_pose_nominal{prev_source_R_, prev_source_p_};
+    for (std::size_t i = 0; i < cloud->size(); i += cloud_step) {
+      const auto& p = cloud->points[i];
+      if (!std::isfinite(p.x) || !std::isfinite(p.y) ||
+          !std::isfinite(p.z)) {
+        continue;
+      }
+      const Eigen::Vector3d p_w = superlivo_b::deskewedBodyPointToWorld(
+          host, Eigen::Vector3d(p.x, p.y, p.z));
+      const auto projection = superlivo_b::projectWorldPoint(
+          prev_pose_nominal, extrinsic_, p_w, intrinsics_, options_.min_depth,
+          0);
+      if (!projection.valid) continue;
+      const int ix = static_cast<int>(
+          std::floor(projection.uv.x() / cell_px));
+      const int iy = static_cast<int>(
+          std::floor(projection.uv.y() / cell_px));
+      grid[cellKey(ix, iy)].push_back(
+          GridPoint{projection.uv.x(), projection.uv.y(), p_w});
+    }
+    std::vector<Pair> pairs;
+    std::vector<double> flows;
+    pairs.reserve(tracks.size());
+    flows.reserve(tracks.size());
+    for (const auto& track : tracks) {
+      if (!track.has_previous_uv) continue;
+      const double pu = track.previous_uv.x;
+      const double pv = track.previous_uv.y;
+      const int ix = static_cast<int>(std::floor(pu / cell_px));
+      const int iy = static_cast<int>(std::floor(pv / cell_px));
+      double best_dist_sq = 3.0 * 3.0;
+      const GridPoint* best_point = nullptr;
+      for (int dx = -1; dx <= 1; ++dx) {
+        for (int dy = -1; dy <= 1; ++dy) {
+          const auto it = grid.find(cellKey(ix + dx, iy + dy));
+          if (it == grid.end()) continue;
+          for (const auto& gp : it->second) {
+            const double du = gp.u - pu;
+            const double dv = gp.v - pv;
+            const double d2 = du * du + dv * dv;
+            if (d2 <= best_dist_sq) {
+              best_dist_sq = d2;
+              best_point = &gp;
+            }
+          }
+        }
+      }
+      if (!best_point) continue;
+      Pair pair;
+      pair.p_w = best_point->p_w;
+      pair.flow_uv = Eigen::Vector2d(
+          static_cast<double>(track.uv.x - track.previous_uv.x),
+          static_cast<double>(track.uv.y - track.previous_uv.y));
+      pairs.push_back(pair);
+      flows.push_back(pair.flow_uv.norm());
+    }
+    const double median_flow_px = medianOf(flows);
+    if (pairs.size() < static_cast<std::size_t>(temporal_bias_min_tracks_)) {
+      reject("TOO_FEW_TRACKS", pairs.size(), median_flow_px);
+      return;
+    }
+    if (!(median_flow_px >= temporal_bias_min_flow_px_)) {
+      reject("LOW_FLOW", pairs.size(), median_flow_px);
+      return;
+    }
+
+    std::string load_reason;
+    if (!loadPoseSamples(load_reason)) {
+      reject("NO_POSE_SAMPLES", pairs.size(), median_flow_px);
+      return;
+    }
+
+    const double nominal_exposure = image.header_stamp + image_offset_;
+    const std::size_t grid_size = temporal_bias_grid_.size();
+    std::vector<double> curve(grid_size,
+                              std::numeric_limits<double>::quiet_NaN());
+    const int zero_index = [&]() {
+      int idx = 0;
+      for (std::size_t i = 1; i < grid_size; ++i) {
+        if (std::abs(temporal_bias_grid_[i]) <
+            std::abs(temporal_bias_grid_[idx])) {
+          idx = static_cast<int>(i);
+        }
+      }
+      return idx;
+    }();
+    for (std::size_t c = 0; c < grid_size; ++c) {
+      const double delta = temporal_bias_grid_[c];
+      BodyPose pose;
+      double queried_stamp = 0.0;
+      double error = 0.0;
+      std::string reason;
+      if (!queryPoseFromLoaded(nominal_exposure + delta, pose,
+                               queried_stamp, error, reason)) {
+        continue;
+      }
+      BodyPose prev_pose_shifted;
+      double prev_queried_stamp = 0.0;
+      double prev_error = 0.0;
+      std::string prev_reason;
+      if (!queryPoseFromLoaded(prev_source_stamp_ + delta,
+                               prev_pose_shifted, prev_queried_stamp,
+                               prev_error, prev_reason)) {
+        const double prev_norm = prev_shift_omega_.norm();
+        Eigen::Matrix3d prev_dR = Eigen::Matrix3d::Identity();
+        if (prev_norm > 1e-12) {
+          prev_dR =
+              Eigen::AngleAxisd(prev_norm * delta,
+                                prev_shift_omega_ / prev_norm)
+                  .toRotationMatrix();
+        }
+        prev_pose_shifted.R_wb = prev_dR * prev_source_R_;
+        prev_pose_shifted.p_wb =
+            prev_source_p_ + prev_shift_v_ * delta;
+      }
+      std::vector<Eigen::Vector2d> residuals;
+      residuals.reserve(pairs.size());
+      for (const auto& pair : pairs) {
+        const auto prev_projection = superlivo_b::projectWorldPoint(
+            prev_pose_shifted, extrinsic_, pair.p_w, intrinsics_,
+            options_.min_depth, 0);
+        const auto cur_projection = superlivo_b::projectWorldPoint(
+            pose, extrinsic_, pair.p_w, intrinsics_, options_.min_depth, 0);
+        if (!prev_projection.valid || !cur_projection.valid) continue;
+        const Eigen::Vector2d projected_flow =
+            cur_projection.uv - prev_projection.uv;
+        residuals.push_back(projected_flow - pair.flow_uv);
+      }
+      if (residuals.size() <
+          static_cast<std::size_t>(temporal_bias_min_tracks_)) {
+        continue;
+      }
+      curve[c] = medianVectorNorm(residuals);
+    }
+
+    int best_idx = -1;
+    int min_idx = -1;
+    int max_idx = -1;
+    for (std::size_t c = 0; c < grid_size; ++c) {
+      if (!std::isfinite(curve[c])) continue;
+      if (best_idx < 0 || curve[c] < curve[best_idx]) {
+        best_idx = static_cast<int>(c);
+      }
+      if (min_idx < 0 || curve[c] < curve[min_idx]) {
+        min_idx = static_cast<int>(c);
+      }
+      if (max_idx < 0 || curve[c] > curve[max_idx]) {
+        max_idx = static_cast<int>(c);
+      }
+    }
+    if (best_idx < 0 || min_idx < 0 || max_idx < 0) {
+      reject("NO_VALID_CANDIDATES", pairs.size(), median_flow_px);
+      return;
+    }
+    const double best_res = curve[best_idx];
+    const double zero_res = std::isfinite(curve[zero_index])
+                                ? curve[zero_index]
+                                : std::numeric_limits<double>::quiet_NaN();
+    const double curve_range = curve[max_idx] - curve[min_idx];
+    const double frame_best_ms = temporal_bias_grid_[best_idx] * 1e3;
+    if (best_idx == 0 || best_idx == static_cast<int>(grid_size) - 1) {
+      reject("BEST_AT_SEARCH_BOUNDARY", pairs.size(), median_flow_px,
+             frame_best_ms, best_res, zero_res, curve_range);
+      return;
+    }
+    if (!(best_res <= temporal_bias_max_best_residual_px_)) {
+      reject("RESIDUAL_TOO_HIGH", pairs.size(), median_flow_px,
+             frame_best_ms, best_res, zero_res, curve_range);
+      return;
+    }
+    if (!(curve_range >= temporal_bias_min_curve_range_px_)) {
+      reject("FLAT_CURVE", pairs.size(), median_flow_px, frame_best_ms,
+             best_res, zero_res, curve_range);
+      return;
+    }
+
+    temporal_bias_curves_.push_back(curve);
+    ++temporal_bias_accepted_;
+    const std::size_t accepted_count = temporal_bias_curves_.size();
+    std::vector<double> aggregate(grid_size,
+                                  std::numeric_limits<double>::quiet_NaN());
+    int agg_best_idx = -1;
+    for (std::size_t c = 0; c < grid_size; ++c) {
+      std::vector<double> values;
+      values.reserve(accepted_count);
+      for (const auto& stored : temporal_bias_curves_) {
+        if (std::isfinite(stored[c])) values.push_back(stored[c]);
+      }
+      if (values.size() * 2 < accepted_count) continue;
+      aggregate[c] = medianOf(std::move(values));
+      if (agg_best_idx < 0 || aggregate[c] < aggregate[agg_best_idx]) {
+        agg_best_idx = static_cast<int>(c);
+      }
+    }
+    if (agg_best_idx < 0) {
+      reject("AGGREGATE_EMPTY", pairs.size(), median_flow_px, frame_best_ms,
+             best_res, zero_res, curve_range);
+      return;
+    }
+
+    double refined_ms = temporal_bias_grid_[agg_best_idx] * 1e3;
+    if (agg_best_idx > 0 &&
+        agg_best_idx < static_cast<int>(grid_size) - 1 &&
+        std::isfinite(aggregate[agg_best_idx - 1]) &&
+        std::isfinite(aggregate[agg_best_idx + 1])) {
+      const double y0 = aggregate[agg_best_idx - 1];
+      const double y1 = aggregate[agg_best_idx];
+      const double y2 = aggregate[agg_best_idx + 1];
+      const double denom = y0 - 2.0 * y1 + y2;
+      if (denom > 1e-12) {
+        const double offset = std::clamp(0.5 * (y0 - y2) / denom, -0.5, 0.5);
+        refined_ms += offset * temporal_bias_step_ms_;
+      }
+    }
+    const double agg_improvement =
+        std::isfinite(aggregate[zero_index])
+            ? aggregate[zero_index] - aggregate[agg_best_idx]
+            : 0.0;
+    temporal_bias_best_history_.push_back(refined_ms);
+    double stability_ms = 0.0;
+    bool stable = false;
+    if (temporal_bias_best_history_.size() >= 4) {
+      const std::size_t begin =
+          temporal_bias_best_history_.size() >
+                  static_cast<std::size_t>(temporal_bias_stability_window_)
+              ? temporal_bias_best_history_.size() -
+                    static_cast<std::size_t>(temporal_bias_stability_window_)
+              : 0;
+      double lo = temporal_bias_best_history_[begin];
+      double hi = lo;
+      for (std::size_t i = begin + 1; i < temporal_bias_best_history_.size();
+           ++i) {
+        lo = std::min(lo, temporal_bias_best_history_[i]);
+        hi = std::max(hi, temporal_bias_best_history_[i]);
+      }
+      stability_ms = hi - lo;
+      stable = stability_ms <= temporal_bias_max_stability_ms_;
+    }
+    const bool improved = agg_improvement >= temporal_bias_min_improvement_px_;
+    const bool interior =
+        agg_best_idx > 0 &&
+        agg_best_idx < static_cast<int>(grid_size) - 1;
+    const char* reason = "ACCEPT";
+    if (temporal_bias_accepted_ >=
+            static_cast<std::size_t>(temporal_bias_min_frames_) &&
+        improved && stable && interior) {
+      finalizeTemporalBias(refined_ms * 1e-3, "LOCKED_STABLE");
+      reason = "LOCKED_STABLE";
+    } else if (temporal_bias_accepted_ >=
+               static_cast<std::size_t>(temporal_bias_max_frames_)) {
+      if (improved && interior) {
+        finalizeTemporalBias(refined_ms * 1e-3, "LOCKED_MAX_FRAMES");
+        reason = "LOCKED_MAX_FRAMES";
+      } else {
+        finalizeTemporalBias(0.0, "LOCKED_FALLBACK_NO_IMPROVEMENT");
+        reason = "LOCKED_FALLBACK_NO_IMPROVEMENT";
+      }
+    }
+    log_row(true, reason, pairs.size(), median_flow_px, frame_best_ms,
+            best_res, zero_res, curve_range, refined_ms, agg_improvement);
+  }
+
+  bool interpolateSourcePose(double stamp, BodyPose& pose,
+                             double& queried_stamp, double& error,
+                             std::string& reason) {
+    std::string load_reason;
+    if (!loadPoseSamples(load_reason)) {
+      reason = load_reason;
+      return false;
+    }
+    return queryPoseFromLoaded(stamp, pose, queried_stamp, error, reason);
+  }
+
   RunOutput* output_{nullptr};
   std::string mode_{"off"};
+  double prev_source_stamp_{0.0};
+  Eigen::Vector3d prev_shift_v_{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d prev_shift_omega_{Eigen::Vector3d::Zero()};
   double image_offset_{0.1};
   double map_sigma_m_{0.06};
   int observation_stride_{1};
@@ -3266,6 +4081,38 @@ class BLiteLIO : public LI2Sup::SuperLIO {
   std::uint64_t propagation_dump_max_image_{1050};
   superlivo_b::runtime::ColorWorker* color_worker_{nullptr};
   superlivo_b::runtime::ExposurePoseBuffer pose_buffer_;
+  double pose_front_time_{0.0};
+  double pose_back_time_{0.0};
+  bool pose_extrapolation_enabled_{true};
+  double max_pose_extrapolation_s_{0.04};
+  bool extrap_context_valid_{false};
+  double extrap_base_time_{0.0};
+  Eigen::Matrix3d extrap_base_R_{Eigen::Matrix3d::Identity()};
+  Eigen::Vector3d extrap_base_p_{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d extrap_base_v_{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d extrap_omega_{Eigen::Vector3d::Zero()};
+  bool temporal_bias_enabled_{true};
+  bool temporal_bias_locked_{false};
+  double temporal_bias_s_{0.0};
+  int temporal_bias_min_frames_{20};
+  int temporal_bias_max_frames_{40};
+  int temporal_bias_max_wait_frames_{200};
+  int temporal_bias_min_tracks_{25};
+  double temporal_bias_min_flow_px_{0.8};
+  double temporal_bias_min_curve_range_px_{0.10};
+  double temporal_bias_min_improvement_px_{0.05};
+  double temporal_bias_max_best_residual_px_{3.0};
+  double temporal_bias_min_ms_{-15.0};
+  double temporal_bias_max_ms_{25.0};
+  double temporal_bias_step_ms_{1.0};
+  double temporal_bias_max_stability_ms_{2.5};
+  int temporal_bias_stability_window_{5};
+  std::vector<double> temporal_bias_grid_;
+  std::vector<std::vector<double>> temporal_bias_curves_;
+  std::vector<double> temporal_bias_best_history_;
+  int temporal_bias_frames_seen_{0};
+  std::size_t temporal_bias_accepted_{0};
+  std::ofstream temporal_bias_stream_;
   superlivo_b::runtime::VisualCommitPolicy commit_policy_;
   std::ofstream commit_policy_stream_;
   CameraIntrinsics intrinsics_;
@@ -3301,6 +4148,18 @@ class BLiteLIO : public LI2Sup::SuperLIO {
   int association_max_neighbors_{5};
   int association_map_stride_{3};
   std::size_t association_max_map_points_{60000};
+  bool association_depth_aware_{false};
+  double association_radius_px_{6.0};
+  double association_depth_cluster_tol_m_{0.02};
+  double association_depth_max_spread_m_{0.06};
+  int association_depth_min_points_{2};
+  double association_temporal_depth_tol_m_{0.10};
+  bool association_require_temporal_{false};
+  bool association_prefer_front_{true};
+  bool association_normal_gating_{false};
+  double association_normal_radius_px_{15.0};
+  double association_normal_min_cos_{0.8};
+  double association_normal_max_plane_ratio_{0.2};
   std::vector<Eigen::Vector3d> association_local_map_;
   bool voxel_use_host_pose_{false};
   bool have_last_host_{false};
@@ -3310,6 +4169,10 @@ class BLiteLIO : public LI2Sup::SuperLIO {
   std::ofstream voxel_trace_stream_;
   bool dump_voxel_pose_refinement_{false};
   std::ofstream voxel_refinement_stream_;
+  bool dump_klt_matches_{false};
+  std::filesystem::path klt_dump_dir_;
+  std::ofstream klt_dump_stream_;
+  std::uint64_t last_klt_dump_image_id_{0};
   superlivo_b::PatchMapBuildOptions patch_build_options_;
   bool photometric_enabled_{true};
   superlivo_b::PhotometricSplit photometric_split_;
