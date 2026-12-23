@@ -131,6 +131,28 @@
         img_time_offset: 0.1
 
         # ========================================================================
+        # 在线时间偏差估计（实验项，默认关闭；与 B 方案 temporal_bias 同口径）
+        #   开启后用 KLT 当前像素与上一帧关联世界点投影的残差扫描标量时间偏移，
+        #   有效帧足够后锁定并并入图像曝光时刻；输出 <pcd_save_dir>/temporal_bias.csv
+        # ========================================================================
+        temporal_bias.enabled: false
+        temporal_bias.min_frames: 20
+        temporal_bias.max_frames: 40
+        temporal_bias.max_wait_frames: 200
+        temporal_bias.min_tracks: 25
+        temporal_bias.min_flow_px: 0.8
+        temporal_bias.min_curve_range_px: 0.10
+        temporal_bias.min_improvement_px: 0.05
+        temporal_bias.max_best_residual_px: 3.0
+        temporal_bias.search_min_ms: -15.0
+        temporal_bias.search_max_ms: 25.0
+        temporal_bias.search_step_ms: 1.0
+        temporal_bias.max_stability_ms: 2.5
+        temporal_bias.stability_window: 5
+        temporal_bias.max_pose_extrapolation_s: 0.04
+        temporal_bias.extrapolate_pose: true
+
+        # ========================================================================
         # 前端 KltFrontend（对应 gpt §2.2）
         # ========================================================================
         # klt: PyrLK; dis: dense inverse-search flow sampled at feature coords.
@@ -155,6 +177,9 @@
         # Experimental image-level pairwise LK + sliding-window BA. This is
         # diagnostic-only and never replaces the current ESKF/LIO pose yet.
         window_ba.enabled: false
+        window_ba.apply_correction: false
+        window_ba.max_apply_rot_deg: 1.0
+        window_ba.max_apply_trans_m: 0.05
         window_ba.history_frames: 10
         window_ba.current_sigma_trans_m: 0.20
         window_ba.current_sigma_rot_deg: 2.0
@@ -172,6 +197,19 @@
         klt.fast_threshold: 20
         klt.quality_level: 0.01
         klt.lk_window: 21
+        # 实验项（默认关闭）：网格轮询补点与每帧新增上限。
+        klt.fast_grid_enable: false
+        klt.fast_grid_cols: 4
+        klt.fast_grid_rows: 4
+        klt.max_new_per_frame: 0
+        klt.joint_rgb_klt: false
+        klt.joint_lk_window: 31
+        klt.joint_lk_max_level: 3
+        klt.joint_b_channel: false
+        klt.max_lk_error: 0.0
+        klt.verify_enable: false
+        klt.verify_patch_radius: 3
+        klt.verify_lssd_threshold: 0.55
 
         # ========================================================================
         # 稀疏体素 patch 特征地图（生产默认启用）
@@ -183,6 +221,20 @@
         voxel_patch.enable: true
         voxel_patch.diagnostic: false
         voxel_patch.insert_use_refined_world: false
+        # 实验项（默认关闭）：复用已算出的 voxel patch 对应做 6DoF 位姿精修，
+        # 仅影响彩色/几何位姿缓存，不反馈 LIO/VIO 状态；默认关闭时行为不变。
+        voxel_patch.pose_refine.enable: false
+        voxel_patch.pose_refine.anchor_only: false
+        voxel_patch.pose_refine.smooth_tau_sec: 0.0
+        voxel_patch.pose_refine.min_matches: 8
+        voxel_patch.pose_refine.max_iterations: 4
+        voxel_patch.pose_refine.robust_px: 2.0
+        voxel_patch.pose_refine.max_rms_px: 6.0
+        voxel_patch.pose_refine.max_pos_m: 0.15
+        voxel_patch.pose_refine.max_rot_deg: 3.0
+        voxel_patch.pose_refine.prior_pos_sigma_m: 0.05
+        voxel_patch.pose_refine.prior_rot_sigma_deg: 1.0
+        voxel_patch.pose_refine.min_depth: 0.3
         voxel_patch.trace_csv: ""
         voxel_patch.voxel_size: 0.25
         voxel_patch.patch_half_size: 5
@@ -190,6 +242,9 @@
         voxel_patch.adaptive_search_m: 0.0
         voxel_patch.adaptive_search_min_px: 4
         voxel_patch.adaptive_search_max_px: 16
+        voxel_patch.normal_warp: false
+        voxel_patch.normal_warp_min_change: 0.0
+        voxel_patch.normal_gate_cos: 0.0
         voxel_patch.ncc_threshold: 0.75
         voxel_patch.peak_margin: 0.03
         voxel_patch.min_peak_separation: 4.0
@@ -204,16 +259,52 @@
         voxel_patch.enable_spatial_cull: true
         voxel_patch.spatial_cell_size: 8.0
         voxel_patch.pre_dedup_px: 3.0
+        voxel_patch.long_term_age_sec: 5.0
+        voxel_patch.long_term_only: false
+        voxel_patch.canonical_patch_enable: false
+        voxel_patch.canonical_patch_half_size: 8
+        voxel_patch.canonical_spacing_m: 0.015
+        voxel_patch.canonical_update_min_cos: 0.8
+        voxel_patch.canonical_update_cos_margin: 0.02
+        voxel_patch.canonical_update_max_anchor_dist: 0.06
+        voxel_patch.canonical_update_max_count: 4
+        voxel_patch.canonical_match_min_cos: 0.5
+        voxel_patch.canonical_match_fallback_raw: true
+        voxel_patch.canonical_match_prefer_raw: false
+        voxel_patch.canonical_match_pick_best: false
+        # 实验项（默认关闭）：多参考 canonical 模板 + 轻量遮挡检查。
+        voxel_patch.multi_ref_enable: false
+        voxel_patch.multi_ref_max: 2
+        voxel_patch.ref_occlusion_enable: false
+        voxel_patch.ref_occlusion_max_depth_ratio: 0.85
+        voxel_patch.ref_occlusion_radius_m: 0.08
 
         # ========================================================================
         # 深度关联 LidarDepthAssociation（对应 gpt §2.2）
         # ========================================================================
+        depth.normal_prior: false
+        depth.normal_voxel_size: 0.30
+        depth.normal_min_points: 8
+        depth.normal_planarity: 0.10
         depth.pixel_radius: 3
         depth.search_radius: 0.3
         depth.min_depth: 0.5
         depth.max_depth: 100.0
         depth.max_neighbors: 5
         depth.anchor_window: 5
+        # 实验项（默认关闭）：局部平面 ray-plane 深度恢复与平面质量协方差。
+        depth.ray_plane_enable: false
+        depth.ray_plane_min_neighbors: 3
+        depth.ray_plane_max_rms_m: 0.10
+        depth.ray_plane_min_cos: 0.15
+        depth.ray_plane_max_depth_delta_ratio: 0.25
+        depth.ray_plane_covariance_enable: false
+        depth.ray_plane_sigma_m: 0.03
+        # 实验项（默认关闭）：动态观测过滤（特征世界坐标速度门控）。
+        dynamic.filter_enable: false
+        dynamic.max_speed_mps: 1.5
+        dynamic.min_dt_sec: 0.05
+        dynamic.max_keep_sec: 2.0
 
         # ========================================================================
         # 重投影约束 ReprojectionConstraint
@@ -229,6 +320,8 @@
         reproj.sigma_pix: 1.5
         reproj.sigma_anchor: 0.05
         reproj.voxel_patch_variance_scale: 0.125
+        reproj.use_lidar_covariance: false
+        reproj.use_lidar_normal: false
 
         # ========================================================================
         # 退化门控 DegeneracyGate（对应 gpt §2.3）

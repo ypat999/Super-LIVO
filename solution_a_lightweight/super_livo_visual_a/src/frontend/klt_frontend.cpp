@@ -107,6 +107,57 @@ std::vector<cv::Point2f> KltFrontend::detect(const cv::Mat& gray, std::size_t bu
   return pts;
 }
 
+std::vector<cv::Point2f> KltFrontend::detectGrid(
+    const cv::Mat& gray, std::size_t budget,
+    const std::vector<FeatureObs>& tracked) const {
+  std::vector<cv::Point2f> pts;
+  if (budget == 0) return pts;
+  const cv::Rect roi = roiRect(gray);
+  const cv::Mat search = gray(roi);
+  const cv::Point2f offset(static_cast<float>(roi.x), static_cast<float>(roi.y));
+  const int cols = std::max(1, options_.fast_grid_cols);
+  const int rows = std::max(1, options_.fast_grid_rows);
+
+  std::vector<cv::KeyPoint> keypoints;
+  cv::FAST(search, keypoints, options_.fast_threshold, true);
+  std::sort(keypoints.begin(), keypoints.end(),
+            [](const cv::KeyPoint& a, const cv::KeyPoint& b) { return a.response > b.response; });
+  std::vector<std::vector<cv::Point2f>> buckets(static_cast<std::size_t>(cols * rows));
+  for (const auto& kp : keypoints) {
+    const int cx = std::clamp(static_cast<int>(kp.pt.x * cols / std::max(1, search.cols)), 0, cols - 1);
+    const int cy = std::clamp(static_cast<int>(kp.pt.y * rows / std::max(1, search.rows)), 0, rows - 1);
+    buckets[static_cast<std::size_t>(cy * cols + cx)].push_back(kp.pt + offset);
+  }
+  std::vector<cv::Point2f> existing;
+  existing.reserve(tracked.size());
+  for (const auto& obs : tracked) existing.emplace_back(obs.u, obs.v);
+  std::vector<std::size_t> cursor(buckets.size(), 0);
+  bool progress = true;
+  while (pts.size() < budget && progress) {
+    progress = false;
+    for (std::size_t b = 0; b < buckets.size() && pts.size() < budget; ++b) {
+      while (cursor[b] < buckets[b].size()) {
+        const cv::Point2f c = buckets[b][cursor[b]++];
+        bool ok = true;
+        for (const auto& p : existing) {
+          if (cv::norm(p - c) < options_.min_distance) { ok = false; break; }
+        }
+        if (ok) {
+          for (const auto& p : pts) {
+            if (cv::norm(p - c) < options_.min_distance) { ok = false; break; }
+          }
+        }
+        if (ok) {
+          pts.push_back(c);
+          progress = true;
+          break;
+        }
+      }
+    }
+  }
+  return pts;
+}
+
 bool KltFrontend::matchPatch(const cv::Mat& gray, const PatchTemplate& patch,
                              const cv::Point2f& predicted, const cv::Rect& roi,
                              cv::Point2f* matched, float* score) const {
@@ -205,13 +256,17 @@ bool KltFrontend::matchPatch(const cv::Mat& gray, const PatchTemplate& patch,
   return true;
 }
 
-TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
+TrackResult KltFrontend::process(const cv::Mat& image, double stamp,
+                                 const cv::Mat& color) {
   ++frame_index_;
   TrackResult result;
 
   // ---- 0. 统一成单通道灰度图 ----------------------------------------------
   cv::Mat gray;
-  if (image.channels() == 3) {
+  if (options_.joint_b_channel && color.type() == CV_8UC3) {
+    // 参考 B 的 klt_patch_channel=b：检测、patch 模板与 patch map 都用 B 通道。
+    cv::extractChannel(color, gray, 0);
+  } else if (image.channels() == 3) {
     cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
   } else {
     gray = image;
@@ -228,6 +283,22 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
 
   const int max_level = std::max(0, options_.pyramid_levels - 1);
   const cv::Size win(options_.lk_window, options_.lk_window);
+  // RGB 联合 KLT：仅相邻帧 PyrLK 使用彩色图，检测/模板仍用灰度。
+  const bool use_joint_rgb = options_.joint_rgb_klt &&
+                             !prev_color_.empty() &&
+                             prev_color_.type() == CV_8UC3 &&
+                             color.type() == CV_8UC3 &&
+                             prev_color_.size() == gray.size() &&
+                             color.size() == gray.size();
+  const cv::Mat& lk_prev = use_joint_rgb ? prev_color_ : prev_gray_;
+  const cv::Mat& lk_curr = use_joint_rgb ? color : gray;
+  const cv::Size lk_win = use_joint_rgb
+                              ? cv::Size(std::max(1, options_.joint_lk_window),
+                                         std::max(1, options_.joint_lk_window))
+                              : win;
+  const int lk_max_level = use_joint_rgb
+                               ? std::max(0, options_.joint_lk_max_level)
+                               : max_level;
 
   std::vector<FeatureObs> tracked;
   tracked.reserve(static_cast<std::size_t>(options_.max_features));
@@ -246,6 +317,7 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
     std::vector<cv::Point2f> next_pts;
     std::vector<uchar> status_forward;
     std::vector<uchar> status_backward;
+    std::vector<float> err_forward;
     std::vector<cv::Point2f> back_pts;
     cv::Mat dis_forward;
     cv::Mat dis_backward;
@@ -284,17 +356,16 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
         }
       }
     } else {
-      std::vector<float> err_forward;
-      cv::calcOpticalFlowPyrLK(prev_gray_, gray, prev_pts, next_pts,
-                               status_forward, err_forward, win, max_level);
+      cv::calcOpticalFlowPyrLK(lk_prev, lk_curr, prev_pts, next_pts,
+                               status_forward, err_forward, lk_win, lk_max_level);
       if (options_.use_backward_check) {
         std::vector<cv::Point2f> forward_pts = next_pts;
         for (std::size_t i = 0; i < forward_pts.size(); ++i) {
           if (!status_forward[i]) forward_pts[i] = prev_pts[i];
         }
         std::vector<float> err_backward;
-        cv::calcOpticalFlowPyrLK(gray, prev_gray_, forward_pts, back_pts,
-                                 status_backward, err_backward, win, max_level);
+        cv::calcOpticalFlowPyrLK(lk_curr, lk_prev, forward_pts, back_pts,
+                                 status_backward, err_backward, lk_win, lk_max_level);
       }
     }
 
@@ -305,6 +376,12 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
 
     for (std::size_t i = 0; i < prev_obs_.size(); ++i) {
       if (!status_forward[i]) {
+        ++result.lk_failed;
+        lost.push_back({i});
+        continue;
+      }
+      if (options_.max_lk_error > 0.0 && i < err_forward.size() &&
+          err_forward[i] > options_.max_lk_error) {
         ++result.lk_failed;
         lost.push_back({i});
         continue;
@@ -334,6 +411,36 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
         lost.push_back({i});
         continue;
       }
+      if (options_.verify_enable && options_.verify_patch_radius > 0 &&
+          !prev_gray_.empty()) {
+        const int r = options_.verify_patch_radius;
+        const cv::Rect prev_roi(
+            static_cast<int>(std::lround(prev_pts[i].x)) - r,
+            static_cast<int>(std::lround(prev_pts[i].y)) - r, 2 * r + 1, 2 * r + 1);
+        const cv::Rect curr_roi(
+            static_cast<int>(std::lround(p.x)) - r,
+            static_cast<int>(std::lround(p.y)) - r, 2 * r + 1, 2 * r + 1);
+        bool pass = prev_roi.x >= 0 && prev_roi.y >= 0 &&
+                    prev_roi.x + prev_roi.width <= prev_gray_.cols &&
+                    prev_roi.y + prev_roi.height <= prev_gray_.rows &&
+                    curr_roi.x >= 0 && curr_roi.y >= 0 &&
+                    curr_roi.x + curr_roi.width <= gray.cols &&
+                    curr_roi.y + curr_roi.height <= gray.rows;
+        if (pass) {
+          // 与 B 的单通道验证一致：相邻帧同位置 patch 的 TM_SQDIFF_NORMED。
+          cv::Mat score;
+          cv::matchTemplate(prev_gray_(prev_roi), gray(curr_roi), score,
+                            cv::TM_SQDIFF_NORMED);
+          pass = !score.empty() && std::isfinite(score.at<float>(0, 0)) &&
+                 score.at<float>(0, 0) <=
+                     static_cast<float>(options_.verify_lssd_threshold);
+        }
+        if (!pass) {
+          ++result.verify_rejected;
+          lost.push_back({i});
+          continue;
+        }
+      }
 
       FeatureObs obs;
       obs.id = prev_obs_[i].id;
@@ -342,6 +449,9 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
       obs.level = 0;
       obs.stamp = stamp;
       obs.track_age = prev_obs_[i].track_age + 1;
+      obs.prev_u = prev_pts[i].x;
+      obs.prev_v = prev_pts[i].y;
+      obs.has_prev_uv = true;
       tracked.push_back(obs);
       if (reconnect) {
         accepted_displacements.push_back(p - prev_pts[i]);
@@ -510,12 +620,17 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
   }
 
   // ---- 2. 补充新检测特征，保持特征数量 -----------------------------------
-  const std::size_t budget =
+  std::size_t budget =
       tracked.size() < static_cast<std::size_t>(options_.max_features)
           ? static_cast<std::size_t>(options_.max_features) - tracked.size()
           : 0;
+  if (options_.max_new_per_frame > 0 &&
+      budget > static_cast<std::size_t>(options_.max_new_per_frame)) {
+    budget = static_cast<std::size_t>(options_.max_new_per_frame);
+  }
   if (budget > 0) {
-    const auto fresh = detect(gray, budget);
+    const auto fresh = options_.fast_grid_enable ? detectGrid(gray, budget, tracked)
+                                                 : detect(gray, budget);
     for (const auto& c : fresh) {
       bool too_close = false;
       for (const auto& obs : tracked) {
@@ -614,6 +729,11 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
     while (image_history_.size() > max_history) image_history_.erase(image_history_.begin());
   }
   prev_gray_ = gray;
+  if (options_.joint_rgb_klt && color.type() == CV_8UC3) {
+    prev_color_ = color;
+  } else {
+    prev_color_.release();
+  }
   prev_obs_ = result.tracked;
 
   return result;
@@ -621,6 +741,7 @@ TrackResult KltFrontend::process(const cv::Mat& image, double stamp) {
 
 void KltFrontend::reset() {
   prev_gray_.release();
+  prev_color_.release();
   prev_obs_.clear();
   traces_.clear();
   patches_.clear();

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -40,6 +42,46 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
       node, visualParam("Rcl"), std::vector<double>{1, 0, 0, 0, 1, 0, 0, 0, 1});
   opt.Pcl = getOrDeclare<std::vector<double>>(node, visualParam("Pcl"), std::vector<double>{0, 0, 0});
   opt.img_time_offset = getOrDeclare<double>(node, visualParam("img_time_offset"), 0.1);
+
+  // ---- 在线时间偏差估计（实验项，默认关闭） ----
+  auto& tb = opt.temporal_bias;
+  tb.enabled = getOrDeclare<bool>(node, visualParam("temporal_bias.enabled"), false);
+  tb.min_frames = std::max(
+      4, getOrDeclare<int>(node, visualParam("temporal_bias.min_frames"), 20));
+  tb.max_frames = std::max(
+      tb.min_frames,
+      getOrDeclare<int>(node, visualParam("temporal_bias.max_frames"), 40));
+  tb.max_wait_frames = std::max(
+      tb.max_frames,
+      getOrDeclare<int>(node, visualParam("temporal_bias.max_wait_frames"), 200));
+  tb.min_tracks = std::max(
+      4, getOrDeclare<int>(node, visualParam("temporal_bias.min_tracks"), 25));
+  tb.min_flow_px =
+      getOrDeclare<double>(node, visualParam("temporal_bias.min_flow_px"), 0.8);
+  tb.min_curve_range_px = getOrDeclare<double>(
+      node, visualParam("temporal_bias.min_curve_range_px"), 0.10);
+  tb.min_improvement_px = getOrDeclare<double>(
+      node, visualParam("temporal_bias.min_improvement_px"), 0.05);
+  tb.max_best_residual_px = std::max(
+      0.5, getOrDeclare<double>(node, visualParam("temporal_bias.max_best_residual_px"),
+                                3.0));
+  tb.search_min_ms =
+      getOrDeclare<double>(node, visualParam("temporal_bias.search_min_ms"), -15.0);
+  tb.search_max_ms =
+      getOrDeclare<double>(node, visualParam("temporal_bias.search_max_ms"), 25.0);
+  tb.search_step_ms = std::max(
+      0.25, getOrDeclare<double>(node, visualParam("temporal_bias.search_step_ms"), 1.0));
+  tb.max_stability_ms = getOrDeclare<double>(
+      node, visualParam("temporal_bias.max_stability_ms"), 2.5);
+  tb.stability_window = std::max(
+      4, getOrDeclare<int>(node, visualParam("temporal_bias.stability_window"), 5));
+  tb.max_pose_extrapolation_s = std::max(
+      0.0, getOrDeclare<double>(node,
+                                visualParam("temporal_bias.max_pose_extrapolation_s"),
+                                0.04));
+  tb.extrapolate_pose = getOrDeclare<bool>(
+      node, visualParam("temporal_bias.extrapolate_pose"), true);
+  if (!tb.enabled) tb.extrapolate_pose = false;
 
   // ---- 运行档位 / 调试 / CPU 隔离 ----
   opt.runtime_mode = getOrDeclare<std::string>(node, visualParam("runtime.mode"), "production");
@@ -141,6 +183,12 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.klt.long_term_weight = getOrDeclare<double>(node, visualParam("klt.long_term_weight"), 0.5);
   opt.klt.max_features = getOrDeclare<int>(node, visualParam("klt.max_features"), 150);
   opt.window_ba.enabled = getOrDeclare<bool>(node, visualParam("window_ba.enabled"), false);
+  opt.window_ba_apply_correction =
+      getOrDeclare<bool>(node, visualParam("window_ba.apply_correction"), false);
+  opt.window_ba_max_apply_rot_deg =
+      getOrDeclare<double>(node, visualParam("window_ba.max_apply_rot_deg"), 1.0);
+  opt.window_ba_max_apply_trans_m =
+      getOrDeclare<double>(node, visualParam("window_ba.max_apply_trans_m"), 0.05);
   opt.window_ba.history_frames = getOrDeclare<int>(node, visualParam("window_ba.history_frames"), 10);
   opt.window_ba.current_prior_sigma_trans_m = getOrDeclare<double>(node, visualParam("window_ba.current_sigma_trans_m"), 0.20);
   opt.window_ba.current_prior_sigma_rot_deg = getOrDeclare<double>(node, visualParam("window_ba.current_sigma_rot_deg"), 2.0);
@@ -157,6 +205,31 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.klt.fast_threshold = getOrDeclare<int>(node, visualParam("klt.fast_threshold"), 20);
   opt.klt.quality_level = getOrDeclare<double>(node, visualParam("klt.quality_level"), 0.01);
   opt.klt.lk_window = getOrDeclare<int>(node, visualParam("klt.lk_window"), 21);
+  opt.klt.fast_grid_enable =
+      getOrDeclare<bool>(node, visualParam("klt.fast_grid_enable"), false);
+  opt.klt.fast_grid_cols =
+      getOrDeclare<int>(node, visualParam("klt.fast_grid_cols"), 4);
+  opt.klt.fast_grid_rows =
+      getOrDeclare<int>(node, visualParam("klt.fast_grid_rows"), 4);
+  opt.klt.max_new_per_frame =
+      getOrDeclare<int>(node, visualParam("klt.max_new_per_frame"), 0);
+  // 实验项（默认关闭）：相邻帧 PyrLK 使用 RGB 三通道联合跟踪。
+  opt.klt.joint_rgb_klt =
+      getOrDeclare<bool>(node, visualParam("klt.joint_rgb_klt"), false);
+  opt.klt.joint_lk_window =
+      getOrDeclare<int>(node, visualParam("klt.joint_lk_window"), 31);
+  opt.klt.joint_lk_max_level =
+      getOrDeclare<int>(node, visualParam("klt.joint_lk_max_level"), 3);
+  opt.klt.joint_b_channel =
+      getOrDeclare<bool>(node, visualParam("klt.joint_b_channel"), false);
+  opt.klt.max_lk_error =
+      getOrDeclare<double>(node, visualParam("klt.max_lk_error"), 0.0);
+  opt.klt.verify_enable =
+      getOrDeclare<bool>(node, visualParam("klt.verify_enable"), false);
+  opt.klt.verify_patch_radius =
+      getOrDeclare<int>(node, visualParam("klt.verify_patch_radius"), 3);
+  opt.klt.verify_lssd_threshold =
+      getOrDeclare<double>(node, visualParam("klt.verify_lssd_threshold"), 0.55);
   // 跟踪 ROI：只检测/保留图像中心 crop_ratio×宽高窗口内的特征（1.0=全幅）。
   // 与着色 ROI（color.crop_ratio）独立，可"中心跟踪 + 全图染色"。
   opt.klt.crop_ratio = getOrDeclare<double>(node, visualParam("klt.crop_ratio"), 1.0);
@@ -170,6 +243,38 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
       getOrDeclare<std::string>(node, visualParam("voxel_patch.trace_csv"), "");
   opt.voxel_patch_insert_use_refined_world = getOrDeclare<bool>(
       node, visualParam("voxel_patch.insert_use_refined_world"), false);
+  opt.voxel_patch_pose_refine_enable = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.pose_refine.enable"), false);
+  opt.voxel_patch_pose_refine_anchor_only = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.pose_refine.anchor_only"), false);
+  opt.voxel_patch_pose_refine_smooth_tau_sec = getOrDeclare<double>(
+      node, visualParam("voxel_patch.pose_refine.smooth_tau_sec"), 0.0);
+  auto& vpr = opt.voxel_patch_pose_refine;
+  vpr.min_matches = getOrDeclare<int>(
+      node, visualParam("voxel_patch.pose_refine.min_matches"), vpr.min_matches);
+  vpr.max_iterations = getOrDeclare<int>(
+      node, visualParam("voxel_patch.pose_refine.max_iterations"), vpr.max_iterations);
+  vpr.robust_px = getOrDeclare<double>(
+      node, visualParam("voxel_patch.pose_refine.robust_px"), vpr.robust_px);
+  vpr.max_rms_px = getOrDeclare<double>(
+      node, visualParam("voxel_patch.pose_refine.max_rms_px"), vpr.max_rms_px);
+  vpr.max_pos_m = getOrDeclare<double>(
+      node, visualParam("voxel_patch.pose_refine.max_pos_m"), vpr.max_pos_m);
+  vpr.max_rot_rad =
+      getOrDeclare<double>(node,
+                           visualParam("voxel_patch.pose_refine.max_rot_deg"),
+                           vpr.max_rot_rad * 180.0 / M_PI) *
+      M_PI / 180.0;
+  vpr.prior_pos_sigma_m = getOrDeclare<double>(
+      node, visualParam("voxel_patch.pose_refine.prior_pos_sigma_m"),
+      vpr.prior_pos_sigma_m);
+  vpr.prior_rot_sigma_rad =
+      getOrDeclare<double>(
+          node, visualParam("voxel_patch.pose_refine.prior_rot_sigma_deg"),
+          vpr.prior_rot_sigma_rad * 180.0 / M_PI) *
+      M_PI / 180.0;
+  vpr.min_depth = getOrDeclare<double>(
+      node, visualParam("voxel_patch.pose_refine.min_depth"), vpr.min_depth);
   auto& vp = opt.voxel_patch;
   vp.voxel_size = getOrDeclare<double>(node, visualParam("voxel_patch.voxel_size"), vp.voxel_size);
   vp.patch_half_size = getOrDeclare<int>(node, visualParam("voxel_patch.patch_half_size"), vp.patch_half_size);
@@ -180,6 +285,13 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
       node, visualParam("voxel_patch.adaptive_search_min_px"), vp.adaptive_search_min_px);
   vp.adaptive_search_max_px = getOrDeclare<int>(
       node, visualParam("voxel_patch.adaptive_search_max_px"), vp.adaptive_search_max_px);
+  vp.normal_warp = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.normal_warp"), vp.normal_warp);
+  vp.normal_gate_cos = getOrDeclare<double>(
+      node, visualParam("voxel_patch.normal_gate_cos"), vp.normal_gate_cos);
+  vp.normal_warp_min_change = getOrDeclare<double>(
+      node, visualParam("voxel_patch.normal_warp_min_change"),
+      vp.normal_warp_min_change);
   vp.ncc_threshold = getOrDeclare<double>(node, visualParam("voxel_patch.ncc_threshold"), vp.ncc_threshold);
   vp.peak_margin = getOrDeclare<double>(node, visualParam("voxel_patch.peak_margin"), vp.peak_margin);
   vp.min_peak_separation = getOrDeclare<double>(
@@ -203,6 +315,65 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
       node, visualParam("voxel_patch.spatial_cell_size"), vp.spatial_cell_size);
   vp.pre_dedup_px = getOrDeclare<double>(
       node, visualParam("voxel_patch.pre_dedup_px"), vp.pre_dedup_px);
+  vp.long_term_age_sec = getOrDeclare<double>(
+      node, visualParam("voxel_patch.long_term_age_sec"), vp.long_term_age_sec);
+  vp.long_term_only = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.long_term_only"), vp.long_term_only);
+  vp.canonical_patch_enable = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.canonical_patch_enable"),
+      vp.canonical_patch_enable);
+  vp.canonical_patch_half_size = getOrDeclare<int>(
+      node, visualParam("voxel_patch.canonical_patch_half_size"),
+      vp.canonical_patch_half_size);
+  vp.canonical_spacing_m = getOrDeclare<double>(
+      node, visualParam("voxel_patch.canonical_spacing_m"),
+      vp.canonical_spacing_m);
+  vp.canonical_update_min_cos = getOrDeclare<double>(
+      node, visualParam("voxel_patch.canonical_update_min_cos"),
+      vp.canonical_update_min_cos);
+  vp.canonical_update_cos_margin = getOrDeclare<double>(
+      node, visualParam("voxel_patch.canonical_update_cos_margin"),
+      vp.canonical_update_cos_margin);
+  vp.canonical_update_max_anchor_dist = getOrDeclare<double>(
+      node, visualParam("voxel_patch.canonical_update_max_anchor_dist"),
+      vp.canonical_update_max_anchor_dist);
+  vp.canonical_update_max_count = getOrDeclare<int>(
+      node, visualParam("voxel_patch.canonical_update_max_count"),
+      vp.canonical_update_max_count);
+  vp.canonical_match_min_cos = getOrDeclare<double>(
+      node, visualParam("voxel_patch.canonical_match_min_cos"),
+      vp.canonical_match_min_cos);
+  vp.canonical_match_fallback_raw = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.canonical_match_fallback_raw"),
+      vp.canonical_match_fallback_raw);
+  vp.canonical_match_prefer_raw = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.canonical_match_prefer_raw"),
+      vp.canonical_match_prefer_raw);
+  vp.canonical_match_pick_best = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.canonical_match_pick_best"),
+      vp.canonical_match_pick_best);
+  vp.multi_ref_enable = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.multi_ref_enable"), vp.multi_ref_enable);
+  vp.multi_ref_max = getOrDeclare<int>(
+      node, visualParam("voxel_patch.multi_ref_max"), vp.multi_ref_max);
+  vp.ref_occlusion_enable = getOrDeclare<bool>(
+      node, visualParam("voxel_patch.ref_occlusion_enable"), vp.ref_occlusion_enable);
+  vp.ref_occlusion_max_depth_ratio = getOrDeclare<double>(
+      node, visualParam("voxel_patch.ref_occlusion_max_depth_ratio"),
+      vp.ref_occlusion_max_depth_ratio);
+  vp.ref_occlusion_radius_m = getOrDeclare<double>(
+      node, visualParam("voxel_patch.ref_occlusion_radius_m"),
+      vp.ref_occlusion_radius_m);
+
+  // ---- FL2 normal_en 对应：LiDAR 体素平面法向先验 ----
+  opt.lidar_normal_prior = getOrDeclare<bool>(
+      node, visualParam("depth.normal_prior"), opt.lidar_normal_prior);
+  opt.lidar_normal_voxel_size = getOrDeclare<double>(
+      node, visualParam("depth.normal_voxel_size"), opt.lidar_normal_voxel_size);
+  opt.lidar_normal_min_points = getOrDeclare<int>(
+      node, visualParam("depth.normal_min_points"), opt.lidar_normal_min_points);
+  opt.lidar_normal_planarity = getOrDeclare<double>(
+      node, visualParam("depth.normal_planarity"), opt.lidar_normal_planarity);
 
   // ---- 深度关联 ----
   opt.depth.pixel_radius = getOrDeclare<int>(node, visualParam("depth.pixel_radius"), 3);
@@ -213,6 +384,28 @@ inline superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node
   opt.depth.anchor_window = getOrDeclare<int>(node, visualParam("depth.anchor_window"), 5);
   opt.depth.single_point_anchor =
       getOrDeclare<bool>(node, visualParam("depth.single_point_anchor"), false);
+  opt.dynamic_filter.enable =
+      getOrDeclare<bool>(node, visualParam("dynamic.filter_enable"), false);
+  opt.dynamic_filter.max_speed_mps =
+      getOrDeclare<double>(node, visualParam("dynamic.max_speed_mps"), 1.5);
+  opt.dynamic_filter.min_dt_sec =
+      getOrDeclare<double>(node, visualParam("dynamic.min_dt_sec"), 0.05);
+  opt.dynamic_filter.max_keep_sec =
+      getOrDeclare<double>(node, visualParam("dynamic.max_keep_sec"), 2.0);
+  opt.depth.ray_plane_enable =
+      getOrDeclare<bool>(node, visualParam("depth.ray_plane_enable"), false);
+  opt.depth.ray_plane_min_neighbors =
+      getOrDeclare<int>(node, visualParam("depth.ray_plane_min_neighbors"), 3);
+  opt.depth.ray_plane_max_rms_m =
+      getOrDeclare<double>(node, visualParam("depth.ray_plane_max_rms_m"), 0.10);
+  opt.depth.ray_plane_min_cos =
+      getOrDeclare<double>(node, visualParam("depth.ray_plane_min_cos"), 0.15);
+  opt.depth.ray_plane_max_depth_delta_ratio =
+      getOrDeclare<double>(node, visualParam("depth.ray_plane_max_depth_delta_ratio"), 0.25);
+  opt.depth.ray_plane_covariance_enable =
+      getOrDeclare<bool>(node, visualParam("depth.ray_plane_covariance_enable"), false);
+  opt.depth.ray_plane_sigma_m =
+      getOrDeclare<double>(node, visualParam("depth.ray_plane_sigma_m"), 0.03);
 
   // ---- 重投影 ----
   opt.reproj.huber_delta = getOrDeclare<double>(node, visualParam("reproj.huber_delta"), 1.0);

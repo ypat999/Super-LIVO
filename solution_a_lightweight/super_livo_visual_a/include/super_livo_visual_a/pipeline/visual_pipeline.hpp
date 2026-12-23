@@ -72,6 +72,35 @@ namespace superlivo_a {
 // ============================================================================
 
 /// 流水线配置（对应原 VisualANode::loadParameters() 的普通结构体版本）。
+struct DynamicFilterOptions {
+  bool enable{false};
+  double max_speed_mps{1.5};
+  double min_dt_sec{0.05};
+  double max_keep_sec{2.0};
+};
+
+/// 在线时间偏差（temporal bias）估计选项。默认关闭；开启后在启动阶段用
+/// KLT 当前像素与上一帧关联世界点投影的残差扫描标量时间偏移，有效帧足够后
+/// 锁定并把该偏移并入图像曝光时刻（header_stamp + img_time_offset + bias）。
+struct TemporalBiasOptions {
+  bool enabled{false};
+  int min_frames{20};
+  int max_frames{40};
+  int max_wait_frames{200};
+  int min_tracks{25};
+  double min_flow_px{0.8};
+  double min_curve_range_px{0.10};
+  double min_improvement_px{0.05};
+  double max_best_residual_px{3.0};
+  double search_min_ms{-15.0};
+  double search_max_ms{25.0};
+  double search_step_ms{1.0};
+  double max_stability_ms{2.5};
+  int stability_window{5};
+  double max_pose_extrapolation_s{0.04};
+  bool extrapolate_pose{true};
+};
+
 struct VisualPipelineOptions {
   // ---- 相机内参与畸变（scale 0.5 后） ----
   colorizer::CameraIntrinsics intrinsics;
@@ -97,6 +126,13 @@ struct VisualPipelineOptions {
   NavigationSafetyOptions navigation_safety;
   PersistentVisualAnchor::Options anchor;
   bool persistent_anchor_enabled{false};
+  DynamicFilterOptions dynamic_filter;
+  /// 在线时间偏差估计（默认关闭）。开启后输出 <pcd_save_dir>/temporal_bias.csv。
+  TemporalBiasOptions temporal_bias;
+  /// 实验项（默认关闭）：把短窗口 BA 的当前帧位姿修正限幅后用于本帧约束。
+  bool window_ba_apply_correction{false};
+  double window_ba_max_apply_rot_deg{1.0};
+  double window_ba_max_apply_trans_m{0.05};
   /// 稀疏体素 patch 特征地图（FL2 patch 思路的 KLT 稀疏版）。
   /// enable=false 时不创建地图、不产生额外耗时；diagnostic=true 时只做
   /// 投影/ZNCC 匹配与统计落盘，不把匹配结果并入重投影更新。
@@ -105,6 +141,22 @@ struct VisualPipelineOptions {
   bool voxel_patch_diagnostic{true};
   /// E19 对应项：新插入 patch 的世界坐标按当帧最终修正位姿锚定。
   bool voxel_patch_insert_use_refined_world{false};
+  /// B 方案 voxel_pose_refiner 对应项：仅对彩色/几何位姿缓存做 6DoF patch
+  /// 精修（不反馈 LIO/VIO 状态）。默认关闭。
+  bool voxel_patch_pose_refine_enable{false};
+  /// true: 精修位姿只用于 E19 新 patch 锚点，不改变 dense 几何/彩色/发布位姿。
+  bool voxel_patch_pose_refine_anchor_only{false};
+  /// >0: 对精修 delta 做一阶低通（时间常数秒），抑制逐帧抖动；0 关闭。
+  double voxel_patch_pose_refine_smooth_tau_sec{0.0};
+  VoxelPoseRefineOptions voxel_patch_pose_refine;
+  /// FL2 normal_en 对应：由世界系 LiDAR 点云按体素拟合平面法向，注入
+  /// sweep/local_map 点，供 depth_association/reproject/voxel_patch 使用。
+  bool lidar_normal_prior{false};
+  double lidar_normal_voxel_size{0.30};
+  int lidar_normal_min_points{8};
+  double lidar_normal_planarity{0.10};
+  int lidar_normal_max_points_per_voxel{200};
+  std::size_t lidar_normal_max_voxels{500000};
   /// Optional per-visual-frame voxel patch diagnostics CSV; empty disables it.
   std::string voxel_patch_trace_csv;
   colorizer::ColorizerPipeline::Options colorizer;
@@ -558,14 +610,14 @@ class VisualPipeline {
   void handleDegeneracy(const superlivo_common::DegeneracySignature& sig);
 
   // ---- 主流程 ----
-  void processVisualFrame(const cv::Mat& gray, double stamp);
+  void processVisualFrame(const cv::Mat& gray, const cv::Mat& color, double stamp);
   void finishSyncVisualCommit(std::uint64_t token, bool candidate,
                               const FactorSnapshot* snapshot,
                               const std::string& reason);
   /// production/color-only 的轻量彩色位姿路径：只做跟踪、深度绑定和可选的
   /// 独立相机修正；不计算定位约束，也不发布/修改 LIO 轨迹。
   /// 返回 false 仅表示曝光时刻 LIO 尚未覆盖，调用方可短期缓存后重试。
-  bool processColorPoseFrame(const cv::Mat& gray, double stamp,
+  bool processColorPoseFrame(const cv::Mat& gray, const cv::Mat& color, double stamp,
                              const TrackResult* reused_track = nullptr);
   bool processSurfColorPoseFrame(const cv::Mat& gray, double stamp);
   struct SurfMapPoint {
@@ -578,6 +630,7 @@ class VisualPipeline {
   struct PendingColorPose {
     TrackResult track;
     cv::Mat gray;
+    cv::Mat color;
     double stamp{0.0};
     std::chrono::steady_clock::time_point queued_at;
   };
@@ -586,6 +639,7 @@ class VisualPipeline {
 
   struct PendingVisualImage {
     cv::Mat gray;
+    cv::Mat color;
     double stamp{0.0};
     std::chrono::steady_clock::time_point queued_at;
   };
@@ -692,6 +746,40 @@ class VisualPipeline {
                         bool clamp_future = false) const;
   bool camPoseAtStampColor(const ColorSnapshot& snap, double stamp,
                            Eigen::Matrix4d& T_wl) const;
+
+  // ---- 在线时间偏差估计（仅工作线程访问；host 点云由 submitBodyCloud 写入） ----
+  /// 当前有效图像时间偏移 = img_time_offset +（已锁定时）temporal_bias。
+  double effectiveImgTimeOffset() const;
+  /// 用 pose_cache_ 插值查询 T_wl；未来时刻在允许范围内用末尾两采样外推。
+  bool queryTemporalPose(double stamp, Eigen::Matrix4d& T_wl) const;
+  /// 把世界点投影到相机像素（与深度关联/着色同一投影约定）。
+  bool projectTemporalPoint(const Eigen::Matrix4d& T_wl,
+                            const Eigen::Vector3d& p_w, Eigen::Vector2d& uv) const;
+  /// 每帧前端跟踪后调用：扫描标量时间偏移，有效帧足够后锁定。
+  void updateTemporalBias(const TrackResult& track, double header_stamp,
+                          double host_stamp);
+  void finalizeTemporalBias(double bias_s, const char* reason);
+  /// 更新上一帧 source 位姿/外推上下文（供下一帧时间偏差估计使用）。
+  void updatePrevSourcePose(const Eigen::Matrix4d& T_wl, double stamp);
+  std::ofstream temporal_bias_stream_;
+  int temporal_bias_frames_seen_{0};
+  std::size_t temporal_bias_accepted_{0};
+  std::atomic<bool> temporal_bias_locked_{false};
+  std::atomic<double> temporal_bias_s_{0.0};
+  std::uint64_t temporal_bias_image_id_{0};
+  std::vector<double> temporal_bias_grid_;
+  std::vector<std::vector<double>> temporal_bias_curves_;
+  std::vector<double> temporal_bias_best_history_;
+  bool have_prev_source_pose_{false};
+  double prev_source_stamp_{0.0};
+  Eigen::Matrix4d prev_source_T_wl_{Eigen::Matrix4d::Identity()};
+  Eigen::Vector3d prev_shift_v_{Eigen::Vector3d::Zero()};
+  Eigen::Vector3d prev_shift_omega_{Eigen::Vector3d::Zero()};
+  mutable std::mutex temporal_host_mutex_;
+  std::vector<Eigen::Vector3f> temporal_host_points_;
+  Eigen::Matrix4d temporal_host_T_wl_{Eigen::Matrix4d::Identity()};
+  double temporal_host_stamp_{0.0};
+  bool temporal_host_valid_{false};
 
   // ---- 辅助 ----
   cv::Mat rectifyBgr(const cv::Mat& bgr) const;
@@ -980,6 +1068,22 @@ class VisualPipeline {
   std::vector<colorizer::PoseSample> tum_color_poses_;
   std::vector<LidarWorldPoint> local_map_;
   std::vector<LidarWorldPoint> sweep_;
+  struct FeatureWorldHistory {
+    double stamp{0.0};
+    Eigen::Vector3d p_world{Eigen::Vector3d::Zero()};
+  };
+  std::unordered_map<int, FeatureWorldHistory> feature_world_history_;
+  // FL2 normal_en 对应：世界系体素平面累积，用于给 LiDAR 点提供法向先验。
+  struct NormalVoxel {
+    Eigen::Vector3d sum{Eigen::Vector3d::Zero()};
+    Eigen::Matrix3d sum_xx{Eigen::Matrix3d::Zero()};
+    int count{0};
+    bool has_normal{false};
+    Eigen::Vector3d normal{Eigen::Vector3d::Zero()};
+  };
+  std::unordered_map<std::uint64_t, NormalVoxel> normal_voxels_;
+  void updateLidarNormalVoxels(const std::vector<LidarWorldPoint>& points);
+  std::uint64_t normalVoxelKey(const Eigen::Vector3d& p) const;
 
   // ---- 视觉修正状态 ----
   Eigen::Matrix4d pose_offset_{Eigen::Matrix4d::Identity()};
@@ -988,6 +1092,12 @@ class VisualPipeline {
   std::vector<colorizer::PoseSample> own_pose_cache_;
   /// 与 LIO 原始样本解耦的修正量历史；T_corrected = T_delta * T_lio。
   std::vector<colorizer::PoseSample> correction_cache_;
+  /// 彩色/几何专用修正量历史（相对原始 LIO）；仅 pose_refine 开启时写入。
+  std::vector<colorizer::PoseSample> color_refine_delta_cache_;
+  bool refine_smooth_init_{false};
+  double refine_smooth_last_stamp_{-1.0};
+  Eigen::Matrix3d refine_smooth_R_{Eigen::Matrix3d::Identity()};
+  Eigen::Vector3d refine_smooth_t_{Eigen::Vector3d::Zero()};
   /// 回灌模式当前绝对修正量 T_corrected = reinject_delta_ * T_lio（限幅、可泄漏）。
   Eigen::Matrix4d reinject_delta_{Eigen::Matrix4d::Identity()};
   double last_reinject_stamp_{-1.0};

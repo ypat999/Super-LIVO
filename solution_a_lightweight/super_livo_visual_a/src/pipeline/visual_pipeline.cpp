@@ -92,6 +92,33 @@ Eigen::Matrix4d clampCorrection(const Eigen::Matrix4d& T_delta, double max_pos_m
   return out;
 }
 
+/// 中位数（与 B 方案 temporal bias 同口径）。
+double medianOf(std::vector<double> values) {
+  if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
+  const std::size_t mid = values.size() / 2;
+  std::nth_element(values.begin(), values.begin() + mid, values.end());
+  const double hi = values[mid];
+  if (values.size() % 2 == 1) return hi;
+  const double lo = *std::max_element(values.begin(), values.begin() + mid);
+  return 0.5 * (lo + hi);
+}
+
+/// 向量残差的中位模：x/y 分别取中位后再求模。
+double medianVectorNorm(const std::vector<Eigen::Vector2d>& values) {
+  if (values.empty()) return std::numeric_limits<double>::quiet_NaN();
+  std::vector<double> xs;
+  std::vector<double> ys;
+  xs.reserve(values.size());
+  ys.reserve(values.size());
+  for (const auto& v : values) {
+    xs.push_back(v.x());
+    ys.push_back(v.y());
+  }
+  const double mx = medianOf(std::move(xs));
+  const double my = medianOf(std::move(ys));
+  return std::sqrt(mx * mx + my * my);
+}
+
 }  // namespace
 
 // ============================================================================
@@ -222,6 +249,39 @@ VisualPipeline::VisualPipeline(const VisualPipelineOptions& options) : opt_(opti
             (opt_.voxel_patch_diagnostic ? "诊断模式，不参与位姿更新"
                                          : "匹配结果并入重投影更新") +
             "）");
+  }
+
+  // ---- 在线时间偏差估计（实验项，默认关闭） ----
+  if (opt_.temporal_bias.enabled) {
+    temporal_bias_grid_.clear();
+    if (opt_.temporal_bias.search_max_ms > opt_.temporal_bias.search_min_ms) {
+      for (double ms = opt_.temporal_bias.search_min_ms;
+           ms <= opt_.temporal_bias.search_max_ms + 1e-6;
+           ms += opt_.temporal_bias.search_step_ms) {
+        temporal_bias_grid_.push_back(ms * 1e-3);
+      }
+    }
+    if (temporal_bias_grid_.size() < 3) {
+      opt_.temporal_bias.enabled = false;
+      log(LogLevel::kWarn, "temporal_bias 搜索网格点数 <3，已禁用");
+    } else {
+      std::error_code ec;
+      std::filesystem::create_directories(opt_.pcd_save_dir, ec);
+      const std::string path =
+          (std::filesystem::path(opt_.pcd_save_dir) / "temporal_bias.csv").string();
+      temporal_bias_stream_.open(path, std::ios::out | std::ios::trunc);
+      if (temporal_bias_stream_.is_open()) {
+        temporal_bias_stream_
+            << "frame,image_id,header_stamp,host_stamp,accepted,reason,"
+               "n_pairs,median_flow_px,frame_best_dt_ms,frame_best_res_px,"
+               "frame_zero_res_px,curve_range_px,aggregate_best_dt_ms,"
+               "aggregate_improvement_px,applied_bias_ms,locked\n"
+            << std::setprecision(9);
+        log(LogLevel::kInfo, "temporal_bias 输出: " + path);
+      } else {
+        log(LogLevel::kWarn, "无法打开 temporal_bias CSV: " + path);
+      }
+    }
   }
 
   // ---- 彩色流水线（着色线程每帧按当前相机位姿重建，只读配置，线程安全） ----
@@ -664,6 +724,25 @@ void VisualPipeline::submitLidarWorldPoints(
 void VisualPipeline::submitBodyCloud(std::vector<Eigen::Vector3f> points_lidar,
                                      double stamp,
                                      const Eigen::Matrix4d* scan_T_wl) {
+  // 在线时间偏差估计需要最近一帧 dense body cloud 及其 host 位姿。
+  if (opt_.temporal_bias.enabled && scan_T_wl != nullptr &&
+      scan_T_wl->allFinite() && !points_lidar.empty()) {
+    const std::size_t step =
+        points_lidar.size() > 40000 ? points_lidar.size() / 40000 : 1;
+    std::vector<Eigen::Vector3f> sampled;
+    sampled.reserve(points_lidar.size() / step + 1);
+    for (std::size_t i = 0; i < points_lidar.size(); i += step) {
+      const auto& p = points_lidar[i];
+      if (std::isfinite(p.x()) && std::isfinite(p.y()) && std::isfinite(p.z())) {
+        sampled.push_back(p);
+      }
+    }
+    std::lock_guard<std::mutex> lk(temporal_host_mutex_);
+    temporal_host_points_ = std::move(sampled);
+    temporal_host_T_wl_ = *scan_T_wl;
+    temporal_host_stamp_ = stamp;
+    temporal_host_valid_ = true;
+  }
   if (!opt_.color_output_enabled) {
     return;
   }
@@ -1584,7 +1663,7 @@ void VisualPipeline::handleImage(const cv::Mat& bgr, double stamp,
     if (sync_T_wl_lio != nullptr) sync_worker_T_wl_lio_ = *sync_T_wl_lio;
     cv::Mat gray;
     cv::cvtColor(rectified, gray, cv::COLOR_BGR2GRAY);
-    processVisualFrame(gray, stamp);
+    processVisualFrame(gray, rectified, stamp);
     sync_worker_active_ = false;
     sync_worker_token_ = 0;
     return;
@@ -1595,18 +1674,18 @@ void VisualPipeline::handleImage(const cv::Mat& bgr, double stamp,
       cv::Mat gray;
       cv::cvtColor(rectified, gray, cv::COLOR_BGR2GRAY);
       const bool surf = opt_.color_feature_backend == "surf";
-      TrackResult track = surf ? TrackResult{} : frontend_->process(gray, stamp);
+      TrackResult track = surf ? TrackResult{} : frontend_->process(gray, stamp, rectified);
       // 只要旧帧仍在等待，就把新帧排在其后，避免 LIO 空洞时新观测越过旧帧
       // 更新同一特征的固定锚点与参考 patch。
       const bool handled = pending_color_poses_.empty() &&
                            (surf ? processSurfColorPoseFrame(gray, stamp)
-                                 : processColorPoseFrame(gray, stamp, &track));
+                                 : processColorPoseFrame(gray, rectified, stamp, &track));
       if (!handled) {
         if (pending_color_poses_.size() >= 12) {
           pending_color_poses_.pop_front();  // 仅丢弃实验修正，不影响彩色帧
         }
         pending_color_poses_.push_back(
-            PendingColorPose{std::move(track), gray, stamp,
+            PendingColorPose{std::move(track), gray, rectified, stamp,
                              std::chrono::steady_clock::now()});
       }
     }
@@ -1628,7 +1707,7 @@ void VisualPipeline::handleImage(const cv::Mat& bgr, double stamp,
 
   drainPendingVisualImages();
   if (opt_.use_exposure_pose && opt_.wait_future_pose_s > 0.0) {
-    const double exposure_stamp = stamp + img_time_offset_.load();
+    const double exposure_stamp = stamp + effectiveImgTimeOffset();
     const double future_gap = exposure_stamp - last_odom_stamp_;
     const bool exposure_uncovered = opt_.require_exact_exposure_pose
                                         ? future_gap > 0.0
@@ -1637,15 +1716,15 @@ void VisualPipeline::handleImage(const cv::Mat& bgr, double stamp,
       if (pending_visual_images_.size() >= opt_.max_pending_visual_images) {
         auto old = std::move(pending_visual_images_.front());
         pending_visual_images_.pop_front();
-        processVisualFrame(old.gray, old.stamp);
+        processVisualFrame(old.gray, old.color, old.stamp);
       }
       pending_visual_images_.push_back(PendingVisualImage{
-          std::move(gray), stamp, std::chrono::steady_clock::now()});
+          std::move(gray), rectified, stamp, std::chrono::steady_clock::now()});
       return;
     }
   }
 
-  processVisualFrame(gray, stamp);
+  processVisualFrame(gray, rectified, stamp);
 }
 
 void VisualPipeline::drainPendingVisualImages() {
@@ -1653,7 +1732,7 @@ void VisualPipeline::drainPendingVisualImages() {
   const auto now = std::chrono::steady_clock::now();
   while (!pending_visual_images_.empty()) {
     auto& front = pending_visual_images_.front();
-    const double exposure_stamp = front.stamp + img_time_offset_.load();
+    const double exposure_stamp = front.stamp + effectiveImgTimeOffset();
     const double future_gap = exposure_stamp - last_odom_stamp_;
     const double waited =
         std::chrono::duration<double>(now - front.queued_at).count();
@@ -1674,7 +1753,7 @@ void VisualPipeline::drainPendingVisualImages() {
     pending_visual_images_.pop_front();
     last_visual_queue_wait_ms_ =
         std::chrono::duration<double, std::milli>(dequeued_at - image.queued_at).count();
-    processVisualFrame(image.gray, image.stamp);
+    processVisualFrame(image.gray, image.color, image.stamp);
   }
 }
 
@@ -1684,7 +1763,7 @@ void VisualPipeline::drainPendingColorPoses() {
   for (auto it = pending_color_poses_.begin(); it != pending_color_poses_.end();) {
     const bool done = opt_.color_feature_backend == "surf"
                           ? processSurfColorPoseFrame(it->gray, it->stamp)
-                          : processColorPoseFrame(it->gray, it->stamp, &it->track);
+                          : processColorPoseFrame(it->gray, it->color, it->stamp, &it->track);
     if (done) {
       it = pending_color_poses_.erase(it);
       continue;
@@ -1738,7 +1817,19 @@ void VisualPipeline::handleOdom(const Eigen::Matrix4d& T_wl, double stamp) {
   // 修正轨迹在查询时由 T_delta(stamp) * T_lio(stamp) 得到。
   if (opt_.reinject) {
     Eigen::Matrix4d T_own = T_wl;
-    correctedPoseAtStamp(stamp, T_own, /*clamp_future=*/true);
+    if (opt_.voxel_patch_pose_refine_enable) {
+      // 彩色/几何位姿使用 patch 精修后的修正量历史（仍在原始 LIO 上左乘）。
+      Eigen::Matrix4d T_delta = Eigen::Matrix4d::Identity();
+      if (!color_refine_delta_cache_.empty() &&
+          interpolatePoseCorrection(color_refine_delta_cache_, stamp, T_delta) &&
+          T_delta.allFinite()) {
+        T_own = T_delta * T_wl;
+      } else {
+        correctedPoseAtStamp(stamp, T_own, /*clamp_future=*/true);
+      }
+    } else {
+      correctedPoseAtStamp(stamp, T_own, /*clamp_future=*/true);
+    }
     colorizer::PoseSample own{stamp, T_own};
     own_pose_cache_.push_back(own);
     if (own_pose_cache_.size() > opt_.max_pose_samples) {
@@ -1775,11 +1866,86 @@ void VisualPipeline::handleCamOdom(const Eigen::Matrix4d& T_wl, double stamp) {
   pushColorCamPose(sample);
 }
 
+std::uint64_t VisualPipeline::normalVoxelKey(const Eigen::Vector3d& p) const {
+  const double inv = 1.0 / std::max(0.05, opt_.lidar_normal_voxel_size);
+  constexpr std::int64_t kOffset = 1 << 20;
+  auto quant = [&](double v) -> std::uint64_t {
+    const std::int64_t q =
+        static_cast<std::int64_t>(std::floor(v * inv)) + kOffset;
+    return static_cast<std::uint64_t>(
+        std::min<std::int64_t>(std::max<std::int64_t>(q, 0), (1 << 21) - 1));
+  };
+  return quant(p.x()) | (quant(p.y()) << 21) | (quant(p.z()) << 42);
+}
+
+void VisualPipeline::updateLidarNormalVoxels(
+    const std::vector<LidarWorldPoint>& points) {
+  if (!opt_.lidar_normal_prior || points.empty()) return;
+  const std::size_t max_voxels =
+      std::max<std::size_t>(1, opt_.lidar_normal_max_voxels);
+  if (normal_voxels_.size() > max_voxels) normal_voxels_.clear();
+  const int cap = std::max(3, opt_.lidar_normal_max_points_per_voxel);
+  const int min_pts = std::max(3, opt_.lidar_normal_min_points);
+  std::vector<std::uint64_t> touched;
+  touched.reserve(points.size());
+  for (const auto& p : points) {
+    if (!p.xyz.allFinite()) continue;
+    const std::uint64_t key = normalVoxelKey(p.xyz);
+    auto& voxel = normal_voxels_[key];
+    if (voxel.count < cap) {
+      voxel.sum += p.xyz;
+      voxel.sum_xx += p.xyz * p.xyz.transpose();
+      ++voxel.count;
+      touched.push_back(key);
+    }
+  }
+  std::sort(touched.begin(), touched.end());
+  touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+  for (const auto key : touched) {
+    auto it = normal_voxels_.find(key);
+    if (it == normal_voxels_.end()) continue;
+    auto& voxel = it->second;
+    if (voxel.count < min_pts) {
+      voxel.has_normal = false;
+      continue;
+    }
+    const double inv_count = 1.0 / static_cast<double>(voxel.count);
+    const Eigen::Vector3d mean = voxel.sum * inv_count;
+    Eigen::Matrix3d cov =
+        voxel.sum_xx * inv_count - mean * mean.transpose();
+    cov = 0.5 * (cov + cov.transpose());
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(cov);
+    if (solver.info() != Eigen::Success) {
+      voxel.has_normal = false;
+      continue;
+    }
+    const Eigen::Vector3d eig = solver.eigenvalues();
+    const double l0 = eig(0);
+    const double l1 = eig(1);
+    if (l0 >= 0.0 && l1 > 1e-9 && l0 <= opt_.lidar_normal_planarity * l1) {
+      voxel.normal = solver.eigenvectors().col(0).normalized();
+      voxel.has_normal = voxel.normal.allFinite() && voxel.normal.norm() > 1e-9;
+    } else {
+      voxel.has_normal = false;
+    }
+  }
+}
+
 void VisualPipeline::handleWorldCloud(const std::vector<LidarWorldPoint>& points_world) {
+  const bool use_normal_prior =
+      opt_.lidar_normal_prior || opt_.depth.ray_plane_enable;
+  if (use_normal_prior) updateLidarNormalVoxels(points_world);
   sweep_.clear();
   sweep_.reserve(points_world.size());
   for (auto p : points_world) {
     if (!p.xyz.allFinite()) continue;
+    if (use_normal_prior && !p.has_normal) {
+      const auto it = normal_voxels_.find(normalVoxelKey(p.xyz));
+      if (it != normal_voxels_.end() && it->second.has_normal) {
+        p.has_normal = true;
+        p.normal = it->second.normal;
+      }
+    }
     p.has_normal = p.has_normal && p.normal.allFinite() && p.normal.norm() > 1e-9;
     if (p.has_normal) p.normal.normalize();
     p.has_covariance = p.has_covariance && p.covariance.allFinite();
@@ -1885,7 +2051,7 @@ void VisualPipeline::handleDegeneracy(const superlivo_common::DegeneracySignatur
 
 bool VisualPipeline::processSurfColorPoseFrame(const cv::Mat& gray, double stamp) {
   const auto t_start = std::chrono::steady_clock::now();
-  const double pose_stamp = stamp + img_time_offset_.load();
+  const double pose_stamp = stamp + effectiveImgTimeOffset();
   Eigen::Matrix4d T_wl_base = Eigen::Matrix4d::Identity();
   double newest_lio = -std::numeric_limits<double>::max();
   for (const auto& sample : pose_cache_) newest_lio = std::max(newest_lio, sample.stamp);
@@ -2147,16 +2313,17 @@ void VisualPipeline::publishColorCameraPose(const Eigen::Matrix4d& T_wc, double 
   handleCamOdom(T_wc * T_lc_.inverse(), stamp);
 }
 
-bool VisualPipeline::processColorPoseFrame(const cv::Mat& gray, double stamp,
+bool VisualPipeline::processColorPoseFrame(const cv::Mat& gray, const cv::Mat& color,
+                                           double stamp,
                                            const TrackResult* reused_track) {
   const auto t_start = std::chrono::steady_clock::now();
   TrackResult fresh_track;
   const TrackResult& track = reused_track != nullptr ? *reused_track : fresh_track;
   if (reused_track == nullptr) {
-    fresh_track = frontend_->process(gray, stamp);
+    fresh_track = frontend_->process(gray, stamp, color);
   }
 
-  const double pose_stamp = stamp + img_time_offset_.load();
+  const double pose_stamp = stamp + effectiveImgTimeOffset();
   Eigen::Matrix4d T_wl = Eigen::Matrix4d::Identity();
   // 必须有真正的前后 LIO 样本才能把结果写到曝光时刻。若把“最新一帧旧位姿”
   // clamp 到未来时间戳，后续插值会把它误当成该时刻观测，即使本帧拒绝修正，
@@ -2451,7 +2618,8 @@ bool VisualPipeline::processColorPoseFrame(const cv::Mat& gray, double stamp,
   return true;
 }
 
-void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
+void VisualPipeline::processVisualFrame(const cv::Mat& gray, const cv::Mat& color,
+                                        double stamp) {
   struct SyncFinishGuard {
     VisualPipeline* self;
     ~SyncFinishGuard() {
@@ -2468,15 +2636,19 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   last_visual_pose_source_ = -1;
 
   // 1) 前端跟踪
-  const TrackResult track = frontend_->process(gray, stamp);
+  const TrackResult track = frontend_->process(gray, stamp, color);
   const auto t_front = std::chrono::steady_clock::now();
+  if (opt_.temporal_bias.enabled) {
+    ++temporal_bias_image_id_;
+    updateTemporalBias(track, stamp, last_odom_stamp_);
+  }
 
   // 2) 计算当前相机位姿 T_wc = T_wl · T_lc
   //    关键：必须取**图像曝光时刻**的位姿。此前直接用 T_wl_（最新一条 lio/odom），
   //    两者相差可达 0.05~0.15 s；按 0.5 m/s 平移 + 中等角速度折算就是几厘米的
   //    系统性锚点偏移，在 z≈5 m 处对应 2~3 px，正好是重投影 RMSE 长期卡在
   //    2.8 px、门控（阈值 3.0）整帧全拒的主要原因。
-  const double t_capture = stamp + img_time_offset_.load();
+  const double t_capture = stamp + effectiveImgTimeOffset();
   const double pose_stamp = t_capture;
   Eigen::Matrix4d T_wl_img = Eigen::Matrix4d::Identity();
   bool pose_ok = false;
@@ -2619,7 +2791,7 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
     }
   }
   const Eigen::Matrix4d T_wl_base = T_wl_img;
-  const Eigen::Matrix4d T_wc = T_wl_solve * T_lc_;
+  Eigen::Matrix4d T_wc = T_wl_solve * T_lc_;
 
   // 3) 深度关联
   depth_assoc_->setLocalMap(local_map_);
@@ -2627,6 +2799,31 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   std::vector<FeatureDepth> depths =
       depth_assoc_->associate(track.tracked, T_wc, true, pose_stamp);
   const auto t_depth = std::chrono::steady_clock::now();
+
+  if (opt_.dynamic_filter.enable && std::isfinite(pose_stamp)) {
+    std::unordered_map<int, FeatureWorldHistory> next;
+    next.reserve(feature_world_history_.size() + depths.size());
+    for (auto& depth : depths) {
+      if (!depth.valid || !depth.xyz_world.allFinite()) continue;
+      bool keep = true;
+      const auto it = feature_world_history_.find(depth.id);
+      if (it != feature_world_history_.end()) {
+        const double dt = pose_stamp - it->second.stamp;
+        if (dt >= opt_.dynamic_filter.min_dt_sec &&
+            dt <= opt_.dynamic_filter.max_keep_sec) {
+          const double speed =
+              (depth.xyz_world - it->second.p_world).norm() / dt;
+          if (speed > opt_.dynamic_filter.max_speed_mps) keep = false;
+        }
+      }
+      if (keep) {
+        next[depth.id] = FeatureWorldHistory{pose_stamp, depth.xyz_world};
+      } else {
+        depth.valid = false;
+      }
+    }
+    feature_world_history_.swap(next);
+  }
 
   // 3.02) 稀疏体素 patch 特征地图：先匹配已有条目，再从本帧 KLT+深度写入新条目。
   // 插入延后到本帧求解完成，使 E19 开关可以按当帧最终修正位姿锚定新条目。
@@ -2637,19 +2834,33 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
     float u{0.0F};
     float v{0.0F};
     cv::Mat gray;
+    bool has_normal{false};
+    Eigen::Vector3d normal_world{Eigen::Vector3d::Zero()};
   };
   std::vector<PendingPatchInsert> pending_patch_inserts;
   std::vector<VoxelPatchMatch> voxel_patch_matches;
   VoxelPatchMap::MatchStats vp_stats;
   VoxelPatchMap::InsertStats vp_insert;
   double vp_insert_ms = 0.0;
+  VoxelPoseRefineResult vp_pose_refine;
+  double vp_pose_refine_ms = 0.0;
   bool voxel_patch_frame_ran = false;
   if (voxel_patch_map_) {
     voxel_patch_frame_ran = true;
     ++voxel_patch_frame_index_;
     voxel_patch_matches = voxel_patch_map_->match(
         track.gray, T_wc, intrinsics_.fx, intrinsics_.fy, intrinsics_.cx,
-        intrinsics_.cy, &vp_stats);
+        intrinsics_.cy, &vp_stats, pose_stamp);
+    if (opt_.voxel_patch_pose_refine_enable) {
+      const auto t_ref = std::chrono::steady_clock::now();
+      vp_pose_refine = refinePoseWithVoxelPatches(
+          voxel_patch_matches, T_wl_solve, T_lc_, intrinsics_.fx,
+          intrinsics_.fy, intrinsics_.cx, intrinsics_.cy, intrinsics_.width,
+          intrinsics_.height, opt_.voxel_patch_pose_refine);
+      vp_pose_refine_ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - t_ref)
+                              .count();
+    }
     voxel_patch_map_->noteMatches(voxel_patch_matches, pose_stamp);
     pending_patch_inserts.reserve(track.tracked.size());
     std::unordered_map<int, const FeatureDepth*> depth_by_id;
@@ -2665,7 +2876,8 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
         continue;
       }
       pending_patch_inserts.push_back(PendingPatchInsert{
-          feature.id, dit->second->xyz_world, feature.u, feature.v, track.gray});
+          feature.id, dit->second->xyz_world, feature.u, feature.v, track.gray,
+          dit->second->has_normal, dit->second->normal_world});
     }
   }
 
@@ -2710,6 +2922,17 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
          0.0, 0.0, 1.0;
     Eigen::Matrix4d T_wc_window = T_wc;
     const auto window_stats = window_ba_->process(window_frame, seeds, K, T_wc_window);
+    if (opt_.window_ba_apply_correction && window_stats.solved &&
+        T_wc_window.allFinite() &&
+        window_stats.final_rmse_px <= window_stats.initial_rmse_px + 0.05) {
+      const Eigen::Matrix4d T_wl_window = T_wc_window * T_lc_.inverse();
+      const Eigen::Matrix4d T_delta = T_wl_window * T_wl_solve.inverse();
+      const Eigen::Matrix4d T_delta_clamped = clampCorrection(
+          T_delta, opt_.window_ba_max_apply_trans_m,
+          opt_.window_ba_max_apply_rot_deg * M_PI / 180.0);
+      T_wl_solve = T_delta_clamped * T_wl_solve;
+      T_wc = T_wl_solve * T_lc_;
+    }
     if (window_ba_file_.is_open()) {
       std::string message = window_stats.message;
       std::replace(message.begin(), message.end(), ',', ' ');
@@ -3398,22 +3621,80 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
       own_pose_cache_.erase(own_pose_cache_.begin());
     }
   }
+  // 彩色/几何位姿：在 reinject 位姿基础上叠加 voxel patch 6DoF 精修
+  // （只进颜色/几何缓存，不反馈 VIO/LIO 状态）。
+  Eigen::Matrix4d T_wl_refined = T_wl_out;
+  bool vp_refine_ok =
+      opt_.voxel_patch_pose_refine_enable && vp_pose_refine.valid;
+  if (vp_refine_ok) {
+    const Eigen::Matrix4d T_ref = T_wl_solve * vp_pose_refine.delta;
+    if (T_ref.allFinite()) {
+      T_wl_refined = T_ref;
+    } else {
+      vp_refine_ok = false;
+    }
+  }
+  Eigen::Matrix4d T_wl_color = T_wl_out;
+  if (vp_refine_ok && !opt_.voxel_patch_pose_refine_anchor_only) {
+    Eigen::Matrix4d delta_out = vp_pose_refine.delta;
+    const double tau = opt_.voxel_patch_pose_refine_smooth_tau_sec;
+    if (tau > 0.0) {
+      const Eigen::Matrix3d R_new = delta_out.block<3, 3>(0, 0);
+      const Eigen::Vector3d t_new = delta_out.block<3, 1>(0, 3);
+      if (!refine_smooth_init_) {
+        refine_smooth_R_ = R_new;
+        refine_smooth_t_ = t_new;
+        refine_smooth_init_ = true;
+      } else {
+        const double dt =
+            refine_smooth_last_stamp_ >= 0.0
+                ? std::max(0.0, pose_stamp - refine_smooth_last_stamp_)
+                : 0.0;
+        const double alpha = 1.0 - std::exp(-dt / tau);
+        const Eigen::Quaterniond q_prev(refine_smooth_R_);
+        const Eigen::Quaterniond q_new(R_new);
+        const Eigen::Quaterniond q =
+            q_prev.slerp(std::clamp(alpha, 0.0, 1.0), q_new).normalized();
+        refine_smooth_R_ = q.toRotationMatrix();
+        refine_smooth_t_ = (1.0 - alpha) * refine_smooth_t_ + alpha * t_new;
+      }
+      refine_smooth_last_stamp_ = pose_stamp;
+      delta_out.block<3, 3>(0, 0) = refine_smooth_R_;
+      delta_out.block<3, 1>(0, 3) = refine_smooth_t_;
+    }
+    const Eigen::Matrix4d T_color = T_wl_solve * delta_out;
+    if (T_color.allFinite() && delta_out.allFinite()) {
+      T_wl_color = T_color;
+      rememberPoseCorrectionSample(color_refine_delta_cache_, pose_stamp,
+                                   delta_out, opt_.max_pose_samples);
+    }
+  }
   if (voxel_patch_map_ && voxel_patch_frame_ran) {
     const auto t_vp_insert = std::chrono::steady_clock::now();
     Eigen::Matrix4d patch_anchor_delta = Eigen::Matrix4d::Identity();
+    const Eigen::Matrix4d& T_wl_anchor = vp_refine_ok ? T_wl_refined : T_wl_out;
     if (opt_.voxel_patch_insert_use_refined_world) {
-      const Eigen::Matrix4d delta = T_wl_out * T_wl_img.inverse();
+      const Eigen::Matrix4d delta = T_wl_anchor * T_wl_img.inverse();
       if (delta.allFinite()) patch_anchor_delta = delta;
     }
     for (const auto& pending : pending_patch_inserts) {
       Eigen::Vector3d p_anchor = pending.p_world;
+      Eigen::Vector3d n_anchor = pending.normal_world;
       if (opt_.voxel_patch_insert_use_refined_world) {
-        p_anchor = patch_anchor_delta.block<3, 3>(0, 0) * pending.p_world +
+        const Eigen::Matrix3d delta_R = patch_anchor_delta.block<3, 3>(0, 0);
+        p_anchor = delta_R * pending.p_world +
                    patch_anchor_delta.block<3, 1>(0, 3);
+        n_anchor = delta_R * pending.normal_world;
       }
+      // 参考观测位姿与锚点保持同一坐标系：E19 开启时用当帧修正后的位姿。
+      const Eigen::Matrix4d T_wc_ref =
+          opt_.voxel_patch_insert_use_refined_world
+              ? (T_wl_anchor * T_lc_)
+              : T_wc;
       const auto status = voxel_patch_map_->insert(
           pending.feature_id, p_anchor, pending.gray, pending.u, pending.v,
-          pose_stamp);
+          pose_stamp, pending.has_normal ? &n_anchor : nullptr, &T_wc_ref,
+          intrinsics_.fx, intrinsics_.fy, intrinsics_.cx, intrinsics_.cy);
       switch (status) {
         case VoxelPatchMap::InsertStatus::kInserted:
           ++vp_insert.inserted;
@@ -3430,6 +3711,9 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
         case VoxelPatchMap::InsertStatus::kRejectedCapacity:
           ++vp_insert.rejected_capacity;
           break;
+        case VoxelPatchMap::InsertStatus::kUpdatedCanonical:
+          ++vp_insert.updated_canonical;
+          break;
       }
     }
     vp_insert_ms = std::chrono::duration<double, std::milli>(
@@ -3445,7 +3729,12 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
                "rejected_capacity,ncc_mean,ncc_p10,ncc_p50,ncc_p90,"
                "residual_mean_px,residual_p50_px,residual_p90_px,"
                "residual_max_px,match_ms,insert_ms,scanned_entries,"
-               "rejected_pre_dedup,diagnostic\n";
+               "rejected_pre_dedup,warped_entries,rejected_normal_gate,"
+               "diagnostic,pose_refine_valid,pose_refine_ms,"
+               "pose_refine_matches,pose_refine_rms_px,pose_refine_dx_pos_m,"
+               "pose_refine_dx_rot_rad,long_term_attempted,long_term_matched,"
+               "long_term_age_sec,canonical_updated,"
+               "rejected_canonical_angle\n";
         voxel_patch_trace_header_written_ = true;
       }
       voxel_patch_trace_file_ << std::setprecision(17)
@@ -3465,8 +3754,19 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
           << vp_stats.residual_p50_px << ',' << vp_stats.residual_p90_px << ','
           << vp_stats.residual_max_px << ',' << vp_stats.match_ms << ','
           << vp_insert_ms << ',' << vp_stats.scanned_entries << ','
-          << vp_stats.rejected_pre_dedup
-          << ',' << (opt_.voxel_patch_diagnostic ? 1 : 0) << '\n';
+          << vp_stats.rejected_pre_dedup << ','
+          << vp_stats.warped_entries << ','
+          << vp_stats.rejected_normal_gate
+          << ',' << (opt_.voxel_patch_diagnostic ? 1 : 0)
+          << ',' << (vp_pose_refine.valid ? 1 : 0) << ',' << vp_pose_refine_ms
+          << ',' << vp_pose_refine.matches << ',' << vp_pose_refine.rms_px
+          << ',' << vp_pose_refine.dx_pos_m << ','
+          << vp_pose_refine.dx_rot_rad
+          << ',' << vp_stats.long_term_attempted
+          << ',' << vp_stats.long_term_matched
+          << ',' << opt_.voxel_patch.long_term_age_sec
+          << ',' << vp_insert.updated_canonical
+          << ',' << vp_stats.rejected_canonical_angle << '\n';
       if ((voxel_patch_frame_index_ % 20) == 0) {
         voxel_patch_trace_file_.flush();
       }
@@ -3537,7 +3837,7 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   // 8) 发布修正后里程计与轨迹（按实际取用的位姿时刻打戳）。被动注入实验
   // 只发布求解基准；真正的状态改变只能来自 ESKF，避免双重叠加视觉偏移。
   const Eigen::Matrix4d& T_wl_published =
-      opt_.eskf_passive_pose ? T_wl_solve : T_wl_out;
+      opt_.eskf_passive_pose ? T_wl_solve : T_wl_color;
   savePose(T_wl_published, pose_stamp, true);
   // In staged mode the host publishes the two LIO revisions instead. Emitting
   // A's exposure-time visual odom here would introduce a third timestamp path.
@@ -3621,13 +3921,13 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
   if (opt_.color_use_own_odom || opt_.color_geometry_use_own_odom) {
     // Publish one exposure-time node for every processed frame, including
     // rejected updates (T_wl_out then retains the prior corrected history).
-    updateColorOwnPoseBack(T_wl_out, pose_stamp);
+    updateColorOwnPoseBack(T_wl_color, pose_stamp);
   }
   if (opt_.color_use_factor_pose) {
     // One exact node per processed image exposure time. Rejected frames publish
     // their original LIO baseline, so an accepted neighbor never leaks into a
     // rejection. This cache is consumed only by camera projection in colorizeFrame.
-    handleCamOdom(opt_.eskf_passive_pose ? T_wl_solve : T_wl_out, pose_stamp);
+    handleCamOdom(opt_.eskf_passive_pose ? T_wl_solve : T_wl_color, pose_stamp);
   }
 
   // 9) 彩色点云已拆到独立着色线程：点云事件自行驱动配对/着色，worker 不再触发。
@@ -3707,6 +4007,11 @@ void VisualPipeline::processVisualFrame(const cv::Mat& gray, double stamp) {
         off_disp.block<3, 3>(0, 0).eulerAngles(0, 1, 2).norm() * 180.0 / M_PI);
     logThrottled("degen_state", 1000, LogLevel::kInfo, buf);
   }
+
+  // 在线时间偏差：记录本帧 LIO source 位姿，供下一帧估计使用。
+  if (opt_.temporal_bias.enabled) {
+    updatePrevSourcePose(T_wl_img, pose_stamp);
+  }
 }
 
 // ============================================================================
@@ -3723,7 +4028,7 @@ void VisualPipeline::drainPendingClouds(const ColorSnapshot& snap, bool final_ar
       if (!image.valid || image.image.empty()) {
         continue;
       }
-      const double dt = std::abs(image.arrival_stamp + img_time_offset_.load() - it->t_cloud);
+      const double dt = std::abs(image.arrival_stamp + effectiveImgTimeOffset() - it->t_cloud);
       if (dt < best_dt) {
         best_dt = dt;
         chosen = &image;
@@ -3734,7 +4039,7 @@ void VisualPipeline::drainPendingClouds(const ColorSnapshot& snap, bool final_ar
       frame.points_lidar = it->points_lidar;
       frame.t_cloud = it->t_cloud;
       frame.t_pair = chosen->arrival_stamp;
-      frame.t_img = frame.t_pair + img_time_offset_.load();
+      frame.t_img = frame.t_pair + effectiveImgTimeOffset();
       frame.image = chosen->image;
       frame.has_scan_T_wl = it->has_scan_T_wl;
       frame.scan_T_wl = it->scan_T_wl;
@@ -6181,6 +6486,415 @@ void VisualPipeline::decayPoseOffset(double dt, double severity,
   pose_offset_.setIdentity();
   pose_offset_.block<3, 3>(0, 0) = so3Exp(f_perp * phi);
   pose_offset_.block<3, 1>(0, 3) = rho;
+}
+
+// ============================================================================
+// 在线时间偏差估计（temporal bias）
+// ============================================================================
+
+double VisualPipeline::effectiveImgTimeOffset() const {
+  const bool locked = temporal_bias_locked_.load(std::memory_order_acquire);
+  return img_time_offset_.load() +
+         (locked ? temporal_bias_s_.load(std::memory_order_acquire) : 0.0);
+}
+
+bool VisualPipeline::queryTemporalPose(double stamp, Eigen::Matrix4d& T_wl) const {
+  if (pose_cache_.empty()) return false;
+  const colorizer::PoseSample* newest = &pose_cache_.front();
+  const colorizer::PoseSample* second = nullptr;
+  for (const auto& sample : pose_cache_) {
+    if (sample.stamp > newest->stamp) {
+      second = newest;
+      newest = &sample;
+    } else if (&sample != newest &&
+               (second == nullptr || sample.stamp > second->stamp)) {
+      second = &sample;
+    }
+  }
+  if (stamp <= newest->stamp + 1e-9) {
+    return poseAtFromCache(pose_cache_, stamp, T_wl, /*clamp_future=*/false);
+  }
+  if (!opt_.temporal_bias.extrapolate_pose || second == nullptr) return false;
+  const double dt_span = newest->stamp - second->stamp;
+  if (!(dt_span > 1e-6)) return false;
+  const double dt = stamp - newest->stamp;
+  if (dt < 0.0 || dt > opt_.temporal_bias.max_pose_extrapolation_s + 1e-9) {
+    return false;
+  }
+  const Eigen::Matrix3d R_last = newest->T_wl.block<3, 3>(0, 0);
+  const Eigen::Matrix3d R_prev = second->T_wl.block<3, 3>(0, 0);
+  const Eigen::Vector3d p_last = newest->T_wl.block<3, 1>(0, 3);
+  const Eigen::Vector3d p_prev = second->T_wl.block<3, 1>(0, 3);
+  const Eigen::Vector3d omega = so3Log(R_last * R_prev.transpose()) / dt_span;
+  const Eigen::Vector3d v = (p_last - p_prev) / dt_span;
+  Eigen::Matrix3d dR = Eigen::Matrix3d::Identity();
+  const double wnorm = omega.norm();
+  if (wnorm > 1e-12) {
+    dR = Eigen::AngleAxisd(wnorm * dt, omega / wnorm).toRotationMatrix();
+  }
+  T_wl = Eigen::Matrix4d::Identity();
+  T_wl.block<3, 3>(0, 0) = dR * R_last;
+  T_wl.block<3, 1>(0, 3) = p_last + v * dt;
+  return T_wl.allFinite();
+}
+
+bool VisualPipeline::projectTemporalPoint(const Eigen::Matrix4d& T_wl,
+                                          const Eigen::Vector3d& p_w,
+                                          Eigen::Vector2d& uv) const {
+  if (!T_wl.allFinite() || !p_w.allFinite()) return false;
+  const Eigen::Matrix4d T_cw = (T_wl * T_lc_).inverse();
+  const Eigen::Vector3d p_c =
+      T_cw.block<3, 3>(0, 0) * p_w + T_cw.block<3, 1>(0, 3);
+  if (!p_c.allFinite() || p_c.z() <= 0.1) return false;
+  const double inv_z = 1.0 / p_c.z();
+  uv.x() = intrinsics_.fx * p_c.x() * inv_z + intrinsics_.cx;
+  uv.y() = intrinsics_.fy * p_c.y() * inv_z + intrinsics_.cy;
+  if (!uv.allFinite()) return false;
+  if (uv.x() < 0.0 || uv.y() < 0.0 ||
+      uv.x() >= static_cast<double>(intrinsics_.width) ||
+      uv.y() >= static_cast<double>(intrinsics_.height)) {
+    return false;
+  }
+  return true;
+}
+
+void VisualPipeline::updatePrevSourcePose(const Eigen::Matrix4d& T_wl, double stamp) {
+  if (!T_wl.allFinite()) return;
+  prev_source_T_wl_ = T_wl;
+  prev_source_stamp_ = stamp;
+  have_prev_source_pose_ = true;
+  prev_shift_v_.setZero();
+  prev_shift_omega_.setZero();
+  if (pose_cache_.size() < 2) return;
+  const colorizer::PoseSample* newest = &pose_cache_.front();
+  const colorizer::PoseSample* second = nullptr;
+  for (const auto& sample : pose_cache_) {
+    if (sample.stamp > newest->stamp) {
+      second = newest;
+      newest = &sample;
+    } else if (&sample != newest &&
+               (second == nullptr || sample.stamp > second->stamp)) {
+      second = &sample;
+    }
+  }
+  if (second == nullptr) return;
+  const double dt = newest->stamp - second->stamp;
+  if (!(dt > 1e-6)) return;
+  const Eigen::Matrix3d R_last = newest->T_wl.block<3, 3>(0, 0);
+  const Eigen::Matrix3d R_prev = second->T_wl.block<3, 3>(0, 0);
+  const Eigen::Vector3d p_last = newest->T_wl.block<3, 1>(0, 3);
+  const Eigen::Vector3d p_prev = second->T_wl.block<3, 1>(0, 3);
+  prev_shift_omega_ = so3Log(R_last * R_prev.transpose()) / dt;
+  prev_shift_v_ = (p_last - p_prev) / dt;
+}
+
+void VisualPipeline::finalizeTemporalBias(double bias_s, const char* reason) {
+  temporal_bias_s_.store(bias_s, std::memory_order_release);
+  temporal_bias_locked_.store(true, std::memory_order_release);
+  char buf[192];
+  std::snprintf(buf, sizeof(buf),
+                "[temporal_bias] locked bias=%.3fms reason=%s frames_seen=%d accepted=%zu",
+                bias_s * 1e3, reason, temporal_bias_frames_seen_,
+                temporal_bias_accepted_);
+  log(LogLevel::kInfo, buf);
+  if (temporal_bias_stream_.is_open()) temporal_bias_stream_.flush();
+}
+
+void VisualPipeline::updateTemporalBias(const TrackResult& track, double header_stamp,
+                                        double host_stamp) {
+  if (!opt_.temporal_bias.enabled || temporal_bias_locked_) return;
+  ++temporal_bias_frames_seen_;
+
+  auto log_row = [&](bool accepted, const char* reason, std::size_t n_pairs,
+                     double median_flow_px, double frame_best_ms,
+                     double frame_best_res_px, double frame_zero_res_px,
+                     double curve_range_px, double aggregate_best_ms,
+                     double aggregate_improvement_px) {
+    if (!temporal_bias_stream_.is_open()) return;
+    const double applied_ms = temporal_bias_locked_ ? temporal_bias_s_ * 1e3 : 0.0;
+    temporal_bias_stream_ << temporal_bias_frames_seen_ << ','
+                          << temporal_bias_image_id_ << ',' << header_stamp << ','
+                          << host_stamp << ',' << (accepted ? 1 : 0) << ",\""
+                          << reason << "\"," << n_pairs << ',' << median_flow_px
+                          << ',' << frame_best_ms << ',' << frame_best_res_px << ','
+                          << frame_zero_res_px << ',' << curve_range_px << ','
+                          << aggregate_best_ms << ',' << aggregate_improvement_px
+                          << ',' << applied_ms << ','
+                          << (temporal_bias_locked_ ? 1 : 0) << '\n';
+    temporal_bias_stream_.flush();
+  };
+
+  const auto reject = [&](const char* reason, std::size_t n_pairs,
+                          double median_flow_px, double best_ms = 0.0,
+                          double best_res = 0.0, double zero_res = 0.0,
+                          double range = 0.0, double agg_ms = 0.0,
+                          double agg_improvement = 0.0) {
+    if (opt_.temporal_bias.max_wait_frames > 0 &&
+        temporal_bias_frames_seen_ >= opt_.temporal_bias.max_wait_frames) {
+      finalizeTemporalBias(0.0, "LOCKED_FALLBACK_MAX_WAIT");
+      log_row(false, "LOCKED_FALLBACK_MAX_WAIT", n_pairs, median_flow_px, best_ms,
+              best_res, zero_res, range, agg_ms, agg_improvement);
+      return;
+    }
+    log_row(false, reason, n_pairs, median_flow_px, best_ms, best_res, zero_res,
+            range, agg_ms, agg_improvement);
+  };
+
+  if (!have_prev_source_pose_) {
+    reject("NO_PREV_SOURCE", 0, std::numeric_limits<double>::quiet_NaN());
+    return;
+  }
+  std::vector<Eigen::Vector3f> cloud_points;
+  Eigen::Matrix4d host_T_wl = Eigen::Matrix4d::Identity();
+  bool host_valid = false;
+  {
+    std::lock_guard<std::mutex> lk(temporal_host_mutex_);
+    host_valid = temporal_host_valid_ && !temporal_host_points_.empty();
+    if (host_valid) {
+      cloud_points = temporal_host_points_;
+      host_T_wl = temporal_host_T_wl_;
+    }
+  }
+  if (!host_valid) {
+    reject("NO_CLOUD", 0, std::numeric_limits<double>::quiet_NaN());
+    return;
+  }
+
+  struct Pair {
+    Eigen::Vector3d p_w;
+    Eigen::Vector2d flow_uv;
+  };
+  struct GridPoint {
+    double u;
+    double v;
+    Eigen::Vector3d p_w;
+  };
+  const double cell_px = 4.0;
+  const auto cellKey = [](int ix, int iy) -> std::int64_t {
+    return (static_cast<std::int64_t>(ix) << 32) |
+           static_cast<std::int64_t>(static_cast<std::uint32_t>(iy));
+  };
+  std::unordered_map<std::int64_t, std::vector<GridPoint>> grid;
+  grid.reserve(cloud_points.size() / 2 + 64);
+  const Eigen::Matrix3d host_R = host_T_wl.block<3, 3>(0, 0);
+  const Eigen::Vector3d host_p = host_T_wl.block<3, 1>(0, 3);
+  for (const auto& p : cloud_points) {
+    const Eigen::Vector3d p_w =
+        host_R * Eigen::Vector3d(p.x(), p.y(), p.z()) + host_p;
+    Eigen::Vector2d uv;
+    if (!projectTemporalPoint(prev_source_T_wl_, p_w, uv)) continue;
+    const int ix = static_cast<int>(std::floor(uv.x() / cell_px));
+    const int iy = static_cast<int>(std::floor(uv.y() / cell_px));
+    grid[cellKey(ix, iy)].push_back(GridPoint{uv.x(), uv.y(), p_w});
+  }
+
+  std::vector<Pair> pairs;
+  std::vector<double> flows;
+  pairs.reserve(track.tracked.size());
+  flows.reserve(track.tracked.size());
+  for (const auto& feature : track.tracked) {
+    if (!feature.has_prev_uv) continue;
+    const double pu = feature.prev_u;
+    const double pv = feature.prev_v;
+    const int ix = static_cast<int>(std::floor(pu / cell_px));
+    const int iy = static_cast<int>(std::floor(pv / cell_px));
+    double best_dist_sq = 3.0 * 3.0;
+    const GridPoint* best_point = nullptr;
+    for (int dx = -1; dx <= 1; ++dx) {
+      for (int dy = -1; dy <= 1; ++dy) {
+        const auto it = grid.find(cellKey(ix + dx, iy + dy));
+        if (it == grid.end()) continue;
+        for (const auto& gp : it->second) {
+          const double du = gp.u - pu;
+          const double dv = gp.v - pv;
+          const double d2 = du * du + dv * dv;
+          if (d2 <= best_dist_sq) {
+            best_dist_sq = d2;
+            best_point = &gp;
+          }
+        }
+      }
+    }
+    if (best_point == nullptr) continue;
+    Pair pair;
+    pair.p_w = best_point->p_w;
+    pair.flow_uv = Eigen::Vector2d(static_cast<double>(feature.u) - pu,
+                                   static_cast<double>(feature.v) - pv);
+    pairs.push_back(pair);
+    flows.push_back(pair.flow_uv.norm());
+  }
+  const double median_flow_px = medianOf(flows);
+  if (pairs.size() < static_cast<std::size_t>(opt_.temporal_bias.min_tracks)) {
+    reject("TOO_FEW_TRACKS", pairs.size(), median_flow_px);
+    return;
+  }
+  if (!(median_flow_px >= opt_.temporal_bias.min_flow_px)) {
+    reject("LOW_FLOW", pairs.size(), median_flow_px);
+    return;
+  }
+
+  const double nominal_exposure = header_stamp + img_time_offset_.load();
+  const std::size_t grid_size = temporal_bias_grid_.size();
+  std::vector<double> curve(grid_size, std::numeric_limits<double>::quiet_NaN());
+  const int zero_index = [&]() {
+    int idx = 0;
+    for (std::size_t i = 1; i < grid_size; ++i) {
+      if (std::abs(temporal_bias_grid_[i]) < std::abs(temporal_bias_grid_[idx])) {
+        idx = static_cast<int>(i);
+      }
+    }
+    return idx;
+  }();
+  for (std::size_t c = 0; c < grid_size; ++c) {
+    const double delta = temporal_bias_grid_[c];
+    Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
+    if (!queryTemporalPose(nominal_exposure + delta, pose)) continue;
+    Eigen::Matrix4d prev_pose_shifted = Eigen::Matrix4d::Identity();
+    if (!queryTemporalPose(prev_source_stamp_ + delta, prev_pose_shifted)) {
+      const double prev_norm = prev_shift_omega_.norm();
+      Eigen::Matrix3d prev_dR = Eigen::Matrix3d::Identity();
+      if (prev_norm > 1e-12) {
+        prev_dR = Eigen::AngleAxisd(prev_norm * delta,
+                                    prev_shift_omega_ / prev_norm)
+                      .toRotationMatrix();
+      }
+      prev_pose_shifted.block<3, 3>(0, 0) =
+          prev_dR * prev_source_T_wl_.block<3, 3>(0, 0);
+      prev_pose_shifted.block<3, 1>(0, 3) =
+          prev_source_T_wl_.block<3, 1>(0, 3) + prev_shift_v_ * delta;
+    }
+    std::vector<Eigen::Vector2d> residuals;
+    residuals.reserve(pairs.size());
+    for (const auto& pair : pairs) {
+      Eigen::Vector2d prev_uv;
+      Eigen::Vector2d cur_uv;
+      if (!projectTemporalPoint(prev_pose_shifted, pair.p_w, prev_uv)) continue;
+      if (!projectTemporalPoint(pose, pair.p_w, cur_uv)) continue;
+      const Eigen::Vector2d projected_flow = cur_uv - prev_uv;
+      residuals.push_back(projected_flow - pair.flow_uv);
+    }
+    if (residuals.size() <
+        static_cast<std::size_t>(opt_.temporal_bias.min_tracks)) {
+      continue;
+    }
+    curve[c] = medianVectorNorm(residuals);
+  }
+
+  int best_idx = -1;
+  int min_idx = -1;
+  int max_idx = -1;
+  for (std::size_t c = 0; c < grid_size; ++c) {
+    if (!std::isfinite(curve[c])) continue;
+    if (best_idx < 0 || curve[c] < curve[best_idx]) best_idx = static_cast<int>(c);
+    if (min_idx < 0 || curve[c] < curve[min_idx]) min_idx = static_cast<int>(c);
+    if (max_idx < 0 || curve[c] > curve[max_idx]) max_idx = static_cast<int>(c);
+  }
+  if (best_idx < 0 || min_idx < 0 || max_idx < 0) {
+    reject("NO_VALID_CANDIDATES", pairs.size(), median_flow_px);
+    return;
+  }
+  const double best_res = curve[best_idx];
+  const double zero_res =
+      std::isfinite(curve[zero_index])
+          ? curve[zero_index]
+          : std::numeric_limits<double>::quiet_NaN();
+  const double curve_range = curve[max_idx] - curve[min_idx];
+  const double frame_best_ms = temporal_bias_grid_[best_idx] * 1e3;
+  if (best_idx == 0 || best_idx == static_cast<int>(grid_size) - 1) {
+    reject("BEST_AT_SEARCH_BOUNDARY", pairs.size(), median_flow_px,
+           frame_best_ms, best_res, zero_res, curve_range);
+    return;
+  }
+  if (!(best_res <= opt_.temporal_bias.max_best_residual_px)) {
+    reject("RESIDUAL_TOO_HIGH", pairs.size(), median_flow_px, frame_best_ms,
+           best_res, zero_res, curve_range);
+    return;
+  }
+  if (!(curve_range >= opt_.temporal_bias.min_curve_range_px)) {
+    reject("FLAT_CURVE", pairs.size(), median_flow_px, frame_best_ms, best_res,
+           zero_res, curve_range);
+    return;
+  }
+
+  temporal_bias_curves_.push_back(curve);
+  ++temporal_bias_accepted_;
+  const std::size_t accepted_count = temporal_bias_curves_.size();
+  std::vector<double> aggregate(grid_size,
+                                std::numeric_limits<double>::quiet_NaN());
+  int agg_best_idx = -1;
+  for (std::size_t c = 0; c < grid_size; ++c) {
+    std::vector<double> values;
+    values.reserve(accepted_count);
+    for (const auto& stored : temporal_bias_curves_) {
+      if (std::isfinite(stored[c])) values.push_back(stored[c]);
+    }
+    if (values.size() * 2 < accepted_count) continue;
+    aggregate[c] = medianOf(std::move(values));
+    if (agg_best_idx < 0 || aggregate[c] < aggregate[agg_best_idx]) {
+      agg_best_idx = static_cast<int>(c);
+    }
+  }
+  if (agg_best_idx < 0) {
+    reject("AGGREGATE_EMPTY", pairs.size(), median_flow_px, frame_best_ms,
+           best_res, zero_res, curve_range);
+    return;
+  }
+
+  double refined_ms = temporal_bias_grid_[agg_best_idx] * 1e3;
+  if (agg_best_idx > 0 && agg_best_idx < static_cast<int>(grid_size) - 1 &&
+      std::isfinite(aggregate[agg_best_idx - 1]) &&
+      std::isfinite(aggregate[agg_best_idx + 1])) {
+    const double y0 = aggregate[agg_best_idx - 1];
+    const double y1 = aggregate[agg_best_idx];
+    const double y2 = aggregate[agg_best_idx + 1];
+    const double denom = y0 - 2.0 * y1 + y2;
+    if (denom > 1e-12) {
+      const double offset = std::clamp(0.5 * (y0 - y2) / denom, -0.5, 0.5);
+      refined_ms += offset * opt_.temporal_bias.search_step_ms;
+    }
+  }
+  const double agg_improvement =
+      std::isfinite(aggregate[zero_index])
+          ? aggregate[zero_index] - aggregate[agg_best_idx]
+          : 0.0;
+  temporal_bias_best_history_.push_back(refined_ms);
+  bool stable = false;
+  if (temporal_bias_best_history_.size() >= 4) {
+    const std::size_t window =
+        static_cast<std::size_t>(opt_.temporal_bias.stability_window);
+    const std::size_t begin =
+        temporal_bias_best_history_.size() > window
+            ? temporal_bias_best_history_.size() - window
+            : 0;
+    double lo = temporal_bias_best_history_[begin];
+    double hi = lo;
+    for (std::size_t i = begin + 1; i < temporal_bias_best_history_.size(); ++i) {
+      lo = std::min(lo, temporal_bias_best_history_[i]);
+      hi = std::max(hi, temporal_bias_best_history_[i]);
+    }
+    stable = (hi - lo) <= opt_.temporal_bias.max_stability_ms;
+  }
+  const bool improved = agg_improvement >= opt_.temporal_bias.min_improvement_px;
+  const bool interior =
+      agg_best_idx > 0 && agg_best_idx < static_cast<int>(grid_size) - 1;
+  const char* reason = "ACCEPT";
+  if (temporal_bias_accepted_ >=
+          static_cast<std::size_t>(opt_.temporal_bias.min_frames) &&
+      improved && stable && interior) {
+    finalizeTemporalBias(refined_ms * 1e-3, "LOCKED_STABLE");
+    reason = "LOCKED_STABLE";
+  } else if (temporal_bias_accepted_ >=
+             static_cast<std::size_t>(opt_.temporal_bias.max_frames)) {
+    if (improved && interior) {
+      finalizeTemporalBias(refined_ms * 1e-3, "LOCKED_MAX_FRAMES");
+      reason = "LOCKED_MAX_FRAMES";
+    } else {
+      finalizeTemporalBias(0.0, "LOCKED_FALLBACK_NO_IMPROVEMENT");
+      reason = "LOCKED_FALLBACK_NO_IMPROVEMENT";
+    }
+  }
+  log_row(true, reason, pairs.size(), median_flow_px, frame_best_ms, best_res,
+          zero_res, curve_range, refined_ms, agg_improvement);
 }
 
 // ============================================================================

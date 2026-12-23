@@ -7,6 +7,7 @@
 // 注意：Matrix4d::inverse() 的求值依赖 LU 模块提供的 Inverse 表达式特化。
 // 若只包含 <Eigen/Core>，代码仍可编译，但运行期会退化为无限递归并栈溢出。
 #include <Eigen/LU>
+#include <Eigen/Eigenvalues>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -194,6 +195,60 @@ std::vector<FeatureDepth> LidarDepthAssociation::associate(
                           return std::fabs(a->depth - med) < std::fabs(b->depth - med);
                         });
       kept.resize(static_cast<std::size_t>(options_.max_neighbors));
+    }
+
+    if (options_.ray_plane_enable && !options_.single_point_anchor &&
+        static_cast<int>(kept.size()) >= std::max(3, options_.ray_plane_min_neighbors)) {
+      Eigen::Vector3d centroid = Eigen::Vector3d::Zero();
+      for (const auto* n : kept) centroid += n->point.xyz;
+      centroid /= static_cast<double>(kept.size());
+      Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
+      for (const auto* n : kept) {
+        const Eigen::Vector3d d = n->point.xyz - centroid;
+        cov += d * d.transpose();
+      }
+      cov /= static_cast<double>(kept.size());
+      Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(cov);
+      if (solver.info() == Eigen::Success) {
+        const Eigen::Vector3d eig = solver.eigenvalues();
+        const double rms = std::sqrt(std::max(0.0, eig(0)));
+        const Eigen::Vector3d normal = solver.eigenvectors().col(0).normalized();
+        const Eigen::Matrix3d R_wc = T_wc.block<3, 3>(0, 0);
+        const Eigen::Vector3d C = T_wc.block<3, 1>(0, 3);
+        const Eigen::Vector3d ray_cam((feature.u - options_.cx) / options_.fx,
+                                      (feature.v - options_.cy) / options_.fy, 1.0);
+        const Eigen::Vector3d ray_world = R_wc * ray_cam;
+        const double denom = normal.dot(ray_world);
+        if (normal.allFinite() && rms <= options_.ray_plane_max_rms_m &&
+            std::fabs(denom) >= options_.ray_plane_min_cos) {
+          const double t = normal.dot(centroid - C) / denom;
+          const double delta_ratio =
+              std::fabs(t - med) / std::max(1e-6, std::fabs(med));
+          if (std::isfinite(t) && t >= options_.min_depth &&
+              t <= options_.max_depth &&
+              delta_ratio <= options_.ray_plane_max_depth_delta_ratio) {
+            out.xyz_world = C + t * ray_world;
+            out.depth = t;
+            out.has_normal = true;
+            out.normal_world = normal;
+            out.geometry_neighbors = static_cast<int>(kept.size());
+            if (options_.ray_plane_covariance_enable) {
+              const double sigma = std::max(options_.ray_plane_sigma_m, rms);
+              out.has_covariance = true;
+              out.covariance_world = (sigma * sigma) * normal * normal.transpose();
+            }
+            out.valid = true;
+            out.source = source;
+            out.anchor_frame = frame_index_;
+            out.anchor_age_frames = 0;
+            out.anchor_exposure_stamp = exposure_stamp;
+            out.anchor_age_s = std::isfinite(exposure_stamp)
+                                   ? 0.0
+                                   : std::numeric_limits<double>::quiet_NaN();
+            return true;
+          }
+        }
+      }
     }
 
     if (options_.single_point_anchor) {

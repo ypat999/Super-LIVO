@@ -81,6 +81,14 @@ class LidarDepthAssociation {
     int max_neighbors{5};
     bool single_point_anchor{false};  ///< Use one nearest projected LiDAR point instead of XYZ averaging.
     int anchor_window{5};       ///< 最近锚点缓存帧数
+    // 实验项（默认关闭）：用邻域点局部平面 + 当前视线求交恢复深度。
+    bool ray_plane_enable{false};
+    int ray_plane_min_neighbors{3};
+    double ray_plane_max_rms_m{0.10};
+    double ray_plane_min_cos{0.15};
+    double ray_plane_max_depth_delta_ratio{0.25};
+    bool ray_plane_covariance_enable{false};
+    double ray_plane_sigma_m{0.03};
   };
 
   explicit LidarDepthAssociation(const Options& options);
