@@ -12,9 +12,7 @@
 #ifndef SUPER_LIVO_COMMON_CALIBRATION_SOURCE_HPP
 #define SUPER_LIVO_COMMON_CALIBRATION_SOURCE_HPP
 
-#include <algorithm>
 #include <cctype>
-#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -170,57 +168,24 @@ inline bool loadFastCalib(const std::string& path, CalibrationData& out, std::st
   const std::string content = ss.str();
 
   std::string raw;
-  std::vector<double> Rcl, Pcl;
   if (detail::extractAfterKey(content, "Rcl", raw)) {
     auto nums = detail::grabNumbers(raw);
-    if (nums.size() == 9) Rcl = std::move(nums);
+    if (nums.size() == 9) {
+      out.has_extrinsics = true;
+      out.Rcl = nums;
+    }
   }
   if (detail::extractAfterKey(content, "Pcl", raw)) {
     auto nums = detail::grabNumbers(raw);
-    if (nums.size() == 3) Pcl = std::move(nums);
+    if (nums.size() == 3) {
+      out.has_extrinsics = true;
+      out.Pcl = nums;
+    }
   }
-  if (Rcl.size() != 9 || Pcl.size() != 3) {
-    out.has_extrinsics = false;
-    out.Rcl.clear();
-    out.Pcl.clear();
-    err = "未解析到完整的 Rcl(9)/Pcl(3)，拒绝半份外参: " + path;
+  if (!out.has_extrinsics) {
+    err = "未解析到完整的 Rcl(9)/Pcl(3): " + path;
     return false;
   }
-  for (double v : Rcl) {
-    if (!std::isfinite(v)) {
-      err = "Rcl 含非有限值: " + path;
-      return false;
-    }
-  }
-  for (double v : Pcl) {
-    if (!std::isfinite(v)) {
-      err = "Pcl 含非有限值: " + path;
-      return false;
-    }
-  }
-  // Rcl is row-major camera<-LiDAR. Reject typo/unit-corrupted files before
-  // they silently replace a known-good dataset YAML transform.
-  const double det =
-      Rcl[0] * (Rcl[4] * Rcl[8] - Rcl[5] * Rcl[7]) -
-      Rcl[1] * (Rcl[3] * Rcl[8] - Rcl[5] * Rcl[6]) +
-      Rcl[2] * (Rcl[3] * Rcl[7] - Rcl[4] * Rcl[6]);
-  double orth_error = 0.0;
-  for (int r = 0; r < 3; ++r) {
-    for (int c = 0; c < 3; ++c) {
-      double dot = 0.0;
-      for (int k = 0; k < 3; ++k) dot += Rcl[3 * k + r] * Rcl[3 * k + c];
-      const double expected = r == c ? 1.0 : 0.0;
-      orth_error = std::max(orth_error, std::abs(dot - expected));
-    }
-  }
-  if (std::abs(det - 1.0) > 1.0e-3 || orth_error > 1.0e-3) {
-    err = "Rcl 不是合法右手旋转矩阵（det=" + std::to_string(det) +
-          ", orth_error=" + std::to_string(orth_error) + "）: " + path;
-    return false;
-  }
-  out.has_extrinsics = true;
-  out.Rcl = std::move(Rcl);
-  out.Pcl = std::move(Pcl);
 
   // 内参后备（camera_intrinsic.yaml 缺失时使用）。
   double fx = 0.0, fy = 0.0, cx = 0.0, cy = 0.0;
@@ -311,19 +276,6 @@ inline CalibrationData mergeCalibration(const CalibrationData& preferred,
     merged.Pcl = fallback.Pcl;
   }
   return merged;
-}
-
-/// 图像整体缩放（例如 2x2 binning 后宽高减半）。针孔模型中 fx/fy/cx/cy 同比例
-/// 缩放；radtan 畸变只依赖归一化坐标，因此不变；Rcl/Pcl 是雷达到相机的外参，
-/// 与图像分辨率无关，也不在这里修改。
-inline void scaleIntrinsics(CalibrationData& calib, double scale) {
-  if (!calib.has_intrinsics || scale == 1.0) return;
-  calib.fx *= scale;
-  calib.fy *= scale;
-  calib.cx *= scale;
-  calib.cy *= scale;
-  if (calib.width > 0) calib.width = static_cast<int>(calib.width * scale + 0.5);
-  if (calib.height > 0) calib.height = static_cast<int>(calib.height * scale + 0.5);
 }
 
 }  // namespace superlivo_common

@@ -22,14 +22,6 @@
 > Retail 与 Bright 的完整结果见 [§A 四路在线 LIVO 产品](#a-四路在线-livo-产品2026-12-16)。
 > 方案 C 的新增调参、因子注入和回放实验仍暂停，既有代码、数据与回归记录保留。
 
-> **当前状态（2026-12-17）**：B-Lite 已完成 Bright/Retail 全量彩色 PCD 复核与 NTU
-> 完整三臂评估，15/15 运行通过完整性审计；严格 GT 口径下三臂 ATE 均约 10.05 m，
-> 尚不能证明视觉精度收益。历史 BA 虽降低未见轨迹重投影，但应用到扫描后招牌分层恶化，
-> **不是已验证的位姿修复**。正式全量 PCD 保留且不做体素化/去重，黑点中的 alpha=0
-> 可通过单独视图隐藏。详见 [B-Lite 进度与证据](#b-lite-全量验证与历史对齐进度2026-12-17)
-> 和 [实验总账 §45](experiments/exp_records.md)。方案 C 的新增调参、因子注入和回放实验
-> 仍暂停，既有代码、数据与回归记录保留。
-
 ## 特性
 
 - **两套视觉方案 + 官方对照，统一单进程部署**：`visual_a_app` / `visual_b_app` 各自一个进程、一个
@@ -49,8 +41,8 @@ Super-LIVO/
 ├── pointcloud_colorizer/          # 彩色点云独立包（A/B 共用，与定位解耦）
 ├── solution_a_lightweight/        # 方案 A：轻量后处理
 │   └── super_livo_visual_a/       #   可执行 visual_a_app + ROS 无关 VisualPipeline
-├── solution_b_tight_coupled/      # 方案 B：紧耦合写回 ESIKF
-│   └── super_livo_visual_b/       #   可执行 visual_b_app + VisualPipeline + ConstraintBridge
+├── solution_b/                    # 方案 B（统一实现：B-Lite 主干 + 吸收旧 B 模块）
+│   └── super_livo_visual_b/       #   可执行 visual_b_app + 持久锚点 + 光度 holdout ESKF + 旋转细化 + 在线多视角着色
 ├── solution_c_high_precision_vio/ # 方案 C：独立单目直接法 VIO（只吃相机+IMU，可单独运行）
 │   └── super_livo_visual_c/       #   固定窗光度 BA + IMU 预积分；暂未并入 LIVO 主链路
 ├── third_party/                   # 子模块：Super-LIO 主干、FAST-LIVO2 对照、标定工具等
@@ -120,11 +112,11 @@ ros2 run super_livo_visual_a visual_a_app --ros-args \
 #   -p super_livo_visual.update.enable:=false
 #   -p super_livo_visual.inject:=false
 
-# 方案 B（LIO 主干 + 视觉约束写回 ESIKF）
+# 方案 B（统一实现：LIO 主干 + 视觉支路同进程；默认启用 geom_minobs4 最优组合，
+# 仅记录不写回时改用独立 override 设置 visual_lite.mode: "shadow"）
 ros2 run super_livo_visual_b visual_b_app --ros-args \
   --params-file common/super_livo_common/config/lio_move.yaml \
-  --params-file solution_b_tight_coupled/super_livo_visual_b/config/visual_b_move.yaml \
-  -p super_livo_visual.inject:=true -p super_livo_visual.timing:=true
+  --params-file solution_b/super_livo_visual_b/config/visual_lite_ntu_eee03.yaml
 ```
 
 - 退出用 `SIGINT`（Ctrl-C）：两臂都走 `shutdownAndSave()` 同步落盘，`kill -9` 会丢最后的彩色地图。
@@ -270,39 +262,6 @@ Bright 4 mm 墙面文字覆盖率三组均约 0.988，strong-edge fraction 为
 0.7128 / 0.7350 / 0.7660（02/03/04）。这是同口径图像一致性指标，不是独立真值
 ATE；不同运行的点集和队列负载不同，也不能把全部差异归因于某一个参数。
 详细运行目录、SHA-256、门限和局限见 [experiments/exp_records.md §55–§59](experiments/exp_records.md)。
-## B-Lite 全量验证与历史对齐进度（2026-12-17）
-
-B-Lite 是独立于旧 `solution_b_tight_coupled` 的轻量实验包，代码、配置和测试见
-[solution_b_lite/super_livo_visual_b_lite](solution_b_lite/super_livo_visual_b_lite/)，
-完整设计与执行状态见 [B-Lite 设计计划](.trae/documents/b_lite_design_plan.md)。
-
-本轮已归档：
-
-- Bright/Retail `off/geometry/photo` 各两次及 NTU 三臂，共 15/15 完整性审计通过；
-  NTU 严格 GT bracket 的位置 ATE RMSE 分别约 10.050/10.050/10.049 m，
-  视觉差异仅毫米级，不能据此宣称精度收益。
-- Bright 正式彩色 PCD 660 扫描、14,665,863 点；Retail 1348 扫描、28,606,587 点。
-  TUM、XYZ、RGBA 与正式 run 全量等价，保留重复投影点和 alpha=0 的 XYZ，
-  **不做体素降采样、空间合并或去重**。
-- 视觉正向历史修正、FL2 绝对位姿替换和 track-holdout BA 回扫描均未改善招牌分层；
-  BA 的未见轨迹重投影改善不能替代几何验收，因此没有作为在线修复合入。
-- 关键脚本和小型指标位于
-  [history_alignment_20261216](.trae/specs/b-lite-full-validation-20261215/history_alignment_20261216/)；
-  大型 PCD/逐扫描缓存仍在实验盘，路径和限制见
-  [实验总账 §45](experiments/exp_records.md) 与
-  [Task 10](.trae/specs/b-lite-full-validation-20261215/tasks.md)。
-
-如需只显示已着色点，使用
-`python3 solution_b_lite/super_livo_visual_b_lite/tools/export_rgb255_view.py <输入.pcd> <输出.pcd>`。
-该工具逐记录复制 alpha=255 的点，不重染、不合并、不改变坐标；输出是单独视图，
-不要覆盖原始全量 PCD。
-
-**构建依赖注意**：B-Lite 需要 Super-LIO 的 B 系列扩展接口（`PostDeltaExternalObserve`、
-`onDenseCloudPose`、扫描传播状态、drain 等）以及 `LIVOX_SUPPORT`。编译前必须先加载
-`livox_ros_driver2` 所在工作区和匹配的 `super_lio` 安装环境，再配置 B-Lite；
-若 CMake 缓存中 `livox_ros_driver2_DIR-NOTFOUND`，Super-LIO 会关闭
-`offlineFeedLivoxCustom` 等接口，导致 B-Lite 编译失败。不要混用其他实验工作区的
-旧 `liblio.so` 或旧头文件。
 
 ## 参数文件规范（ROS 2 params YAML）
 
@@ -367,9 +326,40 @@ B-Lite 是独立于旧 `solution_b_tight_coupled` 的轻量实验包，代码、
 | 目录 | 方案 | 内容 |
 | --- | --- | --- |
 | [solution_a_lightweight](solution_a_lightweight/README.md) | A：极致轻量化 | Super-LIO + FAST/PyrLK + 2D-3D 重投影 + 退化门控 + 状态回灌（`update.reinject`） |
-| [solution_b_tight_coupled](solution_b_tight_coupled/README.md) | B：紧耦合 | Patch 前端（金字塔 LK）+ 特征生命周期/关键帧地图 + MSCKF + 统一 ESIKF + 退化感知先验与守卫 |
+| `solution_b` | B：统一实现 | B-Lite 主干（ESKF 后置外部观测 + 光度 holdout + 全量 dense 彩色 PCD）+ 吸收旧 B 的持久锚点/失配状态机、旋转估计与滑窗细化、在线多视角着色、KLT LSSD/补点 |
 | [pointcloud_colorizer](pointcloud_colorizer/README.md) | 共用组件 | 彩色点云独立包（逐点运动补偿 + 遮挡剔除 + 1 cm 体素时间中位抗椒盐） |
 | [common/super_livo_common](common/super_livo_common/README.md) | 共用组件 | 退化签名映射、各向异性先验、测量方差、标定 loader、延时计时 |
+
+> 2026-12-19 B 独立重构（A 目录保持冻结）：`solution_b/super_livo_visual_b/include/super_livo_visual_b/runtime/`
+> 新增 B 专用运行层模块：`bounded_queue`（有界任务队列）、`exposure_pose_buffer`（曝光时刻位姿 SO3 插值/端点贴齐/间隔拒绝）、
+> `visual_commit_policy`（基于同源 LiDAR 信息矩阵特征值的健康/退化自适应位姿修正上限）与 `color_worker`
+> （dense 着色单消费者 FIFO，不丢帧）。`visual_update` 增加 `max_pose_translation_delta_m` /
+> `max_pose_rotation_delta_deg` 位姿变化量回滚守卫；默认关闭以保持既有基线行为。
+>
+> 2026-12-19 配置矩阵与最优组合（NTU VIRAL eee_03 全 bag，GT 覆盖段 151 s，182 s 回放，
+> 统一 `visual_lite.mode=enabled`、全量 dense body/world 输出、`rgb_voxel_size=0`）：
+>
+> | 配置 | ATE RMSE | 中位 | P95 | RPE 10 s | RPE 30 s | 视觉 applied | 耗时 |
+> | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+> | pure_lio（仅参考） | 0.129550 | 0.119532 | 0.195947 | 0.185274 | 0.179737 | 0 | 82 s |
+> | baseline_enabled（默认 photo） | 0.147 | 0.132 | 0.253 | 0.217 | 0.207 | 1592 | 311 s |
+> | anchor_only | 0.154 | 0.133 | 0.269 | 0.230 | 0.222 | 1609 | 350 s |
+> | commit_tight（0.02 m/0.5°） | 0.146 | 0.129 | 0.253 | 0.218 | 0.207 | 1603 | 349 s |
+> | photo_gated_default / 12% / 3% | 0.145 / 0.134 / 0.130 | — | — | 0.214 / 0.194 / 0.187 | 0.204 / 0.187 / 0.181 | 仅退化帧 | 385–396 s |
+> | photometric_downweight（σ_gray=10，12 patch） | 0.129721 | 0.1196 | 0.1964 | 0.185155 | 0.179877 | 1630 | 322 s |
+> | geom_only / geom_stride2 / geom_anchor | 0.130 / 0.130 / 0.134 | — | — | 0.185 / 0.186 / 0.192 | 0.180 / 0.181 / 0.187 | — | 90–113 s |
+> | **geom_minobs4（最优默认）** | **0.129517** | **0.119184** | 0.196528 | **0.184939** | **0.179584** | **1235** | **77–96 s** |
+>
+> 结论：默认光度量测权重会让视觉修正持续引入偏差，把 ATE 从 0.130 m 拉到 0.147 m；
+> 将光度降权（σ_gray=10、12 patch）可恢复至 0.1297 m，几何视觉更新（`min_observations=4`）
+> 最优 0.1295 m 且耗时降至约 1/3，因此 `visual_lite_ntu_eee03.yaml` 默认采用
+> `photometric_enabled=false` + `min_observations=4` + `mode=enabled`；`photo_gated*` 说明
+> 按 LiDAR 信息矩阵只对退化帧开光度也只能接近而不能超过几何组合；`photometric_downweight`
+> 保留为需要光度约束时的备选。`async_color` 默认 `false`（修复阻塞入队未唤醒消费者导致
+> 离线 drain 超时的缺陷后，已在 12 s smoke 验证异步着色 rc=0；默认保持同步确定性离线落盘）。
+> 最终验证产出：`/home/ywj/slam_data/output/solution_b_refactor_20261219/final_geom_minobs4/`
+> （`lio.tum`、`eval.json`、19,374,018 点全量 `lio_dense_world.pcd`、`recording_complete.json`
+> 且 `pcd_voxel_downsample=false` / `spatial_dedup=false`）。A 方案目录本轮未改动。
 
 ### 公共库与独立可执行
 
@@ -380,7 +370,7 @@ B-Lite 是独立于旧 `solution_b_tight_coupled` 的轻量实验包，代码、
 | --- | --- | --- |
 | `super_lio_node` | `third_party/Super-LIO` | 纯 LIO 基线，不含任何视觉代码 |
 | `visual_a_app` | `solution_a_lightweight` | 单进程：Super-LIO 主干 + 方案 A 视觉支路 |
-| `visual_b_app` | `solution_b_tight_coupled` | 单进程：Super-LIO 主干 + 方案 B 视觉支路 + 约束写回 ESIKF |
+| `visual_b_app` | `solution_b` | 单进程：Super-LIO 主干 + 方案 B 视觉支路（后置观测写回 ESKF） |
 
 `super_lio` 对下游只暴露两个与视觉无关的扩展点，默认路径逐位不变：
 

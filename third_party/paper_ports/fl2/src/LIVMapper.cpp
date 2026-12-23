@@ -59,6 +59,7 @@ LIVMapper::LIVMapper(rclcpp::Node::SharedPtr &node, std::string node_name,
   pcl_wait_save_intensity.reset(new PointCloudXYZI());
   voxelmap_manager.reset(new VoxelMapManager(voxel_config, voxel_map));
   vio_manager.reset(new VIOManager());
+  vio_manager->parity_ekf_trace_enabled_ = parity_trace_enabled_;
   vio_manager->rs_cfg = rs_pending_config;
   vio_manager->rs_augmented_requested = rs_pending_augmented;
   vio_manager->rs_augmented_active = false;
@@ -566,6 +567,208 @@ void LIVMapper::gravityAlignment()
   }
 }
 
+void LIVMapper::parityTrace(const char *stage, const char *result)
+{
+  if (!parity_trace_enabled_) return;
+  if (std::string(stage) == "sync") ++parity_sequence_;
+  std::lock_guard<std::mutex> lock(fast_livo_parity::traceMutex());
+  const auto &measures = LidarMeasures.measures;
+  parity_trace_stream_ << "{\"seq\":" << parity_sequence_
+                       << ",\"stage\":\"" << stage << "\""
+                       << ",\"flag\":" << static_cast<int>(LidarMeasures.lio_vio_flg)
+                       << ",\"last_lio_time\":" << std::setprecision(17)
+                       << LidarMeasures.last_lio_update_time
+                       << ",\"lidar_pushed\":" << (lidar_pushed ? 1 : 0)
+                       << ",\"measures\":" << measures.size();
+  if (!measures.empty()) {
+    const MeasureGroup &g = measures.back();
+    parity_trace_stream_ << ",\"lio_time\":" << g.lio_time
+                         << ",\"vio_time\":" << g.vio_time
+                         << ",\"imu_count\":" << g.imu.size()
+                         << ",\"image_empty\":" << (g.img.empty() ? 1 : 0);
+  }
+  parity_trace_stream_ << ",\"point_count\":"
+                       << (feats_undistort ? feats_undistort->size() : 0)
+                       << ",\"undistort_sha256\":\""
+                       << fast_livo_parity::pointCloudSha256(feats_undistort)
+                       << "\",\"frame_num\":" << frame_num
+                       << ",\"guard_frame\":" << guard_frame_num_
+                       << ",\"guard_skip_total\":" << guard_skip_total_
+                       << ",\"guard_consec\":" << guard_consec_skip_;
+  if (result) parity_trace_stream_ << ",\"result\":\"" << result << '"';
+  parity_trace_stream_ << ',';
+  fast_livo_parity::writeStateJson(parity_trace_stream_, "state", _state);
+  parity_trace_stream_ << ',';
+  fast_livo_parity::writeStateJson(parity_trace_stream_, "propagat", state_propagat);
+  if (!vio_manager->parity_ekf_trace_.empty() &&
+      std::string(stage) == "vio_after") {
+    std::string ekf = vio_manager->parity_ekf_trace_;
+    if (!ekf.empty() && ekf.back() == ',') ekf.pop_back();
+    parity_trace_stream_ << ",\"ekf_iterations\":[" << ekf << ']';
+    vio_manager->parity_ekf_trace_.clear();
+  }
+  if (!vio_manager->parity_frame_input_sha_.empty() &&
+      std::string(stage) == "vio_after") {
+    parity_trace_stream_ << ",\"frame_input\":{\"sha256\":\""
+                         << vio_manager->parity_frame_input_sha_ << "\"}";
+    vio_manager->parity_frame_input_sha_.clear();
+  }
+  if (!vio_manager->parity_visual_selection_sha_.empty() &&
+      std::string(stage) == "vio_after") {
+    parity_trace_stream_ << ",\"visual_selection\":{\"points\":"
+                         << vio_manager->parity_visual_points_
+                         << ",\"sha256\":\""
+                         << vio_manager->parity_visual_selection_sha_ << "\"}";
+    vio_manager->parity_visual_selection_sha_.clear();
+    vio_manager->parity_visual_points_ = 0;
+  }
+  parity_trace_stream_ << "}\n";
+  parity_trace_stream_.flush();
+}
+
+void LIVMapper::parityInputTrace(const char *stage, const char *topic, double stamp,
+                                 size_t bytes, const std::string &content_sha256,
+                                 uint64_t bag_index, int64_t bag_timestamp_ns)
+{
+  if (!parity_trace_enabled_) return;
+  std::lock_guard<std::mutex> lock(fast_livo_parity::traceMutex());
+  parity_trace_stream_ << "{\"input_seq\":" << ++parity_input_sequence_
+                       << ",\"stage\":\"" << stage << "\",\"topic\":\"" << topic
+                       << "\",\"bag_index\":" << bag_index
+                       << ",\"bag_timestamp_ns\":" << bag_timestamp_ns
+                       << ",\"stamp\":" << std::setprecision(17) << stamp
+                       << ",\"bytes\":" << bytes
+                       << ",\"sha256\":\"" << content_sha256 << "\"}\n";
+  parity_trace_stream_.flush();
+}
+
+void LIVMapper::parityDirectFinish(const std::string &status, const std::string &reason)
+{
+  if (parity_direct_finished_) return;
+  parity_direct_finished_ = true;
+  const std::string tmp = parity_direct_done_path_ + ".tmp";
+  {
+    std::ofstream out(tmp, std::ios::out | std::ios::trunc);
+    if (!out) throw std::runtime_error("cannot write parity direct status: " + tmp);
+    out << "{\n  \"schema\":\"fl2-parity-direct-v1\",\n"
+        << "  \"status\":\"" << status << "\",\n"
+        << "  \"reason\":\"" << reason << "\",\n"
+        << "  \"next_index\":" << parity_direct_next_index_ << ",\n"
+        << "  \"accepted\":" << parity_direct_accepted_ << ",\n"
+        << "  \"sequence\":" << parity_sequence_ << ",\n"
+        << "  \"remaining_imu\":" << imu_buffer.size() << ",\n"
+        << "  \"remaining_lidar\":" << lid_raw_data_buffer.size() << ",\n"
+        << "  \"remaining_image\":" << img_buffer.size() << ",\n"
+        << "  \"origin_bag_timestamp_ns\":" << parity_direct_bag_origin_ns_ << ",\n"
+        << "  \"end_bag_timestamp_ns\":" << parity_direct_end_ns_ << "\n}\n";
+  }
+  if (std::rename(tmp.c_str(), parity_direct_done_path_.c_str()) != 0)
+    throw std::runtime_error("cannot rename parity direct status");
+  RCLCPP_INFO(this->node->get_logger(), "[parity-direct] %s: %s index=%lu seq=%lu",
+              status.c_str(), reason.c_str(),
+              static_cast<unsigned long>(parity_direct_next_index_),
+              static_cast<unsigned long>(parity_sequence_));
+}
+
+bool LIVMapper::parityDirectPump()
+{
+#if defined(FAST_LIVO_HAS_ROSBAG2_CPP)
+  using rosbag2_cpp::Reader;
+  using rosbag2_storage::SerializedBagMessage;
+  if (parity_direct_eof_) return false;
+  if (!parity_direct_initialized_) {
+    rosbag2_storage::StorageOptions storage;
+    storage.uri = parity_direct_bag_;
+    rosbag2_cpp::ConverterOptions converter{"cdr", "cdr"};
+    auto reader = std::make_shared<Reader>();
+    reader->open(storage, converter);
+    rosbag2_storage::StorageFilter filter;
+    filter.topics = {lid_topic, imu_topic, img_topic};
+    reader->set_filter(filter);
+    parity_direct_reader_ = reader;
+    if (reader->has_next()) {
+      parity_direct_pending_ = std::static_pointer_cast<void>(reader->read_next());
+      auto first = std::static_pointer_cast<SerializedBagMessage>(parity_direct_pending_);
+      parity_direct_bag_origin_ns_ = static_cast<uint64_t>(first->time_stamp);
+    }
+    const uint64_t begin = parity_direct_bag_origin_ns_ +
+        static_cast<uint64_t>(std::llround(parity_direct_start_ * 1e9));
+    parity_direct_end_ns_ = parity_direct_window_ > 0.0
+        ? begin + static_cast<uint64_t>(std::llround(parity_direct_window_ * 1e9)) : 0;
+    parity_direct_wait_since_ = std::chrono::steady_clock::now();
+    parity_direct_initialized_ = true;
+  }
+  auto reader = std::static_pointer_cast<Reader>(parity_direct_reader_);
+  if (!parity_direct_pending_ && reader->has_next())
+    parity_direct_pending_ = std::static_pointer_cast<void>(reader->read_next());
+  if (parity_direct_pending_) {
+    auto candidate = std::static_pointer_cast<SerializedBagMessage>(parity_direct_pending_);
+    const uint64_t begin = parity_direct_bag_origin_ns_ +
+        static_cast<uint64_t>(std::llround(parity_direct_start_ * 1e9));
+    if (candidate->time_stamp < static_cast<rcutils_time_point_value_t>(begin)) {
+      parity_direct_pending_.reset();
+      return true;
+    }
+    if (parity_direct_end_ns_ &&
+        candidate->time_stamp >= static_cast<rcutils_time_point_value_t>(parity_direct_end_ns_)) {
+      parity_direct_eof_ = true;
+      return false;
+    }
+    ++parity_direct_next_index_;
+  }
+  if (!parity_direct_pending_) {
+    parity_direct_eof_ = true;
+    return false;
+  }
+  auto message = std::static_pointer_cast<SerializedBagMessage>(parity_direct_pending_);
+  const auto *bytes = message->serialized_data->buffer;
+  const size_t size = message->serialized_data->buffer_length;
+  const std::string topic = message->topic_name;
+  std::string kind;
+  if (topic == imu_topic) kind = "imu";
+  else if (topic == img_topic) kind = "image";
+  else if (topic == lid_topic) kind = "lidar";
+  else throw std::runtime_error("parity direct unexpected topic: " + topic);
+  SHA256_CTX sha_ctx;
+  SHA256_Init(&sha_ctx);
+  SHA256_Update(&sha_ctx, topic.data(), topic.size());
+  const char topic_nul = '\0';
+  SHA256_Update(&sha_ctx, &topic_nul, 1);
+  if (size) SHA256_Update(&sha_ctx, bytes, size);
+  std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
+  SHA256_Final(digest.data(), &sha_ctx);
+  const std::string sha = fast_livo_parity::hexDigest(digest.data(), digest.size());
+  parityInputTrace("bag", kind.c_str(), static_cast<double>(message->time_stamp) * 1e-9,
+                   size, sha, parity_direct_next_index_, message->time_stamp);
+  rclcpp::SerializedMessage serialized(size);
+  std::memcpy(serialized.get_rcl_serialized_message().buffer, bytes, size);
+  serialized.get_rcl_serialized_message().buffer_length = size;
+  if (kind == "imu") {
+    sensor_msgs::msg::Imu msg;
+    rclcpp::Serialization<sensor_msgs::msg::Imu>().deserialize_message(&serialized, &msg);
+    imu_cbk(std::make_shared<sensor_msgs::msg::Imu>(std::move(msg)));
+  } else if (kind == "image") {
+    sensor_msgs::msg::Image msg;
+    rclcpp::Serialization<sensor_msgs::msg::Image>().deserialize_message(&serialized, &msg);
+    img_cbk(std::make_shared<sensor_msgs::msg::Image>(std::move(msg)));
+  } else if (p_pre->lidar_type == AVIA || p_pre->lidar_type == MID360) {
+    livox_custom_msg::CustomMsg msg;
+    rclcpp::Serialization<livox_custom_msg::CustomMsg>().deserialize_message(&serialized, &msg);
+    livox_pcl_cbk(std::make_shared<livox_custom_msg::CustomMsg>(std::move(msg)));
+  } else {
+    sensor_msgs::msg::PointCloud2 msg;
+    rclcpp::Serialization<sensor_msgs::msg::PointCloud2>().deserialize_message(&serialized, &msg);
+    standard_pcl_cbk(std::make_shared<sensor_msgs::msg::PointCloud2>(std::move(msg)));
+  }
+  ++parity_direct_accepted_;
+  parity_direct_pending_.reset();
+  parity_direct_wait_since_ = std::chrono::steady_clock::now();
+  return true;
+#else
+  throw std::runtime_error("parity direct replay requires rosbag2_cpp");
+#endif
+}
+
 void LIVMapper::processImu()
 {
   // double t0 = omp_get_wtime();
@@ -698,7 +901,9 @@ void LIVMapper::stateEstimationAndMapping()
   {
     case VIO:
       if (vio_update_en) {
+        parityTrace("vio_before");
         handleVIO();
+        parityTrace("vio_after");
       } else if (image_state_hook) {
         // _state was propagated to measures.back().vio_time by processImu().
         // Do not publish LioFrame points here: this is an image-cut state, not
@@ -1163,14 +1368,44 @@ void LIVMapper::savePCD()
 void LIVMapper::run(rclcpp::Node::SharedPtr &node) 
 {
   rclcpp::Rate rate(5000);
-  while (rclcpp::ok()) 
+  while (rclcpp::ok())
   {
-    rclcpp::spin_some(this->node);
-    if (!sync_packages(LidarMeasures)) 
+    if (!parity_direct_enabled_) rclcpp::spin_some(this->node);
+    if (!sync_packages(LidarMeasures))
     {
+      if (parity_direct_enabled_) {
+        const bool fed = parityDirectPump();
+        if (!fed && parity_direct_eof_) {
+          const uint64_t queue_size = imu_buffer.size() + lid_raw_data_buffer.size() +
+              lid_header_time_buffer.size() + img_buffer.size() + img_time_buffer.size();
+          if (queue_size == parity_direct_last_queue_size_)
+            ++parity_direct_unchanged_syncs_;
+          else {
+            parity_direct_unchanged_syncs_ = 0;
+            parity_direct_last_queue_size_ = queue_size;
+          }
+          if (parity_direct_unchanged_syncs_ >= 2) {
+            const bool unprocessed_lidar = lidar_pushed ||
+                !lid_raw_data_buffer.empty() || !lid_header_time_buffer.empty();
+            parityDirectFinish(unprocessed_lidar ? "BLOCKED" : "COMPLETE",
+                               unprocessed_lidar ? "unprocessed_lidar_at_eof"
+                                                 : "bag_eof_and_sync_quiescent");
+            break;
+          }
+        } else if (!fed) {
+          const double waited = std::chrono::duration<double>(
+              std::chrono::steady_clock::now() - parity_direct_wait_since_).count();
+          if (waited > parity_direct_stall_timeout_) {
+            parityDirectFinish("BLOCKED", "no_sync_progress_before_bag_eof");
+            throw std::runtime_error("parity direct stalled at sequence " +
+                                     std::to_string(parity_sequence_));
+          }
+        }
+      }
       rate.sleep();
       continue;
     }
+    parityTrace("sync");
     handleFirstFrame();
 
     // ---- 坏帧护栏 ----
@@ -1196,6 +1431,7 @@ void LIVMapper::run(rclcpp::Node::SharedPtr &node)
       }
     }
     processImu();
+    parityTrace("imu");
     bool guard_pass = true;
     if (guard_en_ && guard_flg == LIO) {
       // sync_packages may consume several lidar headers in one LIVO group.
@@ -1228,8 +1464,11 @@ void LIVMapper::run(rclcpp::Node::SharedPtr &node)
         guard_consec_skip_ = 0;
       }
     }
+    parityTrace("guard", guard_pass ? "pass" : "skip");
     if (guard_pass) stateEstimationAndMapping();
   }
+  if (parity_direct_enabled_ && !parity_direct_finished_)
+    parityDirectFinish("COMPLETE", "run_loop_exit");
   savePCD();
 }
 

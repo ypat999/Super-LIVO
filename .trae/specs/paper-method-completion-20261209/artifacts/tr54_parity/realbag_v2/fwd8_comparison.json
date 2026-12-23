@@ -1,0 +1,272 @@
+{
+  "schema": "tr54-direct-comparison-v2",
+  "A": "/tmp/paper_ports/tr54_realbag_v2/fwd8_original",
+  "B": "/tmp/paper_ports/tr54_realbag_v2/fwd8_port",
+  "provenance": {
+    "A": {
+      "kind": "port",
+      "bag": "/home/ywj/slam_data/livo_bag/Retail_Street",
+      "window": "8.0",
+      "start": "0.0",
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "omp_runtime_env": "4",
+      "inverse_composition": "false",
+      "exposure_estimate": "true",
+      "root": "/home/ywj/git/Super-LIVO/third_party/paper_ports/fl2",
+      "out": "/tmp/paper_ports/tr54_realbag_v2/fwd8_original"
+    },
+    "B": {
+      "kind": "port",
+      "bag": "/home/ywj/slam_data/livo_bag/Retail_Street",
+      "window": "8.0",
+      "start": "0.0",
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "omp_runtime_env": "4",
+      "inverse_composition": "false",
+      "exposure_estimate": "true",
+      "root": "/home/ywj/git/Super-LIVO/third_party/paper_ports/fl2",
+      "out": "/tmp/paper_ports/tr54_realbag_v2/fwd8_port"
+    }
+  },
+  "original_port_identity_valid": false,
+  "identity_note": "WARNING: provenance missing, same kind, or same binary; not an original-vs-port comparison",
+  "bag_messages": [
+    1802,
+    1802
+  ],
+  "identical_bag_index_time_topic_bytes": true,
+  "bag_cdr_sha_compared": true,
+  "identical_bag_cdr_sha256": true,
+  "identical_bag_cdr_and_timestamps": true,
+  "recv_cdr_sha_events": [
+    0,
+    0
+  ],
+  "recv_cdr_sha_compared": false,
+  "identical_recv_cdr_sha256": null,
+  "stage_keys": [
+    635,
+    635
+  ],
+  "common_stage_keys": 635,
+  "duplicate_stage_keys_A": {},
+  "duplicate_stage_keys_B": {},
+  "missing_stage_keys_in_A": [],
+  "missing_stage_keys_in_B": [],
+  "first_differences": {
+    "undistort_sha256": {
+      "count": 0,
+      "first": null
+    },
+    "imu_count": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "point_count": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "lio_time": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "vio_time": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "last_lio_time": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "state": {
+      "compared": 635,
+      "nonidentical_records": 0,
+      "max_abs_double_diff": 0.0,
+      "first": null
+    },
+    "propagat": {
+      "compared": 635,
+      "nonidentical_records": 0,
+      "max_abs_double_diff": 0.0,
+      "first": null
+    },
+    "vio_updater": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_meas": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_accepted": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_end": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_z_sha": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_H_sha": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_exposure_col_sha": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_solution_sha": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_state_sha": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_error": {
+      "count": 265,
+      "max_abs_double_diff": 0.0001220703125,
+      "first": {
+        "seq_iter": [
+          12,
+          10
+        ],
+        "A": 90.14359283447266,
+        "B": 90.14358520507812,
+        "abs_diff": 7.62939453125e-06,
+        "level": [
+          1,
+          1
+        ]
+      }
+    },
+    "vio_last_error": {
+      "count": 261,
+      "max_abs_double_diff": 0.0001220703125,
+      "first": {
+        "seq_iter": [
+          12,
+          10
+        ],
+        "A": 90.14359283447266,
+        "B": 90.14358520507812,
+        "abs_diff": 7.62939453125e-06,
+        "level": [
+          1,
+          1
+        ]
+      }
+    }
+  },
+  "vio_iterations": [
+    1218,
+    1218
+  ],
+  "common_vio_iterations": 1218,
+  "vio_path_counts": {
+    "A": {
+      "updater": {
+        "forward": 1218
+      },
+      "levels": {
+        "3": 251,
+        "2": 332,
+        "1": 298,
+        "0": 337
+      },
+      "accepted": 951,
+      "zero_meas": 0,
+      "exposure_nonempty": 1218,
+      "solution_nonempty": 951
+    },
+    "B": {
+      "updater": {
+        "forward": 1218
+      },
+      "levels": {
+        "3": 251,
+        "2": 332,
+        "1": 298,
+        "0": 337
+      },
+      "accepted": 951,
+      "zero_meas": 0,
+      "exposure_nonempty": 1218,
+      "solution_nonempty": 951
+    }
+  },
+  "frame_input": {
+    "records": [
+      0,
+      0
+    ],
+    "common": 0,
+    "different": 0,
+    "first_different_seq": null,
+    "missing_in_A": [],
+    "missing_in_B": []
+  },
+  "visual_selection": {
+    "records": [
+      75,
+      75
+    ],
+    "common": 75,
+    "different": 0,
+    "first_different_seq": null,
+    "missing_in_A": [],
+    "missing_in_B": []
+  },
+  "summary": {
+    "critical_stage_difference_records": 0,
+    "critical_vio_difference_records": 0,
+    "visual_selection_differences": 0,
+    "frame_input_differences": 0,
+    "input_exact_cdr_compared": true,
+    "note": "error/last_error LSB differences are informational; exact hashes and acceptance/branch fields are the critical evidence."
+  }
+}

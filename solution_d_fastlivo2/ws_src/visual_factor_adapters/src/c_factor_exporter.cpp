@@ -612,6 +612,11 @@ class CExporter {
     return retry_queue_->isClaimActive(claim);
   }
 
+  bool payloadMatchesClaimForTest(const TestRetryQueue::Claimed& claim) {
+    std::lock_guard<std::mutex> lock(history_mutex_);
+    return retry_snapshots_.contains(claim.key, claim.generation);
+  }
+
   bool completeStaleClaimForTest(const TestRetryQueue::Claimed& claim) {
     std::lock_guard<std::mutex> lock(history_mutex_);
     const auto events = retry_queue_->completeProcessing(

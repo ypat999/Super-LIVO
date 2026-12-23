@@ -8,8 +8,10 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
+#include <opencv2/imgproc.hpp>
 #include <unistd.h>
 
 #include "../src/c_factor_exporter.cpp"
@@ -21,6 +23,17 @@ using TestExporter = CExporter;
 
 void require(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
+}
+
+using TestClaim = TestExporter::TestRetryQueue::Claimed;
+using TestKey = TestExporter::TestRetryQueue::Key;
+
+TestClaim claimFromBatch(TestExporter& exporter, const TestKey& key) {
+  auto claims = exporter.claimBatchForTest(8);
+  auto it = std::find_if(claims.begin(), claims.end(),
+                         [&](const TestClaim& claim) { return claim.key == key; });
+  require(it != claims.end(), "real snapshot entry found in retry claim batch");
+  return *it;
 }
 
 LioFrame::SharedPtr lioFrame(double stamp, std::uint64_t sequence) {
@@ -192,6 +205,216 @@ std::vector<ChainGeneration> produceContinuousResetChain() {
   return chain;
 }
 
+cv::Mat metricScaleMotionImage() {
+  cv::Mat image(240, 320, CV_32FC1);
+  for (int y = 0; y < image.rows; ++y) {
+    for (int x = 0; x < image.cols; ++x) {
+      const double value = 128.0 +
+          18.0 * std::sin(2.0 * M_PI * x / 41.0) *
+              std::cos(2.0 * M_PI * y / 37.0) +
+          13.0 * std::sin(2.0 * M_PI * x / 23.0 + 0.7) *
+              std::cos(2.0 * M_PI * y / 19.0 + 0.3) +
+          8.0 * std::sin(2.0 * M_PI * x / 11.0 + 1.1);
+      image.at<float>(y, x) = static_cast<float>(value);
+    }
+  }
+  image.convertTo(image, CV_8U);
+  return image;
+}
+
+superlivo_c::PyramidPtr metricScaleTranslatedPyramid(
+    const cv::Mat& host, const superlivo_c::Pinhole& cam, double depth_z,
+    double translation) {
+  cv::Mat map1(host.size(), CV_32FC1);
+  cv::Mat map2(host.size(), CV_32FC1);
+  for (int y = 0; y < host.rows; ++y) {
+    for (int x = 0; x < host.cols; ++x) {
+      const Eigen::Vector3d ray = cam.unprojectNormalized(x, y);
+      const Eigen::Vector3d current_point = ray * (depth_z / ray.z());
+      const Eigen::Vector3d host_point =
+          current_point + Eigen::Vector3d(translation, 0.0, 0.0);
+      map1.at<float>(y, x) = static_cast<float>(cam.project(host_point).x());
+      map2.at<float>(y, x) = static_cast<float>(cam.project(host_point).y());
+    }
+  }
+  cv::Mat current;
+  cv::remap(host, current, map1, map2, cv::INTER_LINEAR,
+            cv::BORDER_REFLECT101);
+  return superlivo_c::Pyramid::build(current, 3);
+}
+
+superlivo_c::FactorSnapshot produceMetricScaleSnapshot(
+    double scale, std::uint64_t sequence) {
+  namespace sc = superlivo_c;
+  sc::Pinhole cam(200.0, 200.0, 160.0, 120.0, 320, 240, {});
+  sc::SelectorOptions selector;
+  selector.min_gradient = 10.0f;
+  selector.max_points = 300;
+  sc::StereoDepthOptions stereo;
+  stereo.min_depth = 0.4;
+  stereo.max_depth = 80.0;  // Fixed across scales; covers 5*7.5=37.5 m.
+  sc::MetricTrackingOptions metric;
+  metric.use_external_depth = true;
+  metric.min_host_interval_s = 0.0;
+  metric.retire_after_consecutive_failures = 100;
+  metric.reset_after_consecutive_tracking_failures = 3;
+  metric.rotation_prior_weight = 0.0;
+  sc::MetricFrontend frontend(cam, Eigen::Isometry3d::Identity(),
+                              sc::TrackerOptions(), selector,
+                              sc::KeyframeOptions(), stereo, metric);
+  const Eigen::Isometry3d T_wc_host = Eigen::Isometry3d::Identity();
+  Eigen::Isometry3d T_wc_current = Eigen::Isometry3d::Identity();
+  T_wc_current.translation().x() = 0.1 * scale;
+  frontend.setPoseCallback([&](double stamp, sc::MetricPose& pose) {
+    pose.stamp = stamp;
+    pose.generation = 0;
+    pose.T_w_i = stamp < 10.05 ? T_wc_host : T_wc_current;
+    pose.T_i_c = Eigen::Isometry3d::Identity();
+    return true;
+  });
+  frontend.setDepthCallback([&](double, const Eigen::Vector2d&, double& z,
+                                double& variance) {
+    z = 5.0 * scale;
+    variance = 0.01;
+    return true;
+  });
+  const cv::Mat host_image = metricScaleMotionImage();
+  const auto first = frontend.processFrame(
+      10.0, sc::Pyramid::build(host_image, 3));
+  require(first.new_points > 10,
+          "scale chain seeds real metric landmarks: selected=" +
+              std::to_string(first.selected) +
+              " dq=" + std::to_string(first.depth_queries) +
+              " dh=" + std::to_string(first.depth_hits) +
+              " created=" + std::to_string(first.new_points) +
+              " reason=" + first.reason);
+  const auto second = frontend.processFrame(
+      10.1, metricScaleTranslatedPyramid(
+                host_image, cam, 5.0 * scale, 0.1 * scale));
+  require(second.tracking_valid && second.snapshot.observations.size() >= 12,
+          "scale chain tracks and exports real metric observations: candidates=" +
+              std::to_string(second.candidates) +
+              " inliers=" + std::to_string(second.inliers) +
+              " obs=" + std::to_string(second.snapshot.observations.size()) +
+              " geometry_gated=" + std::to_string(second.geometry_gated) +
+              " reason=" + second.reason);
+  auto snapshot = second.snapshot;
+  snapshot.sequence = sequence;
+  return snapshot;
+}
+
+fast_livo_split_msgs::msg::VisualFactor publishMetricScaleFactor(
+    const rclcpp::Node::SharedPtr& node,
+    const superlivo_c::FactorSnapshot& snapshot) {
+  auto scale_node = std::make_shared<rclcpp::Node>(
+      "metric_scale_exporter_" + std::to_string(snapshot.sequence) + "_" +
+          std::to_string(::getpid()));
+  scale_node->declare_parameter("split.snapshot_retry_enabled", false);
+  scale_node->declare_parameter("split.min_observations", 12);
+  scale_node->declare_parameter("split.max_factor_age_s", 0.25);
+  scale_node->declare_parameter("c.depth_source", "lio_scan");
+  scale_node->declare_parameter("c.external_depth_mode", "off");
+  scale_node->declare_parameter("c.metric_pose_wait_s", 0.0);
+  scale_node->declare_parameter(
+      "super_livo_visual.odom.tum_save_dir",
+      "/tmp/super_livo_scale_test_" + std::to_string(::getpid()));
+  const std::string topic = "/metric_scale_test_" +
+      std::to_string(snapshot.sequence);
+  scale_node->declare_parameter("split.factor_topic", topic);
+  CExporter exporter(scale_node);
+  auto host_frame = lioFrame(10.0, 1);
+  host_frame->state.odom.pose.pose =
+      fast_livo_split::toMsg(Eigen::Isometry3d::Identity());
+  Eigen::Isometry3d T_current = Eigen::Isometry3d::Identity();
+  T_current.translation().x() = snapshot.T_w_i.translation().x();
+  auto current_frame = lioFrame(10.1, 2);
+  current_frame->state.odom.pose.pose = fast_livo_split::toMsg(T_current);
+  exporter.onLioFrameForTest(host_frame);
+  exporter.onLioFrameForTest(current_frame);
+  fast_livo_split_msgs::msg::VisualFactor published;
+  int received = 0;
+  auto subscription = node->create_subscription<
+      fast_livo_split_msgs::msg::VisualFactor>(
+          topic, rclcpp::QoS(20).best_effort(),
+          [&](const fast_livo_split_msgs::msg::VisualFactor& msg) {
+            published = msg;
+            ++received;
+          });
+  for (int i = 0; i < 40; ++i) {
+    rclcpp::spin_some(node);
+    rclcpp::spin_some(scale_node);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  const auto result = exporter.processForTest(snapshot);
+  require(result == TestExporter::TestRetryQueue::ProcessResult::kPublished,
+          "scaled real snapshot publishes through exporter");
+  for (int i = 0; i < 50 && received == 0; ++i) {
+    rclcpp::spin_some(node);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  require(received == 1 && published.observations.size() >= 12,
+          "actual exporter ROS message contains scaled observations");
+  return published;
+}
+
+void testMetricScaleInitializationAndExport(
+    const rclcpp::Node::SharedPtr& node) {
+  const std::vector<double> scales{0.5, 2.0, 7.5};
+  std::unordered_map<std::uint64_t, superlivo_c::ReprojectionObservation> base;
+  std::unordered_map<std::uint64_t, geometry_msgs::msg::Point> base_world;
+  for (size_t index = 0; index < scales.size(); ++index) {
+    const double scale = scales[index];
+    auto snapshot = produceMetricScaleSnapshot(scale, 900 + index);
+    const auto factor = publishMetricScaleFactor(node, snapshot);
+    std::unordered_map<std::uint64_t,
+                       fast_livo_split_msgs::msg::VisualObservation> messages;
+    for (const auto& obs : factor.observations) messages.emplace(obs.point_id, obs);
+    std::size_t common_ids = 0;
+    for (const auto& original : snapshot.observations) {
+      const auto it = messages.find(original.landmark_id);
+      require(it != messages.end(), "every tracked landmark reaches ROS factor");
+      const auto& msg = it->second;
+      require(msg.host_stamp == original.host_stamp &&
+                  msg.depth_source == "metric_stereo" &&
+                  !msg.depth_valid,
+              "missing scan preserves verified metric-rho source");
+      require(std::abs(msg.ray_camera.x - original.bearing.x()) < 1e-12 &&
+                  std::abs(msg.ray_camera.y - original.bearing.y()) < 1e-12 &&
+                  std::abs(msg.ray_camera.z - original.bearing.z()) < 1e-12,
+              "exported ray matches frontend landmark bearing");
+      if (index == 0) {
+        base.emplace(original.landmark_id, original);
+        base_world.emplace(original.landmark_id, msg.point_w);
+      } else {
+        const auto base_it = base.find(original.landmark_id);
+        const auto bw_it = base_world.find(original.landmark_id);
+        if (base_it == base.end() || bw_it == base_world.end()) continue;
+        ++common_ids;
+        const auto& b = base_it->second;
+        const auto& bw = bw_it->second;
+        const double relative_scale = scale / scales[0];
+        const double expected_rho = b.rho / relative_scale;
+        require(std::abs(original.rho - expected_rho) <=
+                    2e-4 * std::max(expected_rho, 1e-6),
+                "frontend rho scales inversely with metric z");
+        require(std::abs(original.uv.x() - b.uv.x()) < 0.08 &&
+                    std::abs(original.uv.y() - b.uv.y()) < 0.08 &&
+                    std::abs(msg.u - b.uv.x()) < 0.08 &&
+                    std::abs(msg.v - b.uv.y()) < 0.08,
+                "frontend and exported current pixels are scale invariant");
+        const double world_error = std::hypot(
+            msg.point_w.x - relative_scale * bw.x,
+            msg.point_w.y - relative_scale * bw.y,
+            msg.point_w.z - relative_scale * bw.z);
+        require(world_error <= 0.03 * relative_scale + 1e-9,
+                "actual exporter world point scales with metric scale");
+      }
+    }
+    require(index == 0 || common_ids >= 12,
+            "scale comparison checks at least 12 common real landmark IDs");
+  }
+}
+
 void testConsecutiveCResetsThenLioResetChain(
     CExporter& exporter, const rclcpp::Node::SharedPtr& node) {
   const auto chain = produceContinuousResetChain();
@@ -201,26 +424,33 @@ void testConsecutiveCResetsThenLioResetChain(
   old_snapshot.lio_generation = exporter.testState().lio_generation;
   old_snapshot.stamp = 40.0;
   exporter.onSnapshotForTest(old_snapshot);
-  const auto old_claim = exporter.claimForTest({41.0, 701});
-  require(old_claim.has_value(), "continuous-chain old claim is in flight");
+  const TestKey same_key{40.0, 700};
+  const auto old_claim = claimFromBatch(exporter, same_key);
+  require(exporter.payloadMatchesClaimForTest(old_claim),
+          "continuous-chain old payload belongs to exact old claim");
 
   exporter.onLioFrameForTest(lioFrame(9.0, 90));
   require(exporter.testState().resets >= 1,
           "continuous-chain LIO reset executed");
-  require(!exporter.isClaimActiveForTest(*old_claim),
+  require(!exporter.isClaimActiveForTest(old_claim),
           "continuous-chain old claim invalidated by LIO reset");
 
   auto new_snapshot = chain[2].snapshot;
-  new_snapshot.sequence = 701;
+  new_snapshot.sequence = same_key.sequence;
   new_snapshot.lio_generation = exporter.testState().lio_generation;
-  new_snapshot.stamp = 40.0;
+  new_snapshot.stamp = same_key.stamp;
   exporter.onSnapshotForTest(new_snapshot);
-  require(exporter.testState().payload_size >= 1,
+  const auto new_claim = claimFromBatch(exporter, same_key);
+  require(new_claim.key == old_claim.key &&
+              new_claim.generation != old_claim.generation,
+          "same stamp/sequence starts a distinct post-reset claim epoch");
+  require(exporter.payloadMatchesClaimForTest(new_claim),
           "new-generation same-key payload retained");
-  const auto before_complete = exporter.testState().payload_size;
-  exporter.completeStaleClaimForTest(*old_claim);
-  require(exporter.testState().payload_size == before_complete,
-          "late old chain completion cannot remove new payload");
+  exporter.completeStaleClaimForTest(old_claim);
+  require(exporter.payloadMatchesClaimForTest(new_claim) &&
+              exporter.isClaimActiveForTest(new_claim),
+          "late old chain completion cannot remove same-key new payload");
+  exporter.completeStaleClaimForTest(new_claim);
   (void)node;
 }
 
@@ -365,8 +595,10 @@ int main(int argc, char** argv) {
     auto old_c_session = futureSnapshot(40.0, 500, 1);
     old_c_session.generation = 20;
     exporter.onSnapshotForTest(old_c_session);
-    const auto old_c_claim = exporter.claimForTest({41.0, 501});
-    require(old_c_claim.has_value(), "old C-session claim created");
+    const TestKey c_same_key{40.0, 500};
+    const auto old_c_claim = claimFromBatch(exporter, c_same_key);
+    require(exporter.payloadMatchesClaimForTest(old_c_claim),
+            "old C-session payload belongs to exact old claim");
     auto restarted = futureSnapshot(10.0, 1, 1);
     restarted.generation = 1;
     exporter.onSnapshotForTest(restarted);
@@ -375,25 +607,35 @@ int main(int argc, char** argv) {
         restart_state.c_map_generation != 1 ||
         restart_state.retry_waiting != 1 || restart_state.payload_size != 1 ||
         restart_state.history_size < 2 ||
-        exporter.isClaimActiveForTest(*old_c_claim)) {
+        exporter.isClaimActiveForTest(old_c_claim)) {
       std::cerr << "FAIL: C sequence/map restart did not isolate old claims "
                    "while preserving LIO history\n";
-      ++failures;
-    }
-    exporter.completeStaleClaimForTest(*old_c_claim);
-    if (exporter.testState().payload_size != 1) {
-      std::cerr << "FAIL: old C-session completion removed new payload\n";
       ++failures;
     }
     auto restarted_next = futureSnapshot(10.1, 2, 1);
     restarted_next.generation = 2;
     exporter.onSnapshotForTest(restarted_next);
+    auto replacement_c_session = futureSnapshot(
+        c_same_key.stamp, c_same_key.sequence, 1);
+    replacement_c_session.generation = 3;
+    exporter.onSnapshotForTest(replacement_c_session);
+    const auto new_c_claim = claimFromBatch(exporter, c_same_key);
+    require(new_c_claim.key == old_c_claim.key &&
+                new_c_claim.generation != old_c_claim.generation &&
+                exporter.payloadMatchesClaimForTest(new_c_claim),
+            "C restart permits same-key replacement in a new claim epoch");
+    exporter.completeStaleClaimForTest(old_c_claim);
+    require(exporter.payloadMatchesClaimForTest(new_c_claim) &&
+                exporter.isClaimActiveForTest(new_c_claim),
+            "old C-session completion cannot remove same-key new payload");
+    exporter.completeStaleClaimForTest(new_c_claim);
     if (exporter.testState().c_sequence_restarts != 1) {
       std::cerr << "FAIL: new C sequence was not accepted monotonically\n";
       ++failures;
     }
 
     testConsecutiveCResetsThenLioResetChain(exporter, node);
+    testMetricScaleInitializationAndExport(node);
 
     std::cout << "test_lio_reset_export: failures=" << failures << "\n";
   } catch (const std::exception& error) {

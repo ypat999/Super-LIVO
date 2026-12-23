@@ -7,7 +7,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| [exp_records.md](exp_records.md) | **主线实验日志**（按编号追加）：每次改动的原因、命令、数据与结论；含四路在线 LIVO 产品、轨迹一致性、Retail/Bright 完整回放，以及 B-Lite 完整三臂、NTU 评估、全量彩色 PCD 与历史对齐否定结果 |
+| [exp_records.md](exp_records.md) | **主线实验日志**（按编号追加，当前至 §62）：每次改动的原因、命令、数据与结论；§55–§59 为四路在线 LIVO 产品、轨迹一致性和 Retail/Bright 完整回放，§61 为 A 后续九项改进实验计划，§62 为方案 A 体素 patch 精度/加速实验与正式生产版本（48ff5c6） |
 | [paper_method_effectiveness_20261213.md](paper_method_effectiveness_20261213.md) | 论文方法移植的有效性复核：采样边界、LIO/IMU parity、guard、19D/RS 增广；区分已验证有效、仅可运行、无效/作废与未证实结论 |
 | [scripts/paper_matrix/](scripts/paper_matrix/) | **当前主线跑批**：四臂 `fl2 / a / b / sl` × 七个序列，1x 实时、统一探针、互斥与残留清理 |
 | [paper_compare/REPORT.md](paper_compare/REPORT.md) | 论文对比矩阵汇总（时效性 / 精度 / 成图） |

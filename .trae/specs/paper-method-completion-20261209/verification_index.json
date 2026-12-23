@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-12T16:57:35+08:00",
+  "generated_at": "2026-12-13T04:45:00+08:00",
   "scope": [
     "third_party/paper_ports/fl2",
     "third_party/paper_ports/superlio",
@@ -10,7 +10,7 @@
   "accuracy_claim": "none; no ground truth or absolute ATE evaluation",
   "artifacts": {
     "fl2_binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
-    "fl2_binary_sha256": "7f6996c7bb69542c5f2183ed6f570a7659b0b0cfd0681322d2e763a592f94405",
+    "fl2_binary_sha256": "1eee04687a476ee4ab0d2491093d29d9ba432c967002a5b27e5d01c5f58853ea",
     "superlio_library": "/tmp/paper_ports/superlio/build/super_lio/liblio.so",
     "superlio_library_sha256": "3fee2367a47d7c2ac591652fe80b4aa568a3e1816e0a5cee9db447b55b2a582b",
     "fl2_csv_columns": 63
@@ -19,12 +19,13 @@
     {
       "name": "fl2_ctest",
       "command": "ctest --test-dir /tmp/paper_ports/completion_20261209/fl2_build --output-on-failure",
-      "result": "6/6 passed",
+      "result": "7/7 passed",
       "tests": [
         "rs_trajectory_math",
         "rs_diagnostics_csv",
         "rs_augmented_runtime",
         "rs_lidar_row_jacobian",
+        "vio_sampling_bounds",
         "rs_config_presets",
         "rs_imu_propagation"
       ]
@@ -71,7 +72,7 @@
       "active_frames": 60,
       "vio_joint_updates_final_csv": 595,
       "vio_rejections": 0,
-      "lio_inverse_condition_min": 4.019545e-6,
+      "lio_inverse_condition_min": 4.019545e-06,
       "lio_inverse_condition_max": 0.004231992,
       "notes": "First 63-column schema run; per-frame LIO counters and condition diagnostics verified."
     },
@@ -257,7 +258,7 @@
           "bias_g": 1e-12,
           "bias_a": 1e-10,
           "gravity": 1e-10,
-          "cov": 1e-9,
+          "cov": 1e-09,
           "map_numeric": 1e-10
         },
         "structure_match": true,
@@ -294,21 +295,142 @@
       "imu_fixture_inconclusive": {
         "directory": "/tmp/paper_ports/tr54_20261212",
         "unwarmed_state_cov_max_diff": 0.0,
-        "first_frame_point_max_diff_m": 4.754066467285156e-4,
+        "first_frame_point_max_diff_m": 0.0004754066467285156,
         "different_first_frame_points": 48,
         "later_five_frames_identical": true,
         "zero_curvature_control_all_identical": true,
         "interpretation": "First-frame deskew/initialization boundary; original has uninitialized last_prop_end_time while port initializes it. Not proven RS regression.",
         "warmup_variant_status": "INVALID_TIME_SEQUENCE_OR_INCONCLUSIVE",
-        "warmup_max_state_diff": 9.264577957464604e-4,
+        "warmup_max_state_diff": 0.0009264577957464604,
         "warmup_max_cov_diff": 0.13616428871925612,
-        "warmup_max_point_diff": 9.435415267944336e-5
+        "warmup_max_point_diff": 9.435415267944336e-05
       },
       "remaining": "Full validated IMU propagation, complete multi-patch VIO optimization and deterministic same-input original-vs-port online parity remain uncovered; do not close TR-5.4 or AC-5 from this partial evidence."
+    },
+    {
+      "id": "tr54_realbag_sampling_bounds_and_full_repeat_20261213",
+      "directory": "/tmp/paper_ports/tr54_realbag_v2",
+      "archive": ".trae/specs/paper-method-completion-20261209/artifacts/tr54_parity/realbag_v2",
+      "status": "port_repeatability_pass_original_postfix_parity_open",
+      "input": {
+        "bag": "/home/ywj/slam_data/livo_bag/Retail_Street",
+        "full_bag_messages": 30157,
+        "topics": {
+          "imu": 27447,
+          "lidar": 1355,
+          "image": 1355
+        },
+        "cdr_sha256_compared": true,
+        "timestamp_topic_bytes_compared": true
+      },
+      "sampling_fix": {
+        "helper": "third_party/paper_ports/fl2/include/vio_sampling.hpp",
+        "forward_and_inverse_guards": true,
+        "test": "vio_sampling_bounds",
+        "gradient_access": "-scale/+2scale",
+        "full_bag_rejected_iteration_points": 49,
+        "first_rejected_seq": 596
+      },
+      "postfix_full_bag_ab": {
+        "runs": [
+          "boundsfix2_full_port_a",
+          "boundsfix2_full_port_b"
+        ],
+        "binary_sha256": "1eee04687a476ee4ab0d2491093d29d9ba432c967002a5b27e5d01c5f58853ea",
+        "stage_keys_each": 10827,
+        "common_stage_keys": 10827,
+        "frame_input_hashes": 1350,
+        "visual_selections": 1349,
+        "vio_iterations_each": 21732,
+        "accepted_each": 18574,
+        "zero_meas": 0,
+        "nonempty_cloud_imu_stages_with_samples": 1351,
+        "nonempty_cloud_zero_imu_stages": 0,
+        "critical_stage_differences": 0,
+        "critical_vio_differences": 0,
+        "visual_selection_differences": 0,
+        "frame_input_differences": 0,
+        "residual_error_lsb_differences": 5094,
+        "acceptance_or_end_differences": 0,
+        "lidar_pose_lines_each": 1351,
+        "identical_lidar_pose_lines": 1351,
+        "raw_pcd_points": 18893899,
+        "raw_pcd_sha256": "8d720a36098f35b0c4937692a3ccb9adcf9cc228443a81b69ddd3399db49ece4",
+        "downsampled_pcd_points": 100514,
+        "downsampled_pcd_sha256": "3f4e0617c3706f72807cd73cb5fb235f3271bcb262c7d21dcb92e50e476d1dec",
+        "pcd_delivery": "/home/ywj/slam_data/output/paper_pcd_comparison_20261212/fl2/tr54_vio_bounds_fix/",
+        "node_rc": 0,
+        "harness_rc": 0,
+        "remaining_lidar": 0
+      },
+      "remaining": "Do not claim TR-5.4 from port self-repeatability. Need a controlled original baseline with only intended fixes synchronized or per-stage LIO/map/initialization parity, then full original-vs-port comparison; ASan/UBSan and Task 8 consolidation also remain open.",
+      "identity_correction": {
+        "cause": "run_direct.sh read $2 after shift, so positional original was ignored",
+        "affected": "All direct-run directories named *_original before verified_orig8_a, including tr54_realbag/original_real8 and fwd8/inv8/expoff8/fwd30/full original labels",
+        "conclusion": "Earlier direct original-vs-port zero-difference claims are withdrawn. Those pairs are port/port evidence only.",
+        "fix": "Runner uses $1, validates kind and records kind_arg; comparator requires distinct original/port provenance and binaries; identity_audit.json archives the audit."
+      },
+      "prefixed_port_port_8s": {
+        "stage_keys": 635,
+        "forward_iterations": 1218,
+        "accepted": 951,
+        "exposure_column_compared": true,
+        "critical_differences": 0,
+        "inverse_iterations": 1122,
+        "inverse_accepted": 844,
+        "exposure_off_iterations": 1208,
+        "identity": "port/port despite old original directory name"
+      },
+      "prefixed_port_port_30s": {
+        "stage_keys": 2387,
+        "forward_iterations": 4592,
+        "nonempty_cloud_imu_stages_with_samples": 296,
+        "nonempty_cloud_zero_imu_stages": 0,
+        "critical_differences": 0,
+        "identity": "port/port despite old original directory name"
+      },
+      "prefixed_port_port_full_bag_divergence": {
+        "first_meaningful_vio_divergence_seq": 730,
+        "original_iterations": 22044,
+        "port_iterations": 21946,
+        "common_iterations": 21445,
+        "visual_selection_differences": 988,
+        "trajectory_position_mean_m": 0.0034963402416836402,
+        "trajectory_position_max_m": 0.02710079485919158,
+        "note": "Exact same bag input. Out-of-bounds patch reads and scheduling/run-history dependence explain the first observed divergence; no accuracy claim.",
+        "identity": "port/port despite old original directory name"
+      },
+      "verified_true_original_8s": {
+        "directory": "/tmp/paper_ports/tr54_realbag_v2/verified_orig8_a",
+        "original_binary_sha256": "414bf61ee04c021310ee02ae52dfcd500ba762eedff271fad1325b4f70c55a3f",
+        "port_binary_sha256": "1eee04687a476ee4ab0d2491093d29d9ba432c967002a5b27e5d01c5f58853ea",
+        "identity_valid": true,
+        "done_status": "COMPLETE",
+        "sequence": 159,
+        "node_rc": 139,
+        "shutdown_note": "SIGINT/shutdown segmentation fault after algorithm completion; not a clean exit",
+        "guard_skips": 19,
+        "port_guard_skips": 0,
+        "common_state_different_records": 608,
+        "stage_keys": [
+          694,
+          635
+        ],
+        "vio_iterations": [
+          985,
+          1218
+        ],
+        "visual_selection_records": [
+          57,
+          75
+        ],
+        "first_vio_hash_difference_seq": 10,
+        "interpretation": "Not an isolated RS comparison: original lacks port guard and IMU initialization/propagation fixes, and differs in earlier LIO/visual state. Full post-fix original-vs-port equivalence remains open."
+      }
     }
   ],
   "open_items": [
-    "Explain residual full-bag C/D run variation (mean 8.37 mm, max 36.28 mm); test same-IMU-set initialization or pre-downsample point/prior hashes before claiming deterministic default-off equivalence.",
+    "Out-of-bounds VIO patch reads explain run-history/thread dependence at least in part and post-fix port full-bag A/B is bit-identical. True original-vs-port parity remains open because verified original lacks guard/IMU fixes and differs at seq 10 before most guard skips; separate IMU timeline jump behavior also remains open.",
     "Diagnose separate IMU timeline jump/loop-back behavior; A's 0.509 s jump coincided with a major trajectory difference.",
     "Paper VI-B Eq.(20) beam-divergence ranging term is absent in port and upstream; any future implementation needs independent tests and must not be conflated with the repeatability fix.",
     "Diagnose late low-constraint LIO frames with clone correction norms up to 88.006 and covariance changes up to 0.854382; do not tune them away without evidence.",

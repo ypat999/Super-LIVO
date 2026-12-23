@@ -1,0 +1,545 @@
+{
+  "schema": "tr54-direct-comparison-v2",
+  "A": "/tmp/paper_ports/tr54_realbag_v2/verified_orig8_a",
+  "B": "/tmp/paper_ports/tr54_realbag_v2/boundsfix2_8_a",
+  "provenance": {
+    "A": {
+      "kind": "original",
+      "kind_arg": "original",
+      "bag": "/home/ywj/slam_data/livo_bag/Retail_Street",
+      "window": "8.0",
+      "start": "0.0",
+      "binary": "/tmp/paper_ports/tr54_original_direct_build/fastlivo_mapping",
+      "omp_runtime_env": "4",
+      "inverse_composition": "false",
+      "exposure_estimate": "true",
+      "root": "/tmp/paper_ports/tr54_original_direct_src",
+      "out": "/tmp/paper_ports/tr54_realbag_v2/verified_orig8_a"
+    },
+    "B": {
+      "kind": "port",
+      "bag": "/home/ywj/slam_data/livo_bag/Retail_Street",
+      "window": "8.0",
+      "start": "0.0",
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "omp_runtime_env": "4",
+      "inverse_composition": "false",
+      "exposure_estimate": "true",
+      "root": "/home/ywj/git/Super-LIVO/third_party/paper_ports/fl2",
+      "out": "/tmp/paper_ports/tr54_realbag_v2/boundsfix2_8_a"
+    }
+  },
+  "original_port_identity_valid": true,
+  "identity_note": "distinct original/port provenance verified",
+  "bag_messages": [
+    1802,
+    1802
+  ],
+  "identical_bag_index_time_topic_bytes": true,
+  "bag_cdr_sha_compared": true,
+  "identical_bag_cdr_sha256": true,
+  "identical_bag_cdr_and_timestamps": true,
+  "recv_cdr_sha_events": [
+    1802,
+    0
+  ],
+  "recv_cdr_sha_compared": false,
+  "identical_recv_cdr_sha256": null,
+  "stage_keys": [
+    694,
+    635
+  ],
+  "common_stage_keys": 635,
+  "duplicate_stage_keys_A": {},
+  "duplicate_stage_keys_B": {},
+  "missing_stage_keys_in_A": [],
+  "missing_stage_keys_in_B": [
+    [
+      7,
+      "lio_after"
+    ],
+    [
+      9,
+      "lio_after"
+    ],
+    [
+      11,
+      "lio_after"
+    ],
+    [
+      13,
+      "lio_after"
+    ],
+    [
+      17,
+      "lio_after"
+    ],
+    [
+      19,
+      "lio_after"
+    ],
+    [
+      23,
+      "lio_after"
+    ],
+    [
+      25,
+      "lio_after"
+    ],
+    [
+      29,
+      "lio_after"
+    ],
+    [
+      31,
+      "lio_after"
+    ],
+    [
+      33,
+      "lio_after"
+    ],
+    [
+      35,
+      "lio_after"
+    ],
+    [
+      39,
+      "lio_after"
+    ],
+    [
+      41,
+      "lio_after"
+    ],
+    [
+      45,
+      "lio_after"
+    ],
+    [
+      47,
+      "lio_after"
+    ],
+    [
+      49,
+      "lio_after"
+    ],
+    [
+      51,
+      "lio_after"
+    ],
+    [
+      55,
+      "lio_after"
+    ],
+    [
+      57,
+      "lio_after"
+    ],
+    [
+      59,
+      "lio_after"
+    ],
+    [
+      61,
+      "lio_after"
+    ],
+    [
+      65,
+      "lio_after"
+    ],
+    [
+      67,
+      "lio_after"
+    ],
+    [
+      71,
+      "lio_after"
+    ],
+    [
+      73,
+      "lio_after"
+    ],
+    [
+      75,
+      "lio_after"
+    ],
+    [
+      77,
+      "lio_after"
+    ],
+    [
+      81,
+      "lio_after"
+    ],
+    [
+      83,
+      "lio_after"
+    ]
+  ],
+  "first_differences": {
+    "undistort_sha256": {
+      "count": 215,
+      "first": {
+        "key": [
+          17,
+          "guard"
+        ],
+        "A": "7e684a75ef2b1ee327f3dcca78a427fbf7456c87f9a1201d1e90d708fa257daa",
+        "B": "18bb5d3983344aaeb3a5ebc4892e00a3559fbaa21821701a25d08e7e67911d83",
+        "point_count": [
+          20214,
+          20214
+        ]
+      }
+    },
+    "imu_count": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "point_count": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "lio_time": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "vio_time": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "last_lio_time": {
+      "compared": 635,
+      "count": 0,
+      "first": null
+    },
+    "state": {
+      "compared": 635,
+      "nonidentical_records": 608,
+      "max_abs_double_diff": 0.027629986687055436,
+      "first": {
+        "key": [
+          8,
+          "guard"
+        ],
+        "max_abs_double_diff": 7.695431968659247e-17
+      }
+    },
+    "propagat": {
+      "compared": 635,
+      "nonidentical_records": 607,
+      "max_abs_double_diff": 0.027629986687055436,
+      "first": {
+        "key": [
+          8,
+          "guard"
+        ],
+        "max_abs_double_diff": 7.695431968659247e-17
+      }
+    },
+    "vio_updater": {
+      "count": 0,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": null
+    },
+    "vio_meas": {
+      "count": 833,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": {
+        "seq_iter": [
+          18,
+          0
+        ],
+        "A": 5952,
+        "B": 6720,
+        "level": [
+          3,
+          3
+        ]
+      }
+    },
+    "vio_accepted": {
+      "count": 238,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": {
+        "seq_iter": [
+          18,
+          2
+        ],
+        "A": 0,
+        "B": 1,
+        "level": [
+          3,
+          3
+        ]
+      }
+    },
+    "vio_end": {
+      "count": 247,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": {
+        "seq_iter": [
+          18,
+          2
+        ],
+        "A": 1,
+        "B": 0,
+        "level": [
+          3,
+          3
+        ]
+      }
+    },
+    "vio_z_sha": {
+      "count": 878,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": {
+        "seq_iter": [
+          10,
+          2
+        ],
+        "A": "4ea329616c858531dd48e865d9528392d5417ed0c7b3a0646b06f5340ee70cd5",
+        "B": "1f28446d1258b94a8fd817f923da066cd925978099f3048c8846233d3f946c5b",
+        "level": [
+          3,
+          3
+        ]
+      }
+    },
+    "vio_H_sha": {
+      "count": 915,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": {
+        "seq_iter": [
+          10,
+          0
+        ],
+        "A": "b7b8317632f71ca9de1e8e13ff7cfcc7c6818d3c822f53ca59fdc87d62b0b4f9",
+        "B": "49f2a6e552a94123b6a1d83e976be1a8aa5971b4887a5b2ac2fe30b6139bdedf",
+        "level": [
+          3,
+          3
+        ]
+      }
+    },
+    "vio_exposure_col_sha": {
+      "count": 865,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": {
+        "seq_iter": [
+          18,
+          0
+        ],
+        "A": "da371a893c85af61df138564944865fd2e82708a454997f3aa3e2172b68a729f",
+        "B": "f613ebde3729c252691ca7c6df03fba2ef1b2e31a4bef235fd9aed039c7de2ae",
+        "level": [
+          3,
+          3
+        ]
+      }
+    },
+    "vio_solution_sha": {
+      "count": 861,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": {
+        "seq_iter": [
+          10,
+          0
+        ],
+        "A": "646961a734d48f277ea439c1f098d39a65548fb3003b45224e1760daf7a268cf",
+        "B": "2d8949ff02508d368ebfe11bdd7e6a1521dafb4467dbd0076604b82de0802b93",
+        "level": [
+          3,
+          3
+        ]
+      }
+    },
+    "vio_state_sha": {
+      "count": 915,
+      "missing_fields": [
+        0,
+        0
+      ],
+      "first": {
+        "seq_iter": [
+          10,
+          0
+        ],
+        "A": "1952a2082ac1714c66405f8144a6cd0eba46bbdc2b2e0ee7905f5e0ae13db52e",
+        "B": "9114fc5398a95a76a7ee7cce3686b84f7ef859c8c1b82bc5de44cdaeb8adb55d",
+        "level": [
+          3,
+          3
+        ]
+      }
+    },
+    "vio_error": {
+      "count": 873,
+      "max_abs_double_diff": 421.2196044921875,
+      "first": {
+        "seq_iter": [
+          10,
+          8
+        ],
+        "A": 103.71163940429688,
+        "B": 103.71163177490234,
+        "abs_diff": 7.62939453125e-06,
+        "level": [
+          1,
+          1
+        ]
+      }
+    },
+    "vio_last_error": {
+      "count": 875,
+      "max_abs_double_diff": 421.18304443359375,
+      "first": {
+        "seq_iter": [
+          10,
+          8
+        ],
+        "A": 103.71163940429688,
+        "B": 103.71163177490234,
+        "abs_diff": 7.62939453125e-06,
+        "level": [
+          1,
+          1
+        ]
+      }
+    }
+  },
+  "vio_iterations": [
+    985,
+    1218
+  ],
+  "common_vio_iterations": 915,
+  "vio_path_counts": {
+    "A": {
+      "updater": {
+        "forward": 985
+      },
+      "levels": {
+        "3": 252,
+        "2": 248,
+        "1": 236,
+        "0": 249
+      },
+      "accepted": 814,
+      "zero_meas": 0,
+      "exposure_nonempty": 985,
+      "solution_nonempty": 814
+    },
+    "B": {
+      "updater": {
+        "forward": 1218
+      },
+      "levels": {
+        "3": 251,
+        "2": 332,
+        "1": 298,
+        "0": 337
+      },
+      "accepted": 951,
+      "zero_meas": 0,
+      "exposure_nonempty": 1218,
+      "solution_nonempty": 951
+    }
+  },
+  "frame_input": {
+    "records": [
+      0,
+      76
+    ],
+    "common": 0,
+    "different": 0,
+    "first_different_seq": null,
+    "missing_in_A": [
+      8,
+      10,
+      12,
+      14,
+      16,
+      18,
+      20,
+      22,
+      24,
+      26,
+      28,
+      30,
+      32,
+      34,
+      36,
+      38,
+      40,
+      42,
+      44,
+      46
+    ],
+    "missing_in_B": []
+  },
+  "visual_selection": {
+    "records": [
+      57,
+      75
+    ],
+    "common": 57,
+    "different": 57,
+    "first_different_seq": 10,
+    "missing_in_A": [
+      16,
+      22,
+      28,
+      38,
+      44,
+      54,
+      64,
+      70,
+      80,
+      90,
+      100,
+      106,
+      116,
+      122,
+      132,
+      142,
+      148,
+      158
+    ],
+    "missing_in_B": []
+  },
+  "summary": {
+    "critical_stage_difference_records": 1430,
+    "critical_vio_difference_records": 5752,
+    "visual_selection_differences": 57,
+    "frame_input_differences": 0,
+    "input_exact_cdr_compared": true,
+    "note": "error/last_error LSB differences are informational; exact hashes and acceptance/branch fields are the critical evidence."
+  }
+}

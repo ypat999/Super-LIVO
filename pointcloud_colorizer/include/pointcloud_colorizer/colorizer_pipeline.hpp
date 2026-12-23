@@ -82,8 +82,7 @@ class ColorizerPipeline {
                                     const std::vector<TimedImage>& images,
                                     const std::vector<PoseSample>& poses,
                                     Stats* stats,
-                                    const std::vector<double>* raw_distortion,
-                                    bool use_provided_image_only = false) const;
+                                    const std::vector<double>* raw_distortion) const;
 
   /// 兼容已编译调用方的五参数/四参数符号；均等价于 raw_distortion=nullptr。
   std::vector<ColoredPoint> process(const std::vector<Eigen::Vector3f>& points_lidar,

@@ -3114,42 +3114,29 @@ cmake --build /home/ywj/git/Super-LIVO/build/super_livo_visual_b --target visual
 `lio_dense_world.pcd`。A 方案尚未移植，可按上述 8 步把姿态查询/外推与有效偏移校验部分
 接入 A 的视觉时间链。
 
-## 88. A 方案移植 B 在线时间偏差估计（temporal bias，2026-12-23）
 
-**目的。** 参考根 `experiments/exp_records.md` §68：B 在启动阶段在线估计标量图像-轨迹时间偏差（Retail 锁定 +8.643 ms），显著改善视觉配准。按同样思路把该机制移植到 A，在 Bright/Retail 验证收益并确认时间链一致。
+## 89. A 基线在剩余自采 livo bag 上批量验证（2026-12-23）
 
-**实现（新开关默认关闭，生产默认不受影响）。**
-- 前端：`FeatureObs` 增加 `prev_u/prev_v/has_prev_uv`，仅相邻帧 LK 轨迹记录上一帧像素坐标（reconnect/新检测不设）。
-- Pipeline：`TemporalBiasOptions`（`super_livo_visual.temporal_bias.*`，`enabled=false`）与 `config/visual_a_params.yaml` 默认值；`submitBodyCloud` 捕获当前 dense body cloud + 扫描位姿作为 host 上下文（>40000 点等步长抽样，仅用于估计）。
-- 估计：与 B 同算法——`-15..+25 ms` 网格 1 ms 步进；用上一帧名义位姿投影当前云点并与带 `prev_uv` 的 KLT track 关联；每候选偏移查询 `pose_cache_` 插值，超末端按最后两采样世界系左乘有界外推（≤40 ms）；残差按 x/y 分别中位再取模，逐帧标量曲线中位数聚合，三点抛物线亚毫秒细化；`min_frames=20 / max_frames=40 / min_tracks=25` 等默认参数与 B 对齐；锁定条件 `LOCKED_STABLE`，输出 `temporal_bias.csv`。
-- 应用：锁定后有效偏移 `effectiveImgTimeOffset() = img_time_offset + bias` 统一用于 `handleImage`/`drainPendingVisualImages` 曝光等待、`processVisualFrame` 的 `t_capture`/pose_stamp、cam pose 节点、着色配对 `t_img` 与 `frame.t_img`；锁定状态改为原子读写。
-- 关键修复：首版 `bright_tb_r1` 仅在视觉侧使用有效偏移，着色线程仍用标称 `img_time_offset=0.1` 计算 `t_img` 并精确查询 cam pose 节点；锁定 bias=-3.795 ms 后与节点时间戳差 3.8 ms，`lookupExactColorPose` 失败，彩色 546/659 帧等待位姿超时被丢弃，导致 `strong_edge_fraction` 0.73→0.27、`orange_p50` -81→0。修正后着色配对/`t_img` 统一使用有效偏移，`bright_tb_r2` 着色 657/659 帧，指标恢复。
+**范围与回放方式。** 基线 `main 2421511`（含默认关闭的 temporal bias）对剩余 3 个自采 MID360 + Hik mcap 串联跑完：`livo_bag/20261209_121920`、`20261209_163139`、`20261210_165159`（前两者各约 120 s，后者约 180 s）。本机 `ros2 bag play` 缺少 mcap storage plugin，改用 `rosbags` 读原始 CDR + `rclpy` 发布的 `rosbags_play.py`（不改盘、不转 sqlite3），runner 增加可选 `PLAYER_SCRIPT`（未设置时仍走原 `ros2 bag play`）。Python 端 MID360 20k 点反序列化吞吐约 7.6 Hz，故统一 `RATE=0.7`，三条 run 的视觉帧均与 bag 图像数一致。
 
-**Bright 结果（`bright_ctrl_r1` 为同日基线，`bright_production_r1` 为生产参考）。**
+**逐 bag 配置（`a_improvements_20261217/cfg_livo_*.yaml`，通过 `EXTRA_PARAMS_FILE` 叠加）。**
+- `super_livo_visual.img_time_offset` 分别取按 log_time 最近邻配对、`median(t_lidar_header - t_image_header)` 实测值：`-206597948.056173` / `-206613087.033328` / `-206700707.016298`；Jitter MAD 约 3.7–5.6 ms。
+- Hik 相机按 1280x1024 重标定参数缩放 0.5（640x512 bin2）：`cam_fx=355.804533`、`cam_fy=355.667588`、`cam_cx=323.219324`、`cam_cy=245.510576`、`cam_d=[0.0497171,-0.0483413,-0.0001973,-0.0001345]`、`scale=0.5`。
+- 外参采用 FAST-Calib 02-12：`Rcl=[-0.012272,-0.999870,-0.010512, 0.480654,0.003320,-0.876904, 0.876825,-0.015814,0.480550]`、`Pcl=[0.018498,-0.150825,-0.040557]`；MID360 `lidar_imu=[0.011,0.02329,-0.04412, I]`、`lio.sensor.blind=0.1`；`super_livo_visual.temporal_bias.enabled=true`。
 
-| run | 锁定 bias | frames_seen / accepted | matched（rate） | map_entries | 4mm wall / text / strong / grad |
-|---|---:|---:|---:|---:|---|
-| `bright_production_r1` | - | - | 23,881（0.379） | 382 | 0.72313 / 0.98909 / 0.72992 / 144.01 |
-| `bright_ctrl_r1` | - | - | 23,234（0.372） | 387 | 0.72254 / 0.98940 / 0.73345 / 144.68 |
-| `bright_tb_r2` | -3.795 ms | 123 / 20 | 24,262（0.392） | 375 | 0.72252 / 0.98928 / 0.72613 / 143.11 |
+**结果（均 `MODE=vio_color`，`rc=0`）。**
 
-- 锁定行（`temporal_bias.csv`）：frame 123 / image 123，n_pairs=36，median_flow=32.0 px，frame_best_dt=-11 ms，帧零点残差中位 2.12 px → 最优 0.87 px，aggregate_best=-3.795 ms，improvement=0.542 px；接受帧中位 best_dt=-7 ms。符号与 A 历史时间偏移扫描（0.09 附近残差最低）方向一致。
-- 4mm 指标与基线基本持平（wall/text 差 ≤0.0002，strong/grad 略低约 0.7%–1%），matched 与 match rate 略升；文字墙面裁剪目视无可见退化或锐度跃升。
+| run / bag | 图像数 | 视觉帧 / 接受 | 有效约束 | 实际着色帧 | temporal bias | colored | uncolored | total |
+|---|---:|---:|---:|---:|---|---:|---:|---:|
+| `livo_121920_r1` | 1162 | 1162 / 278 | 175,132 | 1152 | FALLBACK 0.000 ms（accepted=2） | 4,976,271 | 16,842,159 | 21,818,430 |
+| `livo_163139_r1` | 1171 | 1170 / 405 | 135,106 | 1161 | FALLBACK 0.000 ms（accepted=2） | 5,015,552 | 15,323,993 | 20,339,545 |
+| `livo_165159_r1` | 1795 | 1795 / 274 | 485,760 | 1784 | FALLBACK 0.000 ms（accepted=0） | 6,889,643 | 15,418,305 | 22,307,948 |
 
-**Retail 结果（`retail_production_r1` 为基线）。**
+- 三条序列视觉前端均正常：接受帧 274–405，重投影 rmse 约 2.3–3.1 px；TUM 分别 1200 / 1200 / 1800 行，覆盖整段 bag。
+- 与 Bright/Retail 稳定锁定不同，3 条 livo bag 的 temporal bias 均在第 200 帧 `LOCKED_FALLBACK_MAX_WAIT` 以 `bias=0.000 ms` 回退（accepted 2/2/0）：投影残差约 3 px，最优偏移改善仅 0.3–0.4 px，未达到接受门槛；回退 0 即使用 median 标定的标称偏移，着色正常（等位姿超时 0/0/1）。本批自采 bag 无墙面真值标注，只报告完整性、视觉接受、着色覆盖与 PCD 完整性，不声明绝对 ATE 或 4 mm 指标。
+- 着色初检：colored PCD `black_rgb=0`、`gray_128` 为 42/20/23，无整帧着色失败。
 
-| run | 锁定 bias | frames_seen / accepted | matched（rate） | map_entries | 4mm wall / text / strong / grad |
-|---|---:|---:|---:|---:|---|
-| `retail_production_r1` | - | - | 358,479（0.499） | 4,840 | 0.06649 / 0.09204 / 0.81142 / 206.42 |
-| `retail_tb_r1` | +5.235 ms | 126 / 22 | 354,221（0.494） | 4,817 | 0.06669 / 0.09299 / 0.80131 / 204.35 |
+**PCD 与完整性。** 三条 run 均输出完整 colored/uncolored PCD，经 `merge_run.py` 与 `check_pcd_runs.py` 校验：`pcd_integrity.json` 中 `sampling="none"`、`spatial_dedup="none"`，`split.rgb_voxel_size=0`，无体素降采样、体素合并、空间去重或空洞填补；产物位于 `/home/ywj/slam_data/output/a_improvements_20261217/runs/<tag>/`。
 
-- 锁定行：frame 126 / image 126，n_pairs=81，median_flow=11.84 px，frame_best_dt=+6 ms，帧零点残差中位 0.555 px → 最优 0.206 px，aggregate_best=+5.235 ms，improvement=0.0868 px；接受帧中位 best_dt=+6 ms。与 B Retail 锁定 +8.643 ms 同号同量级（A 名义偏移 0.1 已接近 B 的 0.1086 有效偏移）。
-- 着色 1341/1346 帧（3 次等位姿超时、2 次排队丢弃）；4mm 指标相对生产基线小幅混合（text 0.09204→0.09299，strong 0.81142→0.80131，grad 206.42→204.35），整体无显著收益，也无视觉退化。
 
-**结论与取舍。**
-- 在线时间偏差估计在 A 上可稳定复现：Bright/Retail 均满足稳定锁定条件，锁定后 KLT 光流与投影光流残差明显下降（Retail 0.555→0.206 px，Bright 2.12→0.87 px），验证了时间链与估计实现正确。
-- 与 B 的显著收益不同，A 端 4mm 地图指标基本中性：A 生产默认 `img_time_offset=0.1` 已接近真实有效偏移，且 A 的视觉更新/着色使用 10 Hz LIO 位姿缓存插值 + reinject 限幅，对 4–5 ms 级曝光偏移的敏感度低于 B（B 直接使用曝光时刻传播状态做视觉因子）。因此该机制在 A 上保留为可选实验开关（默认 `enabled=false`），实验配置 `cfg_bright_tb_r1.yaml` 显式开启。
-- 首版 `bright_tb_r1`（着色线程未同步有效偏移）作为踩坑记录保留在 `runs/bright_tb_r1`，其指标作废；有效结果为 `bright_tb_r2` 与 `retail_tb_r1`。
-- PCD 与完整性：`bright_tb_r2`（colored 9,129,290 + uncolored 5,900,597 = 15,029,887 点）与 `retail_tb_r1`（colored 18,358,864 + uncolored 10,941,536 = 29,300,400 点）均 `rc=0`，完整 colored/uncolored PCD 与 `pcd_integrity.json` 已落盘，`check_pcd_runs.py` 通过；`split.rgb_voxel_size=0`，输出阶段无体素降采样、体素合并、空间去重或空洞填补。
-- 复核重跑（同二进制同配置）：`bright_tb_r3` 锁定 bias=-7.179 ms（frames_seen=126/accepted=22），着色 656/658 帧，4mm wall/text/strong/grad=0.72309/0.98936/0.72988/143.03，总点数 15,012,098（colored 9,116,826）；`retail_tb_r2` 锁定 bias=+5.170 ms（frames_seen=126/accepted=22），着色 1343/1346 帧，4mm=0.06675/0.09329/0.79923/204.95，总点数 29,300,400（colored 18,386,538）。两 run 均 `rc=0`、`check_pcd_runs.py` 通过，结论与首轮一致（估计稳定同号，端到端指标中性）。
 

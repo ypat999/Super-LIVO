@@ -171,6 +171,17 @@ public:
   paper_ports::fl2::Trajectory rs_pending_trajectory;
   int rs_aug_clone_offset_ = 0;
 
+  // Opt-in iteration-level parity diagnostics. Empty when disabled.
+  bool parity_ekf_trace_enabled_ = false;
+  std::string parity_ekf_trace_;
+  std::string parity_visual_selection_sha_;
+  std::string parity_frame_input_sha_;
+  int parity_visual_points_ = 0;
+  uint64_t parity_sample_guard_rows_ = 0;
+  double parity_sample_min_margin_ = 0.0;
+  uint64_t parity_iter_guard_rows_ = 0;
+  double parity_iter_min_margin_ = 0.0;
+
   // --- online td (img_time_offset) refinement: decoupled 1D Gauss-Newton ---
   bool   td_estimate_enable = false;
   double td_step_alpha      = 0.1;       // learning rate per frame

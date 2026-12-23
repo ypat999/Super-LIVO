@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <cv_bridge/cv_bridge.h>
+#include <pcl_conversions/pcl_conversions.h>
 #include <rclcpp/rclcpp.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/image_encodings.hpp>
@@ -560,6 +561,123 @@ class APipelineExporter {
     }
     pipeline_->submitOdom(T_wl.matrix(), stamp);
     last_frame_stamp_.store(stamp, std::memory_order_relaxed);
+
+    // #region debug-point A: post-update vs propagated scan-end pose evidence
+    if (!diagnostics_path_.empty()) {
+      std::string trace_path = diagnostics_path_;
+      const std::size_t slash = trace_path.find_last_of("/\\");
+      if (slash != std::string::npos) {
+        trace_path = trace_path.substr(0, slash + 1) + "a_lio_input_trace.csv";
+        std::ofstream trace(trace_path, std::ios::app);
+        if (trace.is_open()) {
+          static std::size_t input_trace_rows = 0;
+          if (input_trace_rows++ == 0) {
+            trace << std::setprecision(17)
+                  << "sequence,stamp,scan_beg,scan_end,image_time,has_prop,"
+                     "post_minus_prop_mm,post_minus_prop_deg,"
+                     "tx,ty,tz,prop_tx,prop_ty,prop_tz,post_prop_rvx,post_prop_rvy,"
+                     "post_prop_rvz,body_points,world_points,"
+                     "wall_body_n,wall_bx,wall_by,wall_bz,"
+                     "early_n,early_curv_ms,early_bx,early_by,early_bz,"
+                     "late_n,late_curv_ms,late_bx,late_by,late_bz,"
+                     "curv_min,curv_max,curv_desc_inversions,curv_rows\n";
+          }
+          double dp_mm = -1.0, dr_deg = -1.0;
+          Eigen::Vector3d dp_world = Eigen::Vector3d::Zero();
+          Eigen::Vector3d dr_world = Eigen::Vector3d::Zero();
+          Eigen::Isometry3d T_prop = T_wl;
+          if (msg->state.has_propagated_state) {
+            T_prop = fast_livo_split::fromMsg(msg->state.propagated_pose);
+            if (T_prop.matrix().allFinite()) {
+              const Eigen::Matrix3d dR =
+                  T_wl.linear() * T_prop.linear().transpose();
+              dp_world = T_wl.translation() - T_prop.translation();
+              Eigen::AngleAxisd aa(dR);
+              dr_world = aa.axis() * aa.angle();
+              dp_mm = dp_world.norm() * 1000.0;
+              dr_deg = aa.angle() * 180.0 / M_PI;
+            }
+          }
+          std::size_t wall_n = 0;
+          Eigen::Vector3d wall_body_sum = Eigen::Vector3d::Zero();
+          struct WallTimeBin {
+            std::size_t n = 0;
+            double curvature_sum = 0.0;
+            Eigen::Vector3d body_sum = Eigen::Vector3d::Zero();
+          } early, late;
+          if (!msg->body_cloud.data.empty()) {
+            pcl::PointCloud<pcl::PointXYZINormal> body_cloud;
+            pcl::fromROSMsg(msg->body_cloud, body_cloud);
+            if (!body_cloud.empty()) {
+              const Eigen::Vector3d normal(0.999484, 0.046510, 0.000184);
+              std::vector<float> wall_curvatures;
+              for (const auto& pcl_p : body_cloud.points) {
+                const Eigen::Vector3d p(pcl_p.x, pcl_p.y, pcl_p.z);
+                const Eigen::Vector3d pw = T_wl * p;
+                if (pw.y() < -6.6 || pw.y() > -0.1 || pw.z() < 0.88 ||
+                    pw.z() > 2.08 || std::abs(pw.x() - 4.97356) > 0.45) {
+                  continue;
+                }
+                const double d = (pw - Eigen::Vector3d(4.97356, 0, 0)).dot(normal);
+                if (std::abs(d) < 0.25) {
+                  ++wall_n;
+                  wall_body_sum += p;
+                  if (std::isfinite(pcl_p.curvature)) {
+                    wall_curvatures.push_back(pcl_p.curvature);
+                  }
+                }
+              }
+              if (!wall_curvatures.empty()) {
+                std::sort(wall_curvatures.begin(), wall_curvatures.end());
+                const float median_curv =
+                    wall_curvatures[wall_curvatures.size() / 2];
+                for (const auto& pcl_p : body_cloud.points) {
+                  if (!std::isfinite(pcl_p.curvature)) continue;
+                  const Eigen::Vector3d p(pcl_p.x, pcl_p.y, pcl_p.z);
+                  const Eigen::Vector3d pw = T_wl * p;
+                  if (pw.y() < -6.6 || pw.y() > -0.1 || pw.z() < 0.88 ||
+                      pw.z() > 2.08 || std::abs(pw.x() - 4.97356) > 0.45) {
+                    continue;
+                  }
+                  const double d =
+                      (pw - Eigen::Vector3d(4.97356, 0, 0)).dot(normal);
+                  if (std::abs(d) >= 0.25) continue;
+                  WallTimeBin& bin =
+                      pcl_p.curvature <= median_curv ? early : late;
+                  ++bin.n;
+                  bin.curvature_sum += pcl_p.curvature;
+                  bin.body_sum += p;
+                }
+              }
+            }
+          }
+          Eigen::Vector3d wall_b = Eigen::Vector3d::Zero();
+          if (wall_n > 0) wall_b = wall_body_sum / static_cast<double>(wall_n);
+          const auto bin_center = [](const WallTimeBin& b, int index) {
+            if (!b.n) return 0.0;
+            if (index == 0) return b.curvature_sum / static_cast<double>(b.n);
+            return b.body_sum[index - 1] / static_cast<double>(b.n);
+          };
+          trace << std::setprecision(17) << msg->sequence << ',' << stamp << ','
+                << msg->scan_beg_time << ',' << msg->scan_end_time << ','
+                << msg->image_time << ','
+                << (msg->state.has_propagated_state ? 1 : 0) << ',' << dp_mm << ','
+                << dr_deg << ',' << T_wl.translation().x() << ','
+                << T_wl.translation().y() << ',' << T_wl.translation().z() << ','
+                << T_prop.translation().x() << ',' << T_prop.translation().y() << ','
+                << T_prop.translation().z() << ',' << dr_world.x() << ','
+                << dr_world.y() << ',' << dr_world.z() << ',' << msg->body_cloud.width
+                << ',' << msg->points.size() << ',' << wall_n << ',' << wall_b.x()
+                << ',' << wall_b.y() << ',' << wall_b.z() << ',' << early.n << ','
+                << bin_center(early, 0) << ',' << bin_center(early, 1) << ','
+                << bin_center(early, 2) << ',' << bin_center(early, 3) << ','
+                << late.n << ',' << bin_center(late, 0) << ','
+                << bin_center(late, 1) << ',' << bin_center(late, 2) << ','
+                << bin_center(late, 3) << '\n';
+        }
+      }
+    }
+    // #endregion debug-point A
 
     if (enable_body_color_ && !msg->body_cloud.data.empty()) {
       std::vector<Eigen::Vector3f> body_points;

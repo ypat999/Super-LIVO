@@ -44,8 +44,13 @@ include(ProcessorCount)
 ProcessorCount(N)
 message(STATUS "Processor count: ${N}")
 
-# Set the number of cores for multithreading
-if(N GREATER 4)
+# Set the number of cores for multithreading.  The explicit cache override is
+# for repeatable parity builds only; normal builds retain CPU detection.
+set(FL2_PARITY_MP_PROC_NUM "" CACHE STRING "Diagnostic OpenMP worker count override")
+if(FL2_PARITY_MP_PROC_NUM)
+  add_definitions(-DMP_EN -DMP_PROC_NUM=${FL2_PARITY_MP_PROC_NUM})
+  message(STATUS "Parity OpenMP override. Cores: ${FL2_PARITY_MP_PROC_NUM}")
+elseif(N GREATER 4)
   math(EXPR PROC_NUM "4")
   add_definitions(-DMP_EN -DMP_PROC_NUM=${PROC_NUM})
   message(STATUS "Multithreading enabled. Cores: ${PROC_NUM}")
@@ -206,6 +211,8 @@ if(FL2_BUILD_RS_TESTS AND BUILD_TESTING)
   add_executable(rs_lidar_row_test tests/rs_lidar_row_test.cpp)
   target_link_libraries(rs_lidar_row_test PRIVATE rs_trajectory_math)
   add_test(NAME rs_lidar_row_jacobian COMMAND rs_lidar_row_test)
+  add_executable(vio_sampling_test tests/vio_sampling_test.cpp)
+  add_test(NAME vio_sampling_bounds COMMAND vio_sampling_test)
 
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)

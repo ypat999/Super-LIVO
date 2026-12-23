@@ -54,6 +54,10 @@
     lio.kf.kf_max_iterations: 8
     lio.kf.kf_align_gravity: true
     lio.kf.kf_quit_eps: 0.001
+    # 固定使用前 60 个 IMU 样本估计初始零偏/重力；平均角速度超 0.30 rad/s
+    # 时判定起步窗口含运动，bg0=0 并交给 ESKF 在线估计。
+    lio.kf.init_imu_samples: 60
+    lio.kf.init_gyro_mean_max: 0.30
 
     # ---------------- 输出（A/B 彩色支路依赖 dense_body + degeneracy 签名） ----------------
     lio.output.robot: false

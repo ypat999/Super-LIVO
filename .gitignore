@@ -237,3 +237,47 @@ solution_c_high_precision_vio/log/
 /solution_d_fastlivo2/ws/
 /solution_a_lightweight/super_livo_visual_a/log/
 /symlink_install_manifest.txt
+
+
+
+# 本地传感器数据与临时验证产物
+/recordings/
+
+# Python 缓存、虚拟环境与打包产物
+__pycache__/
+*.py[codz]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.log
+
+# ROS 2 / colcon 构建产物
+/build/
+/install/
+/log/
+/Log/
+**/build/
+**/install/
+**/log/
+solution_d_fastlivo2/ws/
+symlink_install_manifest.txt
+
+# 编辑器 / 本地工具状态
+.vscode/
+.idea/
+.trae-html-share-packages/
+
+# 其他本地文件
+wsl.txt
+*.bak_*
+tempCodeRunnerFile.py

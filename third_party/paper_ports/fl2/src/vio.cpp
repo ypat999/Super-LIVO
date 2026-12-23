@@ -12,10 +12,46 @@ which is included as part of this source code package.
 
 #include "vio.h"
 
+#include "parity_trace.hpp"
+#include "vio_sampling.hpp"
 #include "rs_augmented.h"
 
 #include <cstdlib>
 #include <sstream>
+
+namespace {
+template <typename Derived>
+std::string parityMatrixSha(const Eigen::MatrixBase<Derived> &matrix)
+{
+  SHA256_CTX ctx;
+  SHA256_Init(&ctx);
+  fast_livo_parity::updateMatrixSha(ctx, matrix);
+  unsigned char digest[SHA256_DIGEST_LENGTH];
+  SHA256_Final(digest, &ctx);
+  return fast_livo_parity::hexDigest(digest, sizeof(digest));
+}
+
+std::string parityStateSha(const StatesGroup &state)
+{
+  SHA256_CTX ctx;
+  SHA256_Init(&ctx);
+  const double values[] = {
+      state.rot_end(0,0), state.rot_end(0,1), state.rot_end(0,2),
+      state.rot_end(1,0), state.rot_end(1,1), state.rot_end(1,2),
+      state.rot_end(2,0), state.rot_end(2,1), state.rot_end(2,2),
+      state.pos_end.x(), state.pos_end.y(), state.pos_end.z(),
+      state.vel_end.x(), state.vel_end.y(), state.vel_end.z(),
+      state.bias_g.x(), state.bias_g.y(), state.bias_g.z(),
+      state.bias_a.x(), state.bias_a.y(), state.bias_a.z(),
+      state.gravity.x(), state.gravity.y(), state.gravity.z(),
+      state.inv_expo_time};
+  SHA256_Update(&ctx, values, sizeof(values));
+  SHA256_Update(&ctx, state.cov.data(), sizeof(double) * 19 * 19);
+  unsigned char digest[SHA256_DIGEST_LENGTH];
+  SHA256_Final(digest, &ctx);
+  return fast_livo_parity::hexDigest(digest, sizeof(digest));
+}
+}  // namespace
 
 using namespace Eigen;
 VIOManager::VIOManager()
@@ -1200,6 +1236,38 @@ void VIOManager::retrieveFromVisualSparseMap(cv::Mat img, vector<pointWithVar> &
     }
   }
   total_points = visual_submap->voxel_points.size();
+  if (parity_ekf_trace_enabled_) {
+    SHA256_CTX ctx;
+    SHA256_Init(&ctx);
+    const uint64_t count = total_points;
+    fast_livo_parity::updateScalarSha(ctx, count);
+    for (int i = 0; i < total_points; ++i) {
+      const VisualPoint *point = visual_submap->voxel_points[i];
+      fast_livo_parity::updateMatrixSha(ctx, point->pos_);
+      fast_livo_parity::updateMatrixSha(ctx, point->normal_);
+      const Feature *feature = point->has_ref_patch_ ? point->ref_patch : nullptr;
+      const uint8_t has_feature = feature ? 1 : 0;
+      fast_livo_parity::updateScalarSha(ctx, has_feature);
+      if (feature) {
+        fast_livo_parity::updateScalarSha(ctx, feature->id_);
+        fast_livo_parity::updateScalarSha(ctx, feature->px_);
+        fast_livo_parity::updateScalarSha(ctx, feature->level_);
+        fast_livo_parity::updateScalarSha(ctx, feature->inv_expo_time_);
+      }
+      fast_livo_parity::updateScalarSha(ctx, visual_submap->search_levels[i]);
+      fast_livo_parity::updateScalarSha(ctx, visual_submap->propa_errors[i]);
+      fast_livo_parity::updateScalarSha(ctx, visual_submap->inv_expo_list[i]);
+      const auto &patch = visual_submap->warp_patch[i];
+      const uint64_t patch_count = patch.size();
+      fast_livo_parity::updateScalarSha(ctx, patch_count);
+      if (!patch.empty())
+        SHA256_Update(&ctx, patch.data(), sizeof(float) * patch.size());
+    }
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    SHA256_Final(digest, &ctx);
+    parity_visual_selection_sha_ = fast_livo_parity::hexDigest(digest, sizeof(digest));
+    parity_visual_points_ = total_points;
+  }
 
   // double t3 = omp_get_wtime();
   // cout<<"C. addSubSparseMap: "<<t3-t2<<endl;
@@ -1899,6 +1967,7 @@ void VIOManager::updateStateInverse(cv::Mat img, int level)
   MD(1, 3) Jdphi, Jdp, JdR, Jdt;
   VectorXd z;
   MatrixXd H_sub;
+  VectorXd parity_solution;
   bool EKF_end = false;
   float last_error = std::numeric_limits<float>::max();
   compute_jacobian_time = update_ekf_time = 0.0;
@@ -1981,6 +2050,9 @@ void VIOManager::updateStateInverse(cv::Mat img, int level)
       const float w_ref_br = subpix_u_ref * subpix_v_ref;
 
       vector<float> P = visual_submap->warp_patch[i];
+      if (!fast_livo_port::fl2::patchSampleRegionValid(
+              u_ref_i, v_ref_i, scale, patch_size_half, patch_size, width, height,
+              false)) continue;
       for (int x = 0; x < patch_size; x++)
       {
         uint8_t *img_ptr = (uint8_t *)img.data + (v_ref_i + x * scale - patch_size_half * scale) * width + u_ref_i - patch_size_half * scale;
@@ -2007,6 +2079,7 @@ void VIOManager::updateStateInverse(cv::Mat img, int level)
     compute_jacobian_time += omp_get_wtime() - t1;
 
     double t3 = omp_get_wtime();
+    parity_solution.resize(0);
 
     if (error <= last_error)
     {
@@ -2022,6 +2095,7 @@ void VIOManager::updateStateInverse(cv::Mat img, int level)
       auto vec = (*state_propagat) - (*state);
       G.block<DIM_STATE, 6>(0, 0) = K_1.block<DIM_STATE, 6>(0, 0) * H_T_H.block<6, 6>(0, 0);
       auto solution = -K_1.block<DIM_STATE, 6>(0, 0) * HTz + vec - G.block<DIM_STATE, 6>(0, 0) * vec.block<6, 1>(0, 0);
+      parity_solution = solution;
       (*state) += solution;
       auto &&rot_add = solution.block<3, 1>(0, 0);
       auto &&t_add = solution.block<3, 1>(3, 0);
@@ -2035,6 +2109,26 @@ void VIOManager::updateStateInverse(cv::Mat img, int level)
     }
 
     update_ekf_time += omp_get_wtime() - t3;
+
+    if (parity_ekf_trace_enabled_) {
+      std::ostringstream os;
+      os << "{\"level\":" << level << ",\"iter\":" << iteration
+         << ",\"updater\":\"inverse\""
+         << ",\"points\":" << total_points << ",\"meas\":" << n_meas
+         << ",\"error\":" << std::setprecision(17) << error
+         << ",\"last_error\":" << last_error
+         << ",\"accepted\":" << (error <= last_error ? 1 : 0)
+         << ",\"end\":" << (EKF_end ? 1 : 0)
+         << ",\"z_sha\":\"" << fast_livo_parity::bytesSha256(
+                z.data(), sizeof(double) * z.size())
+         << "\",\"H_sha\":\"" << fast_livo_parity::bytesSha256(
+                H_sub.data(), sizeof(double) * H_sub.size())
+         << "\",\"exposure_col_sha\":\"\""
+         << ",\"solution_sha\":\""
+         << (parity_solution.size() == DIM_STATE ? parityMatrixSha(parity_solution) : std::string())
+         << "\",\"state_sha\":\"" << parityStateSha(*state) << "\"},";
+      parity_ekf_trace_ += os.str();
+    }
 
     if (iteration == max_iterations || EKF_end) break; 
   }
@@ -2064,6 +2158,7 @@ void VIOManager::updateState(cv::Mat img, int level)
 
   VectorXd z;
   MatrixXd H_sub;
+  VectorXd parity_solution;
   bool EKF_end = false;
   float last_error = std::numeric_limits<float>::max();
 
@@ -2105,6 +2200,8 @@ void VIOManager::updateState(cv::Mat img, int level)
   {
     double t1 = omp_get_wtime();
     const bool rs_row_update = rsRowActive() && rs_cfg.residual_enable;
+    uint64_t parity_guard_rows = 0;
+    double parity_min_margin = std::numeric_limits<double>::infinity();
     rs_row_active_last_level_ = rs_row_active_last_level_ || rs_row_update;
     if (rs_row_update)
     {
@@ -2161,7 +2258,7 @@ void VIOManager::updateState(cv::Mat img, int level)
     uint64_t photo_rows_iter = 0;
     #ifdef MP_EN
       omp_set_num_threads(MP_PROC_NUM);
-      #pragma omp parallel for reduction(+:error, n_meas, td_grad_sum, td_jac_sq_sum, nonzero_rows_iter, photo_rows_iter)
+      #pragma omp parallel for reduction(+:error, n_meas, td_grad_sum, td_jac_sq_sum, nonzero_rows_iter, photo_rows_iter, parity_guard_rows) reduction(min:parity_min_margin)
     #endif
     for (int i = 0; i < total_points; i++)
     {
@@ -2266,6 +2363,15 @@ void VIOManager::updateState(cv::Mat img, int level)
       double inv_ref_expo = visual_submap->inv_expo_list[i];
       // ROS_ERROR("inv_ref_expo: %.3lf, state->inv_expo_time: %.3lf\n", inv_ref_expo, state->inv_expo_time);
 
+      int sample_margin = 0;
+      const bool sample_in_bounds = fast_livo_port::fl2::patchSampleRegionValid(
+          u_ref_i, v_ref_i, scale, patch_size_half, patch_size, width, height,
+          true, &sample_margin);
+      if (parity_ekf_trace_enabled_) {
+        parity_min_margin = std::min(parity_min_margin, static_cast<double>(sample_margin));
+        if (!sample_in_bounds) ++parity_guard_rows;
+      }
+      if (!sample_in_bounds) continue;
       for (int x = 0; x < patch_size; x++)
       {
         uint8_t *img_ptr = (uint8_t *)img.data + (v_ref_i + x * scale - patch_size_half * scale) * width + u_ref_i - patch_size_half * scale;
@@ -2410,6 +2516,12 @@ void VIOManager::updateState(cv::Mat img, int level)
     }
 
     compute_jacobian_time += omp_get_wtime() - t1;
+    parity_iter_guard_rows_ = parity_guard_rows;
+    parity_iter_min_margin_ = parity_min_margin;
+    if (level == patch_pyrimid_level - 1 && iteration == 0) {
+      parity_sample_guard_rows_ = parity_guard_rows;
+      parity_sample_min_margin_ = parity_min_margin;
+    }
 
     // printf("\nPYRAMID LEVEL %i\n---------------\n", level);
     // std::cout << "It. " << iteration
@@ -2419,7 +2531,9 @@ void VIOManager::updateState(cv::Mat img, int level)
 
     double t3 = omp_get_wtime();
 
-    if (error <= last_error)
+    const bool parity_accept_iteration = error <= last_error;
+    parity_solution.resize(0);
+    if (parity_accept_iteration)
     {
       old_state = (*state);
       if (augmented_update && rs_aug) old_clones = rs_aug->clones();
@@ -2509,6 +2623,7 @@ void VIOManager::updateState(cv::Mat img, int level)
         solution = -K_1.block<DIM_STATE, 7>(0, 0) * HTz + vec - G.block<DIM_STATE, 7>(0, 0) * vec.block<7, 1>(0, 0);
         (*state) += solution;
         base_solution = solution;
+        parity_solution = solution;
       }
       if (base_solution.size() == DIM_STATE && rs_row_update)
       {
@@ -2535,6 +2650,29 @@ void VIOManager::updateState(cv::Mat img, int level)
     }
 
     update_ekf_time += omp_get_wtime() - t3;
+
+    if (parity_ekf_trace_enabled_) {
+      std::ostringstream os;
+      os << "{\"level\":" << level << ",\"iter\":" << iteration
+         << ",\"updater\":\"forward\""
+         << ",\"guard_rows\":" << parity_iter_guard_rows_
+         << ",\"min_margin\":" << std::setprecision(17) << parity_iter_min_margin_
+         << ",\"points\":" << total_points << ",\"meas\":" << n_meas
+         << ",\"error\":" << std::setprecision(17) << error
+         << ",\"last_error\":" << last_error
+         << ",\"accepted\":" << (parity_accept_iteration ? 1 : 0)
+         << ",\"end\":" << (EKF_end ? 1 : 0)
+         << ",\"z_sha\":\"" << fast_livo_parity::bytesSha256(
+                z.data(), sizeof(double) * z.size())
+         << "\",\"H_sha\":\"" << fast_livo_parity::bytesSha256(
+                H_sub.data(), sizeof(double) * H_sub.size())
+         << "\",\"exposure_col_sha\":\""
+         << (exposure_estimate_en ? parityMatrixSha(H_sub.col(6)) : std::string())
+         << "\",\"solution_sha\":\""
+         << (parity_solution.size() == DIM_STATE ? parityMatrixSha(parity_solution) : std::string())
+         << "\",\"state_sha\":\"" << parityStateSha(*state) << "\"},";
+      parity_ekf_trace_ += os.str();
+    }
 
     if (iteration == max_iterations || EKF_end) break;
   }
@@ -2702,6 +2840,27 @@ void VIOManager::processFrame(cv::Mat &img, vector<pointWithVar> &pg,
   configureRowTrajectoryForFrame(row_image_time);
   rs_pending_frame_id = new_frame_->id_;
   rs_diagnostic_pending = rs_logger.enabled();
+  if (parity_ekf_trace_enabled_) {
+    SHA256_CTX ctx;
+    SHA256_Init(&ctx);
+    const int rows = img.rows, cols = img.cols, type = img.type();
+    fast_livo_parity::updateScalarSha(ctx, rows);
+    fast_livo_parity::updateScalarSha(ctx, cols);
+    fast_livo_parity::updateScalarSha(ctx, type);
+    for (int r = 0; r < img.rows; ++r)
+      SHA256_Update(&ctx, img.ptr(r), img.cols * img.elemSize());
+    fast_livo_parity::updateMatrixSha(ctx, Rci);
+    fast_livo_parity::updateMatrixSha(ctx, Pci);
+    fast_livo_parity::updateMatrixSha(ctx, Rcl);
+    fast_livo_parity::updateMatrixSha(ctx, Pcl);
+    fast_livo_parity::updateScalarSha(ctx, fx);
+    fast_livo_parity::updateScalarSha(ctx, fy);
+    fast_livo_parity::updateScalarSha(ctx, cx);
+    fast_livo_parity::updateScalarSha(ctx, cy);
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    SHA256_Final(digest, &ctx);
+    parity_frame_input_sha_ = fast_livo_parity::hexDigest(digest, sizeof(digest));
+  }
   updateFrameState(*state);
 
   resetGrid();

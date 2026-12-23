@@ -1,0 +1,2718 @@
+diff --git a/.trae/specs/b-accuracy-cleanup/tasks.md b/.trae/specs/b-accuracy-cleanup/tasks.md
+index 689ef11..f0cd744 100644
+--- a/.trae/specs/b-accuracy-cleanup/tasks.md
++++ b/.trae/specs/b-accuracy-cleanup/tasks.md
+@@ -229,6 +229,7 @@
+   - 基于上述分流新增**默认关闭**的 `reproj.refine_map_anchors` 候选：只允许 creation_source=2/3 的持久锚点、至少 12 px 当前偏差、严格 prior 历史拟合 + 当前 holdout、全保留历史门限，成功一次后 `map_refined` 禁止再次替换，source=6；不重置锚点建立时间。合成 `test_anchor_mismatch` 已覆盖错误初始深度精化、仅一次、默认不变、坏留出和早期不一致拒绝。独立 `anchor_refine_ws` 构建 exporter，不覆盖基线 adapter；是否进入真实 ON/全段由 evaluate-only 的 source=6 数量、SSE/dx 与后续轨迹证据决定。
+   - **source=6 evaluate-only（不提交状态）**：35 s Bright 成功 25 ID，首次精化前后配对误差中位 7.17→2.04 px、同 run XYZ 位移中位 0.056 m；但整段 SSE 降幅 0.60%→0.42%，覆盖不同，不能据此判收益。全段 Bright `bright_d_eval_anchor6_{base,refine}_r1`：574→617 因子、23,024→25,881 首次观测，source=6 77 ID，dx_pos max 0.281 mm；同 factor_stamp 550 对的 SSE 降幅 0.434%→0.504%，仅弱改善。全段 Retail `retail_d_eval_anchor6_{base,refine}_r1`：575→1213 因子、59,401→123,940 首次观测，source=6 306 ID，dx_pos max 0.414 mm；总体 SSE 降幅 0.02970%→0.02942%，同 factor_stamp 524 对 0.0304%→0.0379%，方向不一致且参与集合变化大。结论：局部几何精化有效，但总体残差/覆盖收益未证实；跨 run feature_id 可能重编号，禁止用跨 run 同 ID XYZ 差作为锚点位移。只读审查未发现当前帧泄漏、迭代器或默认路径问题。仅批准一轮 Retail 真实 ON go/no-go，默认仍关闭。
+   - **Retail anchor6 真实 ON r1（完整 135 s，1.0×，CPUS 2-13）**：`retail_d_on_anchor6_r1` VALID、覆盖 pass，1253 accepted、1349 TUM、max gap 0.20 s，dx_pos P50/P90/max=0.048/0.145/0.377 mm，无 limited；source=6 共 292 条观测。完整彩色 PCD 17,917,308 点、286.7 MB，全量读取 XYZ 有限、非黑 RGB 100%，`pcd_views` 已生成。官方 FL2 相对参考（非真值、仅平移 SE3）RMSE=37.21 mm，未优于 current ON r1/r2 的 32.97/36.45 mm，也未明显优于旧 OFF r3 约 37.04 mm；anchor6−OFF r1/r2 的 SE3 形状差 mean=8.39/13.73 mm，与 OFF repeat 10.52 mm 同量级。**Go/no-go 未通过：不做第二次 ON、不设默认。** 三个 B 测试 `anchor_mismatch/feature_geometry/visual_factor` 全部通过，Jacobian 最大误差约 8.9e-8。
++  - **2026-12-13 实时因果 KNN 第一版**：新增默认关闭的 `color.online_knn_enable`，对当前新扫描点复用最近历史视角，Top-3 距离选择、RGB 中位数/两视角均值，少于 2 视角回退当前色；不回填旧地图、不包含全段 multiview/rank。B 4/4 测试、runner 9/9 配置测试通过。完整 Bright 同二进制、**均为 B 注入 ON、仅 KNN OFF/ON**，两轮 VALID 且 PCD 完整：KNN OFF 644 accepted/657 TUM/max gap 0.101 s/9,030,648 点；KNN ON 606/659/0.200 s/9,182,343 点，753 历史视角、5,219,124 点次融合、268 积压跳过。固定机位未见稳定文字改善且覆盖/时序有代价，因此**保持默认关闭，不宣称等价复刻离线 a70 或精度提升**。详见 `debug-bright-pcd-drift.md` 同日章节和 `/home/ywj/slam_data/output/b_online_knn_20261213/`。
+   - **2026-12-13 Bright 模糊回退专项**：针对用户反馈旧 gfix r1/r2 明显更清晰，完成 8 个完整 Bright 回放及同固定机位 PCD 对比。排除 Huber 单因：double/δ3 与 δ1 均未恢复；只开旋转精修、只放宽硬门限至 60 px、或在 8 px 下只把 streak 改为 2 均不足。`60 px + streak2 + 旋转开` 两轮文字接近旧基线，`60 px + streak2 + 旋转关` 两轮中等改善；但组合 r2 有 0.50 s gap/513 accepted，且参数与轨迹分支/回放时序有交互，不能宣称唯一根因或 ATE 改善。当前 8 px/streak1 默认未改，旧组合仅保留为 Bright 展示候选。8 份新 PCD 全量读取通过（有限 XYZ、100% 非黑 RGB、长度一致），完整记录见 `debug-bright-pcd-drift.md` 文末和 `bright_blur_investigation_20261212/`。
+ 
+ - **Acceptance Criteria Addressed**: AC-1, AC-2, AC-3, AC-7, AC-8
+@@ -256,3 +257,57 @@
+   - **Bright：证据不足，不能宣称提升。** 无外部参考。r1 ON−OFF 对齐形状差 mean 11.40 mm；两次 ON 对齐重复差 mean 46.95 mm，重复散布大于 ON−OFF 差。起终点距离：OFF 8.65 mm、ON r1 14.32 mm、r2 19.92 mm；这些只是起终点邻近指标，不是闭环误差或精度排名。
+   - **PCD/几何：两轮均完整可判读。** Retail 街道、店铺文字和起终点可辨认；Bright 屏幕、文字和地面可辨认。Bright 固定选区单平面代理的中央 90% 残差宽度：r1 68.15 mm、r2 71.76 mm，std 112.03/112.72 mm；包含真实场景深度，不是标定板厚度或精度真值。没有证据表明视觉带来几何改善。
+   - 详细 JSON：`retail_on_off_r4_r3.json`、`retail_aligned_on_off.json`、`retail_on_repeat_aligned.json`、`bright_on_off_r1_aligned.json`、`bright_on_repeat_r1_r2.json`、各 run `post_vs_official.json` 与 `pcd_views/views.json`，均位于 `/home/ywj/slam_data/output/b_accuracy_focus_20261211/`。
++
++## Task 13: 原生 FL2 与 B 的同机位差距归因（仅分析）
++- **Status**: `completed_with_limitations`
++- **Priority**: high
++- **Description**: 按用户“先对比分析差在哪里”的要求，补齐原生 FL2 完整轨迹/raw 彩色 PCD，与当前 B 全段结果统一话题原点和固定虚拟相机；区分几何、取色、前端模型、图像预处理、输出口径和回放时序。本轮未改 B/FL2 算法或参数默认值。
++- **Completion Evidence（2026-12-13）**:
++  - 原生 r2 完整回放 660 LIO/659 VIO、覆盖约 99%，raw PCD `native_vio_bright_r2/all_raw_points.pcd` 9,210,630 点，XYZ 有限、非黑 RGB 100%；与 B 的 9,030,648 点在同一固定机位比较。原生 0.15 m 保存降采样版仅 12,711 点，未用于锐度比较。
++  - 固定机位确认 native 文字/线条明显更集中；橙色选区法向 std 10.48 mm vs B 10.17 mm，不支持“墙面增厚/点数不足是主因”。
++  - 共同时间原始位姿差（非 ATE）：native r2 VIO vs B post mean/p50/p90 平移 39.3/36.0/80.4 mm、旋转 0.393/0.387/0.586°；native 自身 r1/r2 差异约 15 mm、0.16–0.22°，跨 run 噪声必须保留。
++  - 原生每帧约 216 个视觉地图点、8×8 光度块/四层直接更新；B 平均约 44 个 used 2D–3D 约束，pre→post 直接修正均值 0.061 mm/0.00052°，原生 post→vio 约 7.2–7.4 mm/0.17–0.19°。视觉模型、观测密度和取色位姿是首要差异。
++  - B 恒 rectify、`image_undistort_enable` 未被读取，native Bright 用 raw+针孔；K/D 投影差全幅 P50/P90/max 3.43/7.36/10.22 px，是明确但次要的输入口径差。
++  - 旧 VIO 仅取色全段只有 470 TUM、1.20 s gap、54 次 proxy-VIO update，不能作为该路线已被充分证伪的证据；需要同轨迹/同点云离线重染色或同条件完整在线对照。
++  - 原生实际 ELF 来自 `guard_diag/ws`，不是 `--native-fl2-prefix` 主仓库独立二进制；VIO/IMU 源文本与主仓库一致，LIVMapper 仅诊断差异，不能称为未修改官方 release。
++- **Next Gate**: 先做固定点云/轨迹的离线多源相机位姿重投影，再决定是否进行当前二进制、同覆盖的完整 VIO 仅取色；图像 raw/rectified 单变量随后。任何精度结论仍需同次完整 PCD、重复回放和无真值时的非 ATE 表述。详细证据见 `debug-bright-pcd-drift.md` 2026-12-13 原生对比节及 `/home/ywj/slam_data/output/b_fl2_native_compare_20261213/analysis_20261213/`。
++
++## Task 14: 同 XYZ 多源相机位姿重染色与在线可接入性验证
++- **Status**: `completed_with_negative_online_result`
++- **Priority**: high
++- **Completion Evidence（2026-12-13 下午）**:
++  - `capture66_dvio_r1` 为 VALID，保存 446 帧完整 body_cloud、1024 万点；D LIO/VIO 642/615 TUM。新增受管录制开关和配对染色脚本，配置测试 10/10。
++  - 三方共同 XYZ 6,221,028 点：D LIO、D 代理 VIO、native r2 VIO 仅替换图像位姿。D VIO 减轻文字重影，native VIO 更集中；RGB 与预览、UV 指标均已保存。raw/rectified 差异小；native LIO-only 未显示优势；带 VIO 反馈的 native LIO 不能当纯 LIO。
++  - pose6 回灌轮 INCOMPLETE，accepted 因子实际修正仅约 3e-6 rad/13 µm 均值，且 VIO gap 3.6 s。plane-map ON 短窗确认生效但 VIO 180→131、max gap 0.8 s，跨 run UV 比较不能作为收益证据。
++  - 当前二进制在线 B+代理 VIO 仅取色全段发生米级发散：669.49 m 路径、8.554 m 最大单步、终点 `[251.86,-599.48,-75.24]`；PCD 568 万点结构有效但已标 `INVALID_FOR_ACCURACY.txt`，不得用于对比或精度结论。
++- **Next Gate**: 在线接入前先隔离 VIO/B 图像处理与帧消费时序，并为 runner 增加路径长度、最大单步/终点异常的分叉门；plane-map 需同轨迹或同次状态证据，不能用跨 run UV 差替代。保留离线共同观测 PCD 作为诊断，不称完整地图或 ATE。
++
++## Task 15: 输出清理、运动门、DDS 容量与 r5 同次 VIO 取色核验
++- **Status**: `completed_with_negative_color_result`
++- **Priority**: high
++- **Completion Evidence（2026-12-13 晚）**:
++  - 清理 2026-12-12 前可再生成大产物 **697 文件 / 83.47 GiB**，失败 0；保留清单、TUM/CSV/JSON/预览与近期结果。runner 新增单步、20 s 窗口平均路径速度、可选路径/终点距离运动门；异常历史失败轮已回填 `INCOMPLETE`，配置测试随后增至 17/17。
++  - r3/r4 因 CycloneDDS participant-index 初始化失败，0 帧/0 TUM/0 PCD，已标 INVALID。新增显式 `--cyclonedds-max-auto-participants`（默认 0 不变，10–120 可选）及 3 项测试；r5 使用 64 后正常，未改 SLAM 参数。另增 VIO 自动补录策略测试，最终配置测试 **19/19** 通过。
++  - r5 `online/bright_b_vio_color_full_r5_diag` 为完整 VALID 轮：pre/post/VIO 658/658/636 行，max gap 0.20/0.20/0.40 s，path 22.342/22.343/22.718 m，运动门 pass；412 accepted。完整在线彩色 PCD **8,602,838 点**，XYZ 有限、非黑 RGB 100%，无体素降采样/空间去重。
++  - 同次 250 个隔帧 body 扫描与 pre/VIO TUM 完成固定 XYZ 配对：**3,435,163 共同点**，UV 差 P50/P90=2.10/5.70 px，RGB MAE=3.68；固定视角梯度 mean/P90 从 LIO 39.94/71.72 小幅变为 VIO 38.96/68.62。VIO−pre 平均 8.40 mm/0.141°，确认位姿更新和取色链路生效，但文字重影未解决。
++  - 跨 run native r2 轨迹在约 27 s 后与 r5 相差约 1.5 m，直接替换产生数百像素 UV 差；该三方 PCD 不用于 native 画质/精度排名。失败 r1 的 VIO 供给日志为 380 processed/74 no_pose/71 gap，r2 564/26/22，r5 600/14/10；相关性不是根因证明。
++- **Next Gate**: 若继续排查失败 r1，应记录逐帧图像匹配状态、实际相机位姿样本/时间和处理耗时，定位 `gap/no_pose` 放大机制。当前不得宣称 VIO 取色改善、超过 native、ATE 提升或失败分叉已修复；任何精度结论仍需同次完整序列、重复回放和真值/同口径参考。详细数据与边界见 `debug-bright-pcd-drift.md` 2026-12-13 晚章节。
++
++
++## Task 16: 轻量 VIO 输入、扫描几何与视觉回灌增益诊断
++- **Status**: `in_progress`
++- **Priority**: high
++- **Completion Evidence（2026-12-14）**:
++  - 定位并修复轻量 topic 两层接线问题：LIO 显式参数表遗漏 `vio_frame_topic`；Humble 多参数文件合并时 `extra_overrides` 的原始 frame topic 覆盖动态 launch 值。VIO 现在优先读取独立 `vio_frame_topic`，原始大帧继续供 B。
++  - 40 s 有效轻量轮 r3：received/missing=368/5，exact=356、reused=0、VIO TUM 356、B accepted 167；对照 r1/r2 实际仍订阅大帧，分别为 332/32、238/53。均为短窗，不作精度结论。`queued` 已核实是位姿历史长度而非待处理图像队列。
++  - 严格扫描几何和 `vio_preserve_scan_geometry` 开关已编译，`test_vio_match` 与 `test_split_types` 通过；r3 未发生复用，故在线几何效果仍未验证。
++  - r4 导出完整 H/b/P、LS/Kalman 步长和图像网格。115 帧全部满秩；无先验 LS P50=0.00599 rad/2.90 cm，Kalman P50=7.62 µrad/0.0443 mm，理论解与实际提交一致，cap/limit 未触发。
++  - 修正离线脚本的 P 平方根错误后，`P^(1/2)HP^(1/2)` 最小/中位/最大方向特征值 P50=1.26e-5/9.45e-4/0.0334，支持先验主导且各向异性明显。大 LS 位移主要在弱位置方向，不应直接视为可实现的恢复量。
++- **Next Gate**: 不直接放大 P/H。先做固定图像/地图/初始位姿的非线性扰动恢复与协方差一致性核验；在无其他重负载任务时完成完整序列和全量彩色 PCD，再决定是否调整观测模型、历史状态或延迟更新。详细证据与限制见 `debug-bright-pcd-drift.md` 2026-12-14 节。
++
++
++### Task 16 追加：r6 完整输出与延迟更新证据（2026-12-14）
++
++- r6 `bright_b_vio_color_full_r6_light_strict` 为完整 VALID 回放，输出并全量核验 **7,500,154** 点无降采样彩色 PCD；pre/post/VIO 614/614/561，accepted 187，严格几何在 3 次复用中实际执行，但无逐图 trace/旧行为 A/B。
++- 延迟统计：r6/r5 host−factor 中位约 **100 ms**、P90 约 **200/101 ms**；图像与 host 位姿间隔 r6 最大 **27.7 cm/4.64°**、r5 最大 **14.8 cm/3.65°**。当前是 `T_image_from_host` 映射到当前 host，不是历史状态更新后重传播。
++- r6 与 r5 轨迹/覆盖差异大，禁止直接做收益归因或精度排名。下一轮优先 IMU 传播分段记录、非线性扰动恢复和延迟状态语义；不要继续搜索 Huber/颜色参数。
+diff --git a/debug-bright-pcd-drift.md b/debug-bright-pcd-drift.md
+index 591cb9f..c54e04e 100644
+--- a/debug-bright-pcd-drift.md
++++ b/debug-bright-pcd-drift.md
+@@ -389,3 +389,320 @@ K mismatch was a confirmed root cause of invisible text and inflated visual resi
+ 2. **只开旋转精修、只把硬门限改为 60 px、或只把 8 px 下的 streak 改为 2，都不足以恢复**。已验证较好的候选是整套 `60 px + streak2 + 旋转开`；`60 px + streak2 + 旋转关` 两轮有中等改善。参数与回放时序/非线性轨迹分支存在交互，不能宣称已定位唯一代码根因。
+ 3. 当前 `bright_visual_b.yaml` 的 8 px/streak1 是此前用于抑制长序列米级分叉的实验防护，**本轮没有直接改回 60 px，也没有把旧组合设为默认**。若只追求 Bright 展示效果，可用 `old_gfix_params.yaml` 复现实验候选；若用于精度主线，必须另做完整轨迹稳定性和覆盖对照，不能把文字更清楚写成 ATE 改善。
+ 4. 对照图：`oldparams_repeat_compare/fixed_end_contact.jpg`、`oldparams_repeat_compare/orange_text_contact.png`、`final_parameter_compare/`、`gate8s2_compare/`；完整 PCD 在各 run 目录，`pcd_views/three_views.jpg` 已生成。轨迹差详见 `trajectory_differences.json`，固定视角指标见各比较目录 `metrics.json`。
++
++## 2026-12-13 追加：实时因果 KNN 第一版（默认关闭）
++
++用户要求优先把离线 multiview/KNN/rank 流程转为在线版本。第一版选择**逐帧、因果、有界 KNN 中位数**，不做全段未来视角回填或 rank：
++
++- `ColorizerPipeline::process()` 新增默认 false 的 `use_provided_image_only`；历史图可跳过同步匹配，但 `point_stamps` 仍是当前扫描的 `t_cloud`，点云运动补偿不变，只有 `T_cl` 换成历史取色相机位姿。
++- 新增 `OnlineViewFusion`：每点按相机中心距离保留最多 3 个有效观测；三视图取 RGB 中位数，两视图取均值，少于 2 视角保留当前色。只处理当前新扫描点，旧地图点不会被未来图像更新。
++- `color.online_knn_enable` 默认 false，`max_views=3`、`min_views=2`、`history_window_s=2.0`、`view_interval_s=0.5`。待着色队列有积压时跳过额外历史投影。
++- 新增统计：历史视角数、融合点次（跨扫描会重复计数，不是唯一地图点）、积压跳过数。
++- B 的 `online_view_fusion/anchor_mismatch/feature_geometry/visual_factor` 4/4 通过；runner 配置测试 9/9 通过。独立 adapter ELF SHA `48ea18698fb4…`，未覆盖旧 baseline。运行时必须使用本次 `install/pointcloud_colorizer`，否则会因七参数入口缺失而启动失败；runner 已支持 adapter 本地颜色库优先。
++
++完整 Bright 同二进制、8 px/streak1/double δ3 对照（非精度真值）。**两 run 均为 `d_b`、B 注入 ON；`off` 仅指 online KNN 关闭，不是 LIO-only OFF。**
++
++| run | accepted/TUM | max gap | PCD 点数 | KNN 统计 |
++|---|---:|---:|---:|---|
++| `bright_d_on_huber_onlineknn_off_r1`（B ON, KNN OFF） | 644 / 657 | 0.101 s | 9,030,648 | 0 |
++| `bright_d_on_huber_onlineknn_on_r1`（B ON, KNN ON） | 606 / 659 | 0.200 s | 9,182,343 | 753 历史视角、5,219,124 点次融合、268 积压跳过、647 彩色帧 |
++
++- 两轮 PCD 均全量重新加载：XYZ 有限、非黑 RGB 100%；`validity=VALID`、覆盖 pass。ON 路径约 22.514 m，OFF 约 21.880 m；这是不同回放轨迹，不能据此判断 ATE 或精度提升。
++- 固定相机与橙色文字特写未见稳定、可辨的清晰度改善，ON 还出现更多稀疏孤立色点；橙色 ROI 点数/颜色掩码和法向 std 的变化不能解释为几何增厚或精度变化。
++- 20 s 短窗 `bright_d_on_huber_onlineknn20_r3` 跑通：190 彩色帧、207 历史视角、1,435,139 点次融合、82 积压跳过、2,630,818 点、max gap 0.101 s；状态为 `DEGRADED/PARTIAL_WINDOW_NOT_FOR_ACCURACY_TABLE`，不得作为全段精度证据。
++- `onlineknn20_r1` 因 ADAPTER 目录层级错误未启动；`onlineknn20_r2` 加载旧颜色库导致符号缺失。两者均标为无效，不参与比较。
++
++**决定**：保留实现和复现入口，但 `color.online_knn_enable=false`，不推广为默认。当前版本只使用最近约 1 s 的两个历史视角，与离线全段、按点选择最近相机中心的 KNN3 并不等价；额外投影还会通过线程时序影响因子覆盖/轨迹分支。下一步若继续，应先降低历史投影开销并验证“同轨迹 evaluate-only/隔离颜色线程”，再考虑扩大候选池或全段收尾 multiview/rank。
++
++产物：`/home/ywj/slam_data/output/b_online_knn_20261213/`；对比图 `fixed_compare/fixed_end_contact.jpg`、`fixed_compare/orange_text_contact.png`；覆盖与结构结果 `pcd_and_coverage.json`。
++
++## 2026-12-13 追加：与原生 FL2 同数据、同固定机位的差距分解
++
++用户要求先对比“还是与原版 FL2 存在很大差距”的原因。本轮先补齐原生彩色 PCD 与同口径轨迹，不继续调 B 参数或颜色融合。
++
++### 运行归属与产物
++
++- 原生对照目录：`/home/ywj/slam_data/output/b_fl2_native_compare_20261213/native_vio_bright_r2/`。整包 66.7 s、1.0×、CPUS 2-13，`validity=VALID`，660 条 LIO/659 条 VIO TUM，最大间隔 0.300 s；r1 为 663/662 条、0.101 s。
++- 实际节点 ELF SHA256 两轮均为 `28981eff7c3b…`，来自 `/home/ywj/slam_data/output/b_current_20261211/guard_diag/ws/install/fast_livo/lib/fast_livo/fastlivo_mapping`，**不是**由 `--native-fl2-prefix` 指向的主仓库 install 中的独立二进制。其编译源码根为 `guard_diag/FL2_guard_diag/`；`vio.cpp`、`IMU_Processing.cpp`、`vio.h` 与主仓库当前文本一致，`LIVMapper.cpp` 仅多 GuardSync 诊断及上一包间隔变量清理，未见 VIO 模型差异。因此本文“native”指**原生 `fastlivo_mapping` 调度与同一 FL2 VIO**，不是未经修改的官方 release，也不能称为严格原版默认参数。
++- 使用 `config/bright_fl2.yaml`（`vio.patch_size=8`、四层、`exposure_estimate_en=true`、`normal_en=true`；Bright 专用 `lio.voxel_size=0.1/max_layer=0/max_points_num=20`）和 `config/camera_bright.yaml`，`camera.undistort_en=false`、`img_time_offset=0.1`、`dense_map_en=true`。
++- r1 因两个 FL2 源码树的 `Log` 均为指向已删除 `/home/ywj/p2_tmp/fl2_full_slow02/log` 的悬空软链接，PCD 写出失败并在退出时 SIGKILL。仅创建该链接目标下的 `pcd/result/image` 后，r2 成功保存。未改源码或 Git 跟踪文件。
++- **raw PCD 已硬链接归档为 run 内 `all_raw_points.pcd`：9,210,630 点，147,370,266 B；重新全量读取 XYZ 有限、非黑 RGB 100%。** 原生另存的 0.15 m 体素降采样版只有 12,711 点，不用于文字/锐度比较。未对 raw 做体素合并、空间去重或重新着色。
++- B 对照为同次完整回放 `bright_d_on_huber_onlineknn_off_r1`（B 注入 ON、online KNN OFF）：9,030,648 点，XYZ 有限、非黑 RGB 100%，657 条 TUM、最大间隔 0.101 s。它不是 LIO-only。
++
++### 直接观察：差距真实存在，但不是墙面法向增厚
++
++固定虚拟相机完全复用此前 B 模糊调查的同一位置/朝向、1280×1024 K 和 12 m crop，仅替换 PCD：
++
++- 并排图：`analysis_20261213/fixed_compare/native_b_fixed_end.jpg`。
++- 橙色文字掩码：`analysis_20261213/fixed_compare/native_b_orange_text.png`。
++- native 的中文笔画、城市楼宇和列车线条明显更集中；B 有更宽的横向重影/颗粒，与用户观感一致。
++- 同一橙色屏幕选区的平面法向 std：native **10.48 mm**，B **10.17 mm**；p05–p95 宽度约 23.21 vs 23.05 mm。两者法向厚度几乎相同，不能把固定视角的清晰度差解释为墙面整体增厚或点数差异（921 万 vs 903 万）。
++- 该指标是单平面代理，包含真实屏幕/字形深度，不是标定板厚度或绝对精度。
++
++### 轨迹与视觉更新：跨 run 差不是数量级，但每帧校正机制差异很大
++
++统一转换到 IMU 原点 `T_wi`，使用 `T_il=(R=I,t=[0.04165,0.02326,-0.0284])`；所有跨 run 数字是**共同时间原始位姿差，未做 SE3 对齐，不是 ATE**。
++
++| 比较 | 平移 mean / p50 / p90 | 旋转 mean / p50 / p90 |
++|---|---|---|
++| native r1 LIO vs B pre | 43.4 / 33.7 / 92.3 mm | 0.301 / 0.317 / 0.457° |
++| native r1 VIO vs B post | 46.4 / 40.8 / 93.3 mm | 0.437 / 0.463 / 0.654° |
++| native r2 VIO vs B post | 39.3 / 36.0 / 80.4 mm | 0.393 / 0.387 / 0.586° |
++| native r1 vs r2 LIO（重复性） | 14.7 / 14.9 / 21.9 mm | 0.162 / 0.164 / 0.197° |
++| native r1 vs r2 VIO（重复性） | 15.4 / 15.9 / 21.5 mm | 0.217 / 0.210 / 0.305° |
++
++- native 与 B 的差异约为原生自身跨回放散布的 2–3 倍；30–50 s 平移均值约 7–8.5 cm。没有真值，不能据此判定谁更准确，也不能把路径长度 21.88/22.51 m 或终点近原点当成精度证据。
++- 同一扫描先 LIO 后 VIO，故同戳 `post→vio` 可作为该周期视觉修正量级：native r1 平均 **7.40 mm / 0.187°**，r2 **7.20 mm / 0.173°**，最大约 2.3 cm / 0.52–0.56°。B 的 pre→post 外部因子直接修正平均仅 **0.061 mm / 0.00052°**，小约两个数量级。
++- 但跨 run 的 `pre` 已包含各自此前视觉修正对后续 IMU 传播/LIO 的反馈，不能称为“纯 LIO 基座差”；B 的小单步修正也可能通过点面关联产生后续非线性轨迹分叉。
++
++### 前端与输出链路差异（代码 + 日志）
++
++1. **观测模型和数量不同（高优先级）**：native 每帧从视觉稀疏地图检索约 **215.8 个点**（P50 220、P90 246），用 **8×8 光度块、四层金字塔、曝光状态、法向/仿射 warp** 直接更新同一 ESKF；B 平均只有 **44.0 个 used 2D–3D 约束**（P50 41、P90 70.7），前端为 **5×5 patch、最多 200 特征**，经独立锚点/轨迹因子再由宿主累加。B 不是原生光度 VIO 的等价实现，不能只调 Huber 或颜色融合来期待同等效果。
++2. **取色位姿不同（高优先级）**：native 在 `handleVIO()` 后直接用 `new_frame_->T_f_w_` 投影同一批世界点；B 默认用 LIO 位姿，外部 `/vio/odom` 仅在显式配置时用于图像采样。B 的颜色旋转精修、地图锚定和 online KNN 都不是“每帧原生光度状态更新”的等价替代。
++3. **图像几何不同（中优先级，量级已量化）**：B `submitImage()` 恒 `rectifyBgr()`，`image_undistort_enable` 在 pipeline 中未被读取；native Bright 为 `undistort_en=false`，用原始畸变图配针孔 K。按相同 K/D 和 z=5 m 计算，针孔与畸变投影差全幅 P50 **3.43 px**、P90 **7.36 px**、max **10.22 px**，右上文字区 P50 **4.01 px**。这是确定的输入口径差，但单独不足以解释固定视角中几十像素级重影。
++4. **点云数量/保存口径不是主因**：native raw 与 B 都是全量跨帧点，约 921/903 万；native 只有官方保存阶段额外做 0.15 m 降采样。LIO 内部 `filter_size_surf=0.1`、VoxelMap 滤波是定位流程，不等同于 PCD 后处理，本次未混为一谈。
++5. **外参/时间未发现新的系统性错误**：Rcl/Pcl、`img_time_offset=0.1`、LiDAR-IMU `t=[0.04165,0.02326,-0.0284]` 已按各自话题原点转换；native `post/vio` 是 T_wl，B pre/post 是 T_wi。仍需注意不同图像匹配/队列时序会改变实际参与帧，不能仅凭相同 offset 宣称逐帧完全同步。
++
++### 旧 VIO 仅取色证据需要降级，而非视为已证伪
++
++旧全段 `bright_full_viocolor_r1` 确实接通 `/lio/fl2/visual_post_odom` 且 `color_cam_pose_is_lidar=false`；代码核对为 T_wi 后右乘 `T_il`，投影用 VIO、世界点用 LIO，坐标语义未见接反。但该轮只有 **470 条 LIO 轨迹、最大间隔 1.20 s、214 个 accepted factors、代理 VIO 仅 54 条 update 日志、362 个着色帧 / 515 万点**，并非当前 657 条、0.10 s 的同时序完整对照。
++
++将其旧 PCD 放到同一固定机位（`old_viocolor_and_gate8.jpg`），文字反而比右侧普通 gate8 B 更集中，至少不支持“VIO 取色一定无收益”的强结论。不过它同时改变了回放时序、轨迹和覆盖率，**不能据此宣称 VIO 取色提高精度**，只能作为下一轮隔离实验的线索。
++
++### 建议的下一步顺序（本轮未执行修改）
++
++1. **先做同轨迹、同点云的离线重投影/重染色**：固定同一份 B 或 native 世界点及 LIO 几何，只替换每帧相机位姿来源（LIO、native `/vio/odom_lidar`、B 自身），直接测文字边缘/跨帧颜色一致性。这样可把“地图几何差”与“取色位姿差”彻底分开，避免在线回放时序污染。
++2. 若必须在线验证，先跑**当前二进制、同 CPU/同配置的完整序列 VIO 仅取色**，并确保 VIO 处理数、轨迹间隔和着色覆盖与基线可比；不能再引用旧的 54 次 update 轮次作否定结论。
++3. 再做图像几何单变量：让 B 真正支持跳过 rectify 或读取现有开关，比较 raw+畸变模型/raw+针孔/rectified+针孔。默认不变，先用短窗和同一观测集验证。
++4. 最后才决定是否把 B 的稀疏 2D–3D 因子向原生光度块/更密观测靠拢，或直接复用原生 VIO 相机位姿做颜色；不要继续以 online KNN、PCD 体素/颜色融合、路径长度或终点距离作为主要突破口。
++
++结果目录：`/home/ywj/slam_data/output/b_fl2_native_compare_20261213/analysis_20261213/`，含 `trajectory_comparison.json`、`native_repeatability_and_r2.json`、`observation_and_process_summary.json`、`distortion_pixel_difference.json`、`pcd_validation_and_metrics.json` 和固定机位图片。
++
++## 2026-12-13 续：同 XYZ 扫描重染色分离 LIO/VIO/图像口径
++
++### 数据与方法
++
++- 新增 `record_lio_points.py --include-body-cloud`：随 `/frame` 保存完整 `body_cloud` XYZ、`pose_time/image_cut_time`、T_il 和序列索引；不保存图像、地图或在线彩色大地图。
++- runner 新增默认关闭的 `--record-lio-points` / `--lio-points-stride`，把录制器纳入受管子进程，避免被误判为外部污染。配置测试 10/10 通过。
++- 完整诊断 capture：`/home/ywj/slam_data/output/b_pose_recolor_20261213/capture66_dvio_r1/`，模式 `d_fl2_vio`（无 B 因子），`VALID`；post 642 行/max gap 0.301 s，VIO 615 行/max gap 0.400 s。保存 446 个导出帧、10,245,743 个有有效 LIO/VIO 位姿的 body 点。**446 不是全部 667 个雷达帧，覆盖率须与完整在线 PCD 区分。**
++- 新增 `recolor_scan_pose_variants.py`：世界点固定为各 scan 的 D LIO 位姿，仅改变图像投影位姿；同一 raw 图像、K/D、T_lc、逐 scan z-buffer 和共同可见掩码。跨帧重复点保留，不做体素合并/空间去重/颜色平滑。
++- 输出是“共同观测集诊断 PCD”，不是完整在线地图，也不是 ATE/精度排名。PCD 为 binary XYZRGB，float32 XYZ 读回一致、非黑 RGB 100%。
++
++### 已完成的对照
++
++1. **D LIO vs D 代理 VIO，rectified+针孔**：446/446 帧、6,242,045 共同点；UV 差 mean/P50/P90/P99 = 4.11/3.46/7.45/16.61 px，最大 35.42 px。RGB 平均绝对变化 4.68/255。固定机位文字梯度均值 23.47→19.70、P90 57.89→43.81；视觉上重影减轻，但仍不如 native VIO 集中。
++2. **三方共同掩码（D LIO / D VIO / native r2 VIO）**：6,221,028 点，XYZ 完全一致。RGB 平均差：D LIO–D VIO 4.69，D LIO–native VIO 6.74，D VIO–native VIO 5.19。native VIO 取色的文字/线条明显比 D VIO 更集中。native 轨迹来自另一次完整回放，只用于“若采用该相机轨迹”的离线替换，不是同次 native 点云精度证明。
++3. **native r2 LIO（实际带此前 VIO 修正反馈）替换图像位姿**：UV 相对 D LIO P50/P90 = 4.63/10.63 px；固定视角梯度 20.30，介于 D LIO 23.47 与 native VIO 14.91 之间。
++4. **native LIO-only（VIO 全关）**：单独完整回放仅 608 TUM、max gap 0.60 s。与 D LIO 的 440 个共同帧/6,168,497 点比较，6 帧因 native 位姿缺口排除；其文字梯度均值 24.92 vs D LIO 23.60、P90 61.58 vs 58.03，**未显示 native 纯 LIO 取色优势**，且有最大 71.74 px 的局部位姿差。不能把“带 VIO 反馈的 native LIO”当成纯 LIO 基座。
++5. **raw+畸变投影 vs rectified+针孔**：raw 共同点 6,312,980；D LIO/D VIO 梯度 23.73/19.95，与 rectified 的 23.47/19.70 基本同量级，观感差异很小。图像预处理是口径差，但不是这轮主要清晰度差。
++
++### 新的首要候选与 pose6 结果
++
++- D 代理 VIO 默认 `split.enable_fl2_plane_map=false`，`processFrame()` 收到空平面地图；native 传入增量维护的完整 `voxel_map_`，在 `normal_en=true` 下用于法向/单应 warp。代理导出点自身的 `normal` 数量很多并不等于该开关已开。全段日志确认 `normal=3000–5000`，但 plane map 未启用。该差异列为高优先级候选，尚需 ON/OFF 隔离验证。
++- 既有 `d_fl2_vio_pose6` 可把 VIO 6D 修正作为弱位姿因子回灌，但完整诊断轮 `capture66_pose6_r1` 为 **INCOMPLETE**：LIO 431 行/max gap 1.0 s，VIO 317 行/max gap 3.6 s、覆盖 47.5%。CSV 225 条 accepted 的实际 `applied_dr` mean/P50/max 仅 2.98e-6/2.27e-6/2.10e-5 rad，`applied_dp` 1.30e-5/8.29e-6/2.13e-4 m，远小于代理 VIO 发布的厘米/毫弧度级修正。它不等价 native 的同状态持续光度更新，且伴随覆盖/积压问题；不得称为已验证回灌修复。
++
++### 产物与空间注意
++
++- 总目录：`/home/ywj/slam_data/output/b_pose_recolor_20261213/`。
++- 三方 PCD：`full66_threeway_r1/same_scans_{lio,vio,native_vio}_image_pose.pcd`；预览 `full66_threeway_r1/views/threeway_fixed.jpg`、`threeway_orange.png`。
++- native LIO 四方预览：`full66_native_lio_r1/views/lio_vio_fourway.jpg`；native LIO-only：`full66_native_lio_only_r1/views/native_lio_only_compare.jpg`；raw/rectified：`full64raw_dlio_dvio_r1/views/raw_undist_fourway.jpg`。
++- 旧两变体 PCD 与 20 s 自检缓存已清理，JSON/预览保留；pose6 不完整轮的 NPZ 已清理，TUM/CSV/JSONL/日志保留。磁盘一度低于 0.3 GiB，后续不得并行或重复保存大型 PCD。
++
++### plane-map 短窗与在线 B+VIO 取色的追加结果
++
++- 20 s `d_fl2_vio` plane-map OFF/ON：`plane20_off_r2` 为 185 LIO/180 VIO、max gap 0.30 s；`plane20_on_r2` 降为 158/131、LIO/VIO max gap 0.50/0.80 s，VIO gap/reused 增多。ON 的首帧日志确认 `[proxy-vio-planes] voxels=2798`，开关确实生效。
++- 复用全段 capture 前 164 帧、仅计算重投影指标（不写 PCD）：OFF 162 个有效帧/2,241,396 共同点，UV 差 P50/P90 5.28/41.77 px；ON 为 162 帧/2,239,494 点，P50/P90 4.03/22.45 px。**这些是与另一次 20 s 回放的跨 run 比较，包含轨迹差和覆盖差，不能作为 plane-map 改善的同轨迹证据。** 但 ON 的覆盖率/耗时代价已明确，后续必须先解决该开关的增量地图与处理开销，再谈全段收益。
++- 当前二进制的在线 B + 代理 VIO 仅取色全段 `online/bright_b_vio_color_full_r1` **失败，禁止用于画质/精度结论**。虽然 runner 仅按覆盖给出 `VALID`，实际 post 路径 **669.49 m**、最大单步 **8.554 m**、终点 `[251.86,-599.48,-75.24]`，只有 52 条 B accepted 记录；5,682,604 点 PCD 结构完整但建立在分叉轨迹上。已在该目录写 `INVALID_FOR_ACCURACY.txt`。这说明并行代理 VIO 与 B 的图像/帧/状态时序相互作用可导致严重异常，不能把离线“替换轨迹取色”的收益直接等同于在线可接入性。
++- 因此本轮没有得到“可上线的 VIO 取色修复”。可信边界是：同 XYZ 离线替换相机位姿可改变颜色集中度，native VIO 轨迹在该实验中更好；在线接入仍需先隔离线程/时间同步与宿主状态反馈，且任何后续全段结论必须增加路径长度/最大单步异常门，不能只看 runner 的覆盖率 `VALID`。
++
++## 2026-12-13 输出清理、运动门与在线分叉隔离
++
++### 清理
++
++- 经 dry-run 后删除本地时间 **2026-12-12 00:00 前**的可再生成大产物，共 **697 个文件 / 83.47 GiB，失败 0**：491 个 PCD（61.48 GiB）、137 个窗口 bag DB（18.66 GiB）、64 个 >2 MB 日志（1.66 GiB）、5 个大型图像 NPZ（1.67 GiB）。
++- 保留 manifest/validity/TUM/CSV/JSON/预览、源码配置、12 月 12 日后的结果及未打开文件；未触碰原始 bag、源码、第三方工作区和其他任务的 install。清理后 `/home/ywj` 可用约 **117.17 GiB**。
++- 清单：`/home/ywj/slam_data/output/cleanup_old_artifacts_20261213.json`；审计：`cleanup_audit_20261213.json/.txt`。清理脚本位于 `/tmp/cleanup_old_outputs.py`（默认 dry-run，仅明确 `--execute` 才删除）。
++
++### 新增运动合理性门
++
++- `trajectory_health()` 新增 `max_step_dt_s`、`max_step_from/to_s`、`end_distance_from_start_m`；`trajectory_motion_audit()` 记录路径、时长、平均速度、最大步长及对应时间。
++- 默认 `--max-traj-step-m 2.0`、`--max-traj-speed-mps 10.0`（仅 ≥20 s），大于 0.5 s gap 的单步不按瞬时跳变；`--max-traj-path-m`、`--max-traj-end-distance-m` 默认 0（关闭，按序列显式启用）。
++- 该门只标记物理/时序不合理或明显分叉，**不是 ATE、真值终点或精度排名**。失败时最终状态降为 `INCOMPLETE` 并写 `TRAJECTORY_MOTION_IMPLAUSIBLE`。
++- 配置测试 **14/14 通过**；真实 669.49 m 异常轮被 `MAX_STEP+PATH_SPEED` 拦截，D/native 正常 Bright TUM 通过。异常历史轮 validity 已追加 backfill 字段并标记 `status_with_backfilled_motion_gate=INCOMPLETE`，原始字段保留。
++
++### 在线组合的短窗隔离（进行中/已完成部分）
++
++- 所有隔离轮 ELF 与失败全段一致：LIO `c7ee02fa…`、exporter `48ea1869…`、VIO `f6eb673e…`，排除并行重编译替换二进制。
++- 失败全段的异常时间线：约 **20.2 s** 首次 >0.2 m 步长、27.5 s 后 >1 m、43.2 s 后 >2 m；较大的 B 因子修正记录出现在 42–52 s，晚于早期异常，不能把起点简单归因于某一次 B 因子拉动。详见失败 run 的 `divergence_timing.json`。
++- 20 s 无 B 的 `d_fl2_vio`：194 LIO/181 VIO，path 5.82 m、max step 0.121 m，运动门 pass。
++- 20 s B 前端 ON、因子 OFF、彩色 OFF：189 LIO，path 5.57 m、max step 0.106 m，pass。
++- 20 s B 前端 ON、因子 OFF、body 彩色 ON、PCD 累积 OFF：197 LIO，path 6.00 m、max step 0.096 m，pass；虽在输入结束后正常收尾，未见米级分叉。
++- 下一步为 40 s B 因子 ON、彩色 OFF，覆盖此前 20–28 s 异常起始段；短窗结果仍不能代替完整序列精度结论。
++- 后续 40 s 隔离均未复现米级分叉：B 因子 ON/彩色 OFF 为 388 行、path 13.18 m、max step 0.111 m、225 accepted；B 因子 ON/彩色 ON/PCD 累积 OFF 为 386 行、path 12.95 m、max step 0.113 m。它们只是 40 s 短窗，不能外推全段。
++- 完整 r2 `bright_b_vio_color_full_r2` 为 VALID，635 TUM、path 21.875 m、max step 0.209 m，8,172,385 点、314 accepted；VIO 取色在线梯度均值/P90=28.54/65.70，相对 B LIO 基线 23.90/64.03 没有稳定改善。该轮未录 `vio.tum`，限制了事后逐帧核验。
++
++## 2026-12-13 晚：r5 同次 VIO 轨迹、固定 XYZ 重染色与 DDS 修复
++
++### 启动故障与 runner 修复
++
++- r3 `bright_b_vio_color_full_r3_diag`、r4 `..._r4_diag` 均在 rosbag 初始化时因 `Failed to find a free participant index` 失败，**0 帧、0 TUM、0 PCD**，已分别写 `INVALID_FOR_ACCURACY.txt`，不得用于算法比较。
++- 最小 talker 在未设置 `CYCLONEDDS_URI` 时正常；本机 CycloneDDS 配置中 `Discovery/MaxAutoParticipantIndex` 默认值为 9，RMW 以 `ParticipantIndex=auto` 运行时，新增三路 TUM + body 点录制以及 ros2 launch、bag、临时 CLI 客户端可能耗尽该索引。这与 domain 是否“空闲”不是同一件事。
++- `fl2_experiment.py` 新增 `--cyclonedds-max-auto-participants`：默认 0，保持原有 `unset CYCLONEDDS_URI`；显式 10–120 时导出带 `Domain/Discovery/MaxAutoParticipantIndex` 的 XML。该参数只改变 DDS 发现容量，不改变 SLAM 算法，并写入 manifest。新增 3 项测试，配置测试 **17/17 通过**。r5 使用 domain 220、上限 64 后回放正常。
++
++### r5 完整在线结果
++
++目录：`/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/`。
++
++- 模式 `d_b`，B 注入 ON、代理 VIO ON、VIO 仅取色；online KNN OFF、地图锚定默认 OFF、旋转精修 OFF。完整 0 起点整包 66.7 s、1.0×、CPUS 2-13。
++- `validity=VALID`，`reasons=[]`，无外部进程污染。pre/post/VIO 分别 **658/658/636** 行，覆盖率 98.65%/98.65%/95.35%，最大 gap **0.200/0.200/0.400 s**。
++- path：pre **22.342 m**、post **22.343 m**、VIO **22.718 m**；最大单步 0.115/0.115/0.176 m，运动门全部 pass。终点距起点约 **1.52 m**；该指标不是闭环误差、ATE 或精度排名。
++- B accepted **412**，平均残差 3.840 px；最终彩色统计 625 帧、丢无图 12、丢无位姿 5。完整 PCD `super_livo_visual_b_colored.pcd` **8,602,838 点 / 137,645,594 B**，全量读回 XYZ 有限、非黑 RGB 100%、载荷完整。未做体素降采样、空间去重或颜色融合。
++- 同一轮隔帧保存 body 扫描：`lio_points/` 共 250 个 NPZ、约 81 MiB；世界点重建必须用更新前的 `pre.tum`，因为 `/frame` 在 deferred B pose-6 更新前生成，不能误用 `post.tum`。
++- 固定机位渲染：r5 在线梯度均值/P90 **26.28/56.25**，r2 为 28.54/65.70，B LIO 基线为 23.90/64.03。r5 的 P90 较低但均值不低，文字仍有明显重影，不能据此宣称整体变清晰或精度提高。预览：`views/online_r5_vs_r2_baseline_native.jpg`、`views/online_r5_orange.png`；仓库根目录小图 `bright_r5_vio_color_compare.jpg`。
++
++### 同次固定 XYZ 的 LIO/VIO 图像位姿配对
++
++目录：`/home/ywj/slam_data/output/b_pose_recolor_20261213/online_r5_same_scans_r1/`。
++
++- 使用 r5 的 250 个隔帧扫描、同一 raw 图像、K/D、T_lc/T_il、逐 scan z-buffer、0.10 m 遮挡容差和共同可见掩码。`pre` 固定世界 XYZ，仅将图像投影位姿从同次 `pre` 换成同次 `vio`。
++- **250/250 帧有共同点，无图像/位姿/NPZ 跳过；3,435,163 个共同点**，占已处理 body 点 50.67%（三方更严格掩码时为 2,861,104 点）。跨帧重复点保留，无体素化/空间去重/颜色平滑；这是共同观测诊断云，不是完整在线地图。
++- LIO→VIO 的 UV 差 mean/P50/P90/P99/max = **2.93/2.10/5.70/14.22/48.91 px**；RGB 平均绝对变化 **3.68/255**，完全相等像素占 19.78%。
++- 相同 3,435,163 XYZ 下，固定视角梯度：LIO **39.94/71.72**（mean/P90），VIO **38.96/68.62**；仅小幅下降。视觉上文字略集中，但未复现此前 native VIO 替换的明显改善，更未达到 native 原始 PCD 的集中度。预览：`views/same_xyz_lio_vio_online.jpg`；仓库根目录 `bright_r5_same_xyz_lio_vio.jpg`。
++- 同次 250 个图像切刻时刻，VIO−pre 的位置差 mean/P50/P90/max = **8.40/5.95/16.27/100.71 mm**，旋转差 mean/P50/P90/max = **0.141/0.129/0.239/0.627°**。VIO 位姿确实更新并进入缓存，不是“完全没生效”；但这些差值仍不是相对真值的误差。
++- 代码复核：`body_stamp_` 来自 `frame.pose_time=last_lio_update_time`；`t_pair` 是图像 header，`t_img=t_pair+0.1`。`color_map_uses_cam_pose_=false` 时，逐点 `P_W` 和最终地图累积均使用 LIO `pose_cache_`，只有 `T_cl` 使用 VIO；`ColoredPoint.xyz` 保留原始 body 点，不会把 VIO 位姿再次代入几何。r5 无地图锚定/旋转覆盖日志，因此可排除这两个隐藏覆盖源。
++
++### 跨 run native 轨迹不可直接套用与 VIO 供给审计
++
++- 曾尝试把 native r2 的 `/vio/odom_lidar` 转 IMU 后用于 r5 固定 XYZ。前若干帧 UV 差仅 1–3 px，约 27 s 后变为数百 px；逐时刻轨迹比较显示 r5 与 native r2 此后进入不同分支，y 向差约 **1.5 m**，而各自旋转差仍只有约 0.1–0.9°。因此该跨 run 三方 PCD（`online_r5_threeway_r1`，2,861,104 点）**不得用于“native VIO 更好/更差”的画质或精度结论**；它只保留为轨迹分支不兼容的反例。native 轨迹来自另一次回放，本来就不是同次真值。
++- 从各轮 `[proxy-vio] processed/no_pose/gap` 累计日志解析：失败 r1 最终 **380 processed / 74 no_pose / 71 gap**，r2 为 **564/26/22**，r5 为 **600/14/10**。在约 150 张已处理图像时，r1 已为 **154/52/49**，r2 为 **154/7/3**，r5 为 **158/5/1**。失败轮的位姿/扫描供给恶化是明显伴随前兆，但日志相关性不等于已证明的根因；审计见 `/home/ywj/slam_data/output/b_pose_recolor_20261213/vio_supply_comparison.json` 和各 run 的 `vio_supply_audit.json`。
++- **当前结论**：r5 是完整、覆盖合格、运动合理的在线诊断轮；同次 D 代理 VIO 取色相对 LIO 只有小幅颜色/梯度变化，未解决文字重影，也没有证据宣称超过 native、ATE 改善或绝对精度提升。失败 r1 的米级分叉不能由 r2/r5 未复现而宣布修复。下一步若继续，应优先录制逐帧图像匹配状态、实际采用的 VIO 位姿时间/序号与处理耗时，定位 r1 的 `gap/no_pose` 放大机制；在该机制明确前，不再把跨 run 相机轨迹替换作为收益证据。
++
++## 2026-12-13 深夜：确认 VIO `/frame` 大消息浅队列丢帧（不是精度门控）
++
++用户明确指出：**不能靠拦截、拒绝或筛选获得所谓精度提升**。本节的 `gap/no_pose` 仅用于诊断输入完整性，没有放宽质量门、丢弃困难帧后择优，也没有把运动检查当作算法优化。
++
++### 直接证据
++
++- 使用已有 `split.vio_match_trace_path` 记录每个图像的匹配状态；新增临时 receipt 插桩（仅在 trace 开启时写 `vio_frame_receipts.csv`，诊断后已移除）记录实际进入 VIO `onFrame` 的序号。
++- `diagnostics/vio_trace40_r4_receipts`（原 best-effort pub depth 5 / sub depth 20）：VIO 只收到 **220 帧**，在序号 1–273 中永久缺少 **52 帧**，包括 17/18、22/23、25/26、42/43 等。失败图像的 `bracket_gap_too_large` 正对应这些缺失序号；`no_bounded_unused_scan` 则发生在前后扫描已被消费时。
++- 所有失败图像都有精确对应的 `/lio/fl2/image_state_odom` 事件，且 `pre.tum` 有同刻 LIO 状态，因此不能解释为“LIO 没有调度/没有位姿”。B 的 `lio_sequence` 是最近过去帧回填，不能当作 B 收到失败帧的证明。
++- `LioFrame` 同时携带 `points`、`body_cloud`、`world_cloud`、状态和协方差；单个约 3–5k 点帧的 body NPZ 约 277 KB，完整 ROS 消息还更大。VIO 光度更新在同一执行线程中运行，无法及时处理所有大消息回调。原发布端 depth 5 best-effort 会在积压时覆盖旧帧。
++
++### QoS 对照与代价
++
++- 独立工作区 `diagnostics/vio_reliable_ws`（不覆盖 `guard_diag/ws`）将 pub/sub 改为 **reliable depth 20**。40 s `vio_reliable40_r3`：收到 **372/372 帧、序号缺口 0**，359 个精确匹配，除 4 个启动期无历史外 **gap/no_pose/reuse 全为 0**。这证明缺帧来自传输/回调覆盖，而不是 LIO 位姿真的不存在。
++- 完整 66.7 s `online/bright_b_reliable_vio_full_r1` 为 VALID、运动门 pass：pre/post/VIO **606/606/573** 行，max gap 0.30/0.30/0.30 s，path 21.967/21.967/22.363 m，max step 0.180/0.180/0.175 m；VIO 全程 **gap=0、reused=0**。完整彩色 PCD **6,686,452 点**，XYZ 有限、非黑 RGB 100%。
++- 但 B accepted 降为 **196**，最终彩色 464 帧；r5 为 658/658/636、412 accepted、625 彩色帧、8,602,838 点。r5 额外有点云录制订阅，覆盖差异不能全部归因于 QoS；但可靠轮时序/吞吐确实改变，**不能宣称这是精度优化，也不能只挑选“gap=0”作为收益**。可靠传输的等待/重传/背压不适合直接设为默认。
++- depth-100 best-effort 诊断轮 `vio_depth100_40_r1` 期间检测到另一并行编译高负载，LIO 仅 179 TUM，结果受污染，不用于 QoS 方案排名。源码中的实验性 QoS 两行已恢复为原 best-effort 5/20，避免影响其他任务共享源码；独立诊断 ELF 和结果保留。
++
++### 下一步算法/架构方向
++
++- 将 VIO 必需的轻量输入（位姿、图像切刻、`points`/法向/协方差）与 B 彩色/地图所需的 `body_cloud/world_cloud` 分离，或由 VIO 按序号主动请求缺失扫描；目标是不丢帧、不重传阻塞 LIO，而不是放宽 `max_gap`、允许旧点冒充当前扫描或拒绝困难图像。
++- 现有复用路径必须区分“图像位姿锚点”和“扫描点来源”：`makePoints()` 会把旧 `point_b` 用当前 `T_wi` 搬到世界系，插值复用会改变点的实际世界位置。在完成扫描坐标系修正前，不能把复用次数增加当作 VIO 覆盖或精度改善。
++- 任何后续全段结论仍需同次完整 PCD、轨迹/因子覆盖与固定机位检查；没有真值时不给 ATE 或超过 native 的排名。
++
++## 2026-12-13 专家评估后的代码核验与扫描几何修正
++
++### 运行时架构必须分开表述
++
++- 公开 B Pipeline 的 `MsckfConstraint` 确实把历史关键帧位姿固定，只输出当前相机位姿的 6×6 H/b；`UnifiedEstimator` 也确有 6×6→30 维映射、`visual_info_ratio`、σ floor、`visual_pose_only` 和单帧 rot/pos 步长限制。
++- 但 r5/reliable 等 `d_b` 轮次同时存在两条视觉路径：B `VisualPipeline` 产生 `b-world-points`，由 `fl2_lio_node` 的 `accumulateReprojection + poseInformationUpdate` 直接更新 FL2 状态；`fl2_vio_node` 则调用原生 FL2 `VIOManager::processFrame` 产生 `fl2-vio-pose`。因此**不能把 B Pipeline 的 MSCKF/UnifiedEstimator 内部行为当成 r5 全部因子的实际更新路径**。后续报告必须按 `source`、ELF 和 manifest 分开统计。
++
++### r5 全段因子增益的已有证据
++
++对 `factor_information_debug.csv` 中 412 个 accepted `b-world-points` 统计：
++
++- `info_cap_hit=0` 412/412，`limited=0` 412/412，`iterations=1` 412/412；
++- `first_delta_dr/dp`、`first_actual_dr/dp`、最终 `applied_dr/dp` 基本一致；
++- `info_scale=1` 全部 412；
++- `P0_r0` mean/P50/P90 = 4.243e-7/3.867e-7/7.037e-7 rad²，`P0_p0` = 1.330e-6/1.245e-6/1.940e-6 m²（仅对角线分量，不代表完整 6×6 特征值）；
++- `first_dx_H_dx/(b·dx)` 的中位比约 **1.96%**（均值约 11.0%，受少数大值影响），且 `b·dx>0`、`dxᵀHdx>0` 全部成立。沿更新方向视觉信息能量较小，先验信息占主导，但尚不能据此认定 P 过收敛或单位错误。
++- 现有 `weight_median≈0.001` 是观测权重/方差相关字段，不等于最终整体 factor scale；`factor_info_scale` 来自参数，`info_cap_hit` 为 0。下一步需在同一帧同时导出无先验 LS 步长、完整 6×6 P 的特征值/条件数、Kalman 增益步长和提交后实际步长，并与原生 VIO 的 R/P/H 同口径比较，不能直接放大 P 或视觉权重。
++
++### 已实施的扫描几何修正（尚未编译/回放验证）
++
++- `vio_match.hpp` 新增 `vioPointGeometryPose(T_wi_image,T_wi_scan,preserve)`；`test_vio_match.cpp` 增加严格/旧行为的几何测试。独立 g++ 测试 **全部通过**。
++- `fl2_vio_node.cpp` 新增 `split.vio_preserve_scan_geometry`，默认 `true`。严格模式下 `makePoints()` 使用原扫描 `T_wi_scan` 计算 `point_w/point_i/point_crossmat`、世界法向、`var_nostate` 和位姿雅可比；当前插值 `T_wi` 仍作为 `processFrame()` 的图像时刻状态先验。设为 `false` 可复现旧的“当前位姿重搬旧点”行为。
++- 精确匹配时 `T_wi_image=T_wi_scan`，正常帧数值应不变；变化只应出现在插值/复用帧。当前改动尚未完成节点编译和在线 A/B，不能宣称精度或画质改善。
++- 工作区原有 `split.rgb_voxel_size=0.0` 修改保持不动；没有改 QoS 默认值、Huber、像素门限或视觉权重。
++- 机器上存在另一 A 方案完整 Bright 回放时未启动 B 回放/高负载编译，避免相互污染时序。
++
++
++## 2026-12-13 深夜至 12-14：轻量 VIO 通道接线修复、H/P/步长诊断
++
++### 输入通道：r1/r2 不是有效轻量对照，r3 才真正订阅轻量帧
++
++- `compose.launch.py` 的 `common_export` 只传给 B exporter，最初误把它当成 LIO 节点参数来源；实际上 LIO 的显式参数表没有 `vio_frame_topic`。补上后又发现 Humble 多参数文件合并中，`extra_overrides` 的原始 `split.frame_topic` 会覆盖后续 launch 动态替换值。独立进程用同一参数顺序复现：仅加载 `/tmp/launch_params_*` 时主题正确，加入 run 的 `final_overrides.yaml` 后回到原始 `/frame`。
++- 最终语义改为：LIO 始终发布完整原始 `frame_topic` 给 B；设置 `vio_frame_topic` 时额外发布不含 `body_cloud/world_cloud` 的 `LioFrame` 给 VIO。`fl2_vio_node` 优先读取 `split.vio_frame_topic`，为空才回退 `split.frame_topic`。VIO 仍消费 `points`、状态、协方差和图像切刻，没有改变观测模型。
++- 独立 ELF：`fl2_vio_node edcff7c6a192e72f6ca750d202016be396d1a15775fe48dba1d4dd030c20c190`；带诊断的 `fl2_lio_node 4d880d5875f1d92989649c08b9ca8a869abd29e31bd51024d26e0312baf391d9`。r3 的 LIO hash 仍为 `499c9da9...592519e7`。
++- 40 s 同包同窗口结果（短窗，不是精度/ATE 结论）：
++  - r1（实际仍大 `/frame`）最后 `received=332 missing_seq=32`，B accepted 108；
++  - r2（仍大 `/frame`，且收尾 INCOMPLETE）最后 `received=238 missing_seq=53`，B accepted 66；
++  - r3（真正 `/lio/fl2/vio_frame`）最后 `received=368 missing_seq=5`，`exact=356 no_data=6 reused=0`，VIO TUM 356，B accepted 167，`validity=DEGRADED/PARTIAL_WINDOW_NOT_FOR_ACCURACY_TABLE`。
++  - 这些轮次受启动时间、回放收尾和并发负载影响，不能把 accepted 增量当成算法质量提升；只能说明轻量通道显著减少了序列缺号。
++- 字段语义纠正：`[proxy-vio-frames] queued=N` 是 `frames_` 位姿历史长度（上限 200），**不是待处理图像队列**。r3 的 `exact=356` 与 VIO TUM 356 表明收到的有效图像基本已处理，不能把 queued=200 解读为 200 帧积压。图像侧 `images_` 另有队列，但当前日志未输出其长度/处理耗时。
++- r3 的 `reused=0`，因此严格扫描几何修正本轮没有在线触发；只有独立几何单测和 `test_split_types` 通过，不能宣称在线改善。launch 新增 `vio_preserve_scan_geometry` 开关，默认 true，可做后续单变量对照。
++- 待查时序点：VIO 每帧从左侧扫描复制完整 19 维状态/协方差，再把位姿覆盖为图像时刻插值；精确匹配时语义直接，插值/复用时协方差与速度/偏置仍需额外审计。
++
++### r4：完整 H/b/P、无先验 LS、Kalman 步长和图像网格诊断
++
++- r4 为 `vio_light_diag40_r4`，40 s 短窗，轻量通道 + 严格几何 + 只读诊断。运行期间检测到另一 A 方案任务在 domain 228，故 r4 只用于数值诊断，不与 r3 做严格吞吐对比，也未终止/修改其他任务。
++- 新增字段在 `factor_information_debug.csv` 末尾：`H6_colmajor`、`b6`、`P6_solve_colmajor`、H/P 特征值、`ls_dx6`、`kalman_dx6`、秩、4×4 投影网格。它们只记录第一次线性化和实际求解输入，不改变 H/b、P、限幅或状态提交。`diag_schema=1`。
++- 115 个 accepted 且字段完整的 `b-world-points`：H 秩 6/6 = 115/115；`h_eig_min` P50 2.826、`h_cond` P50 3.38e4；P6 最小/最大特征值 P50 分别 4.12e-8、1.12e-5。
++- 无先验 LS 步长 P50：**0.005987 rad / 0.02905 m**；Kalman 步长 P50：**7.615e-6 rad / 4.434e-5 m**。`K_expected= solve(P^-1+H,b)` 与记录的 `delta.head<6>` 误差 P50 约 5.95e-20；`first_actual_dr/dp` 与理论增量一致。`info_cap_hit=0`、`limited=0`，所以小修正不是 cap、步长限幅或提交丢失造成。
++- 图像 4×4 网格占用 P50 为 8/16，最大单格点数占比 P50 34.2%，顶部两排占比 P50 73.0%；观测覆盖偏少且偏上，但满秩不代表各方向信息量均衡。
++- 广义信息比使用 `P^(1/2) H P^(1/2)`（早期离线脚本误用了 `P^-1/2`，导致虚假的“视觉极强”，已修正；在线代码和原始 CSV 未受影响）：最小方向特征值 P50 **1.263e-5**，中位方向 **9.445e-4**，最大方向 **0.03336**；对应单方向收缩增益 `mu/(1+mu)` P50 约 **0.00126%、0.0944%、3.23%**。115 帧中 3–6 个方向 `mu<0.01`。
++- 大的无先验 LS 位移主要落在弱信息、以位置为主的方向。例：seq193 最弱 H 特征值 0.0632，对应 LS 位置方向修正约 0.281 m，而先验位置 sigma 约 2.45 mm，LS/先验 sigma 比约 115；不能把 28 cm 当成“视觉本可正确执行的修正”。
++- 结论边界：当前证据支持“**先验信息相对于重投影 H 很强，且视觉各方向信息不均**”，不支持简单“P 过收敛”“单位错误”或“应直接放大视觉权重”。P 来自 LIO 后验，是否过度自信需要独立标定/一致性检验；H 的权重还包含 obs variance、quality、Huber，必须与原生 `img_point_cov=1000` 的尺度区别开。
++- 基于记录 H/P 的线性扰动响应（不是重新投影图像的非线性恢复实验）：1° 扰动中位恢复比例 rx/ry/rz 约 **0.234%/1.375%/1.119%**；3 cm ty 约 **2.05%**，tx/tz 接近零，tz 受交叉协方差影响可出现负的沿轴响应。结果文件：`observability_summary.json`、`generalized_information_summary.json`、`h_direction_projections.csv`、`linearized_perturbation_response.json`。
++
++### 原生 FL2 对照代码事实
++
++- `third_party/FAST-LIVO2-ROS2/src/vio.cpp:2209-2221`：默认前向组合使用 7 维块（6 位姿 + 可选曝光），`H_T_H.block<7,7>=H_sub^T H_sub`，`K_1=(H_T_H+(state->cov/img_point_cov).inverse()).inverse()`，并含 `state_propagat-state` 的迭代先验项；`state->cov -= G*state->cov` 在 `computeJacobianAndUpdateEKF` 末尾执行。
++- Bright 配置：`patch_size=8`、`patch_pyrimid_level=4`、`max_iterations=5`、`img_point_cov=1000`、`exposure_estimate_en=true`。这与 B 宿主 post-LIO、6 维、顺序信息更新不是同一观测模型或状态时序。
++- 原生 `processFrame` 先 `updateFrameState(*state)`，再检索视觉地图、分层更新、生成/更新地图点；不能仅比较“216 对 44”或 H 的绝对数值。
++
++### 尚未完成
++
++- 固定图像、地图和初始位姿的非线性人工扰动恢复（1/3/5/10 cm、0.1/0.3/0.5/1°）尚未实现；线性 K 响应不能替代它。
++- 完整 66.7 s 回放、全量无体素彩色 PCD、固定机位与轨迹/覆盖审计尚未在本轮改动后完成；40 s 结果不得外推全段或用于精度排名。
++- 未改变 Huber、像素门限、KNN、颜色融合、QoS 默认值或视觉权重；没有通过拒帧/筛选困难轮次改善指标。
++
++
++### r6 完整回放与时间语义（2026-12-14）
++
++目录：`/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/`。
++
++- `validity=VALID`、`reasons=[]`、`contaminated=false`、`stalled=false`，play/launch/三个 TUM 录制器和点录制器退出码均为 0；运动门 pass。该状态只表示回放完整和运动合理，不是精度真值。
++- pre/post/VIO TUM **614/614/561** 行，最大 gap **0.40/0.40/0.60 s**；path **27.150/27.150/27.374 m**，最大单步 **0.299/0.299/0.729 m**。5873 s 附近的大速度/步长仍需 IMU 传播与 LIO 分段状态记录，不能用视觉小修正或颜色变化解释。
++- VIO 最终 `exact=558 reused_scan=3 no_data=5`，全段 `gap=22 no_pose=27 reused=3`；轻量通道减少了大消息缺号，但没有消除 gap，也没有证明吞吐/时序问题全部解决。3 次复用使严格扫描几何首次在线上实际执行；本轮未开 `vio_match_trace`，所以没有逐图像的 scan ID/位姿证据，也没有旧行为 A/B，不能宣称这 3 次修正改善了轨迹或画质。
++- B accepted **187**，r_before/r_after mean P50 约 **3.867/3.866 px**；H 全部满秩，Kalman 步长 P50 **5.93 µrad / 0.0421 mm**。广义信息比 `P^(1/2)HP^(1/2)` 最小/中位/最大方向 P50 为 **1.60e-5 / 6.76e-4 / 0.0334**，与 40 s r4 同向。完整结果见 `observability_summary.json`、`generalized_information_summary.json`。
++- **延迟状态语义是明确的后续结构问题**：r6 accepted 因子的 host−factor 延迟 P50/P90/max = **100.27/199.68/199.99 ms**；图像位姿查询 age 全部为 0，但图像时刻与 host 的空间差 P50/P90/max = **4.41/10.05/27.67 cm**、**1.19/2.09/4.64°**。r5 同口径为 **100.12/100.63/200.00 ms**、**4.13/6.17/14.83 cm**、**1.08/2.05/3.65°**。当前实现以 `T_image_from_host` 把图像时刻约束映射到当前 host，不是历史状态延迟更新后重新传播。详见各 run 的 `time_semantics_summary.json`。
++- 尺度核对：r6 `variance_median` P50 **180.82**、`weight_median` P50 **9.21e-4**、`obs_weight_median` P50 **0.306**、quality P50 **0.733**。B 的 H 含 `quality*obs_weight*Huber/variance`，原生公式为 `HᵀH+(P/img_point_cov)⁻¹` 且 `img_point_cov=1000`，两者绝对 H 不可直接比较；不能仅凭“1000 倍”推断应放大 B 权重。
++- 完整 PCD `super_livo_visual_b_colored.pcd`：**7,500,154 点 / 120,002,650 B**，SHA-256 `696e4f6e3b599800defbaf2124a03ef69465306c127890878413a688db1b982d`。全量读回 XYZ 有限 7,500,154/7,500,154，非黑 RGB 100%；`pcd.median_voxel_size=0`，未做体素降采样、空间去重、颜色融合或重新导出。审计：`pcd_full_audit.json`。
++- 独立 start/middle/end 渲染与俯视图位于 `pcd_views/`。末端文字仍有明显重影，轨迹存在往返/分支；这些图只用于检查本轮输出，不是改善证据。
++- 隔帧 `lio_points` 实际只有 **195 个 NPZ**，不是完整逐帧扫描集；后续固定 XYZ 分析必须按这 195 帧的共同掩码和覆盖率报告，不能替代完整在线 PCD。
++
++### r6 不能与 r5 直接作收益归因
++
++r5 为 pre/post/VIO **658/658/636** 行、path **22.342 m**、B accepted **412**、PCD **8,602,838**；r6 为 **614/614/561**、path **27.150 m**、accepted **187**、PCD **7,500,154**。两次轨迹分支、覆盖和因子集均不同，且 r6 同时包含轻量 topic、严格几何、诊断字段和并发时序差异，因此不能把 PCD/轨迹差归因于某一个改动，也不能宣称超过 r5/native 或 ATE 改善。需要单变量 short-window 机制对照，以及无并行负载的完整重复回放。
++
++### 尚未完成 / 下一步
++
++1. 记录 `/LIVO2/imu_propagate` 与 meta，并在 5873 s 异常区间拆分 IMU 传播、LIO 更新、VIO/B 提交；r6 未录制这些高频话题，不能断定跳变阶段。
++2. 做固定图像、地图、初始位姿的非线性人工扰动恢复；当前只有基于记录 H/P 的线性 K 响应，不是完整重投影恢复。
++3. 对延迟因子比较“当前 host 近似”与“图像时刻状态更新+重传播”，先设计可回归的状态代次/协方差语义，不直接把视觉开放给速度/偏置/重力。
++4. 若继续扫描复用实验，必须开启逐图 `vio_match_trace`，记录 scan ID、`T_wi_image/T_wi_scan`、复用点时间和残差；严格/旧几何单变量各跑一次。
++5. 独立 relay 已正常运行且 LIO 对 image_time 有倒序/<20 ms 过滤；VIO 内重复发布可在后续单独清理，不能把它视为 r6 跳变的已证实根因。
++
++
++### r7 诊断回放无效（2026-12-14，禁止引用为算法证据）
++
++`online/bright_b_full_r7_perturb_imu` 原计划旁路记录完整因子观测、IMU 传播和逐图 match trace，但：
++
++- `record_lio_points.py` 在首帧附近抛出 rclpy `RuntimeError: Unable to convert call argument to Python object`，`received=0 saved=0` 后退出；多个 TUM 录制器 stop rc=1。
++- 主 LIO 在退出阶段 `exit code -11 (SIGSEGV)`；pre/post/VIO/image_state 仅约 230/230/226/230 行、覆盖约 24 s。
++- `validity.json` 为 **RECORDING_FAILED**，原因含录制失败、POST_SIGINT_SEGV 和覆盖率不足；独立旁路记录为 0 factors / 0 IMU / 0 meta。
++- 已写 `INVALID_FOR_ACCURACY.txt`。本轮没有完整验证 PCD，部分轨迹、factor CSV、match trace 和空 extra_diag 均不得用于扰动恢复、IMU 分段、精度或画质结论。
++
++后续若重试，先隔离 Python 点录制器的消息转换异常与退出 SIGSEGV，并用小规模录制验证非空数据，再启动完整序列；不能把 r7 算作一次完整重复回放。
+diff --git a/pointcloud_colorizer/include/pointcloud_colorizer/colorizer_pipeline.hpp b/pointcloud_colorizer/include/pointcloud_colorizer/colorizer_pipeline.hpp
+index da2c450..f4ecdd6 100644
+--- a/pointcloud_colorizer/include/pointcloud_colorizer/colorizer_pipeline.hpp
++++ b/pointcloud_colorizer/include/pointcloud_colorizer/colorizer_pipeline.hpp
+@@ -65,12 +65,16 @@ class ColorizerPipeline {
+   /// @param point_stamps 与 points_lidar 一一对应的每点采集时间戳
+   /// @param images       候选图像缓存（含曝光中点时间戳）
+   /// @param poses        LiDAR 位姿采样缓存（用于运动补偿插值）
++  /// @param use_provided_image_only 为 true 时 images 必须恰好包含一张有效图，
++  ///        跳过图像-扫描时间匹配，用于在线多视角历史图像。点云时间戳仍用于
++  ///        位姿插值和运动补偿，不能传入历史图像时刻代替。
+   std::vector<ColoredPoint> process(const std::vector<Eigen::Vector3f>& points_lidar,
+                                     const std::vector<double>& point_stamps,
+                                     const std::vector<TimedImage>& images,
+                                     const std::vector<PoseSample>& poses,
+                                     Stats* stats,
+-                                    const std::vector<double>* raw_distortion) const;
++                                    const std::vector<double>* raw_distortion,
++                                    bool use_provided_image_only = false) const;
+ 
+   /// 兼容已编译调用方的五参数/四参数符号；均等价于 raw_distortion=nullptr。
+   std::vector<ColoredPoint> process(const std::vector<Eigen::Vector3f>& points_lidar,
+diff --git a/pointcloud_colorizer/src/colorizer_pipeline.cpp b/pointcloud_colorizer/src/colorizer_pipeline.cpp
+index d4f67d3..cfb9f0f 100644
+--- a/pointcloud_colorizer/src/colorizer_pipeline.cpp
++++ b/pointcloud_colorizer/src/colorizer_pipeline.cpp
+@@ -23,7 +23,8 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
+     const std::vector<TimedImage>& images,
+     const std::vector<PoseSample>& poses,
+     Stats* stats,
+-    const std::vector<double>* raw_distortion) const {
++    const std::vector<double>* raw_distortion,
++    bool use_provided_image_only) const {
+   Stats local_stats;
+   if (stats == nullptr) stats = &local_stats;
+   *stats = Stats{};
+@@ -37,7 +38,15 @@ std::vector<ColoredPoint> ColorizerPipeline::process(
+   // 用点时间戳的范围作为扫描窗口。
+   const auto [min_it, max_it] = std::minmax_element(point_stamps.begin(), point_stamps.end());
+   const ImageSync sync(options_.sync);
+-  const TimedImage image = sync.match(images, *min_it, *max_it);
++  TimedImage image;
++  if (use_provided_image_only) {
++    if (images.size() != 1) {
++      return output;
++    }
++    image = images.front();
++  } else {
++    image = sync.match(images, *min_it, *max_it);
++  }
+   if (!image.valid || image.image.empty()) {
+     return output;  // 没有可用图像，整帧跳过
+   }
+diff --git a/solution_b_tight_coupled/super_livo_visual_b/CMakeLists.txt b/solution_b_tight_coupled/super_livo_visual_b/CMakeLists.txt
+index cef0147..a536911 100644
+--- a/solution_b_tight_coupled/super_livo_visual_b/CMakeLists.txt
++++ b/solution_b_tight_coupled/super_livo_visual_b/CMakeLists.txt
+@@ -97,6 +97,13 @@ if(BUILD_TESTING)
+   )
+   target_link_libraries(test_anchor_mismatch PRIVATE Eigen3::Eigen)
+   add_test(NAME anchor_mismatch COMMAND test_anchor_mismatch)
++
++  add_executable(test_online_view_fusion tests/test_online_view_fusion.cpp)
++  target_include_directories(test_online_view_fusion PRIVATE
++    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
++  )
++  target_link_libraries(test_online_view_fusion PRIVATE Eigen3::Eigen)
++  add_test(NAME online_view_fusion COMMAND test_online_view_fusion)
+ endif()
+ 
+ install(DIRECTORY include/ DESTINATION include)
+diff --git a/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/visual_pipeline.hpp b/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/visual_pipeline.hpp
+index 5a9547a..e042d02 100644
+--- a/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/visual_pipeline.hpp
++++ b/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/visual_pipeline.hpp
+@@ -399,6 +399,14 @@ class VisualPipeline {
+   std::size_t stat_drop_no_image_{0};
+   std::size_t stat_drop_pose_{0};
+   std::size_t stat_deferred_{0};
++  bool online_knn_enable_{false};
++  int online_knn_max_views_{3};
++  int online_knn_min_views_{2};
++  double online_knn_history_window_s_{2.0};
++  double online_knn_view_interval_s_{0.5};
++  std::size_t stat_online_knn_views_{0};
++  std::size_t stat_online_knn_fused_points_{0};
++  std::size_t stat_online_knn_skipped_{0};
+ 
+   // ==========================================================================
+   // 线程化设施（与 VisualBNode 完全一致）
+diff --git a/solution_b_tight_coupled/super_livo_visual_b/src/pipeline/visual_pipeline.cpp b/solution_b_tight_coupled/super_livo_visual_b/src/pipeline/visual_pipeline.cpp
+index b94d4aa..0fb2e33 100644
+--- a/solution_b_tight_coupled/super_livo_visual_b/src/pipeline/visual_pipeline.cpp
++++ b/solution_b_tight_coupled/super_livo_visual_b/src/pipeline/visual_pipeline.cpp
+@@ -1,3 +1,4 @@
++#include "super_livo_visual_b/pipeline/online_view_fusion.hpp"
+ #include "super_livo_visual_b/pipeline/visual_pipeline.hpp"
+ 
+ #include <cstdarg>
+@@ -421,14 +422,17 @@ void VisualPipeline::flush() {
+ }
+ 
+ std::string VisualPipeline::statsString() const {
+-  char buf[512];
++  char buf[768];
+   std::snprintf(
+       buf, sizeof(buf),
+       "彩色帧=%zu 丢(无图)=%zu 丢(无位姿)=%zu 延后=%zu 输入丢弃=%zu "
++      "在线KNN历史视角=%zu 融合点=%zu 积压跳过=%zu "
+       "地图点=%zu 姿态帧=%zu 可用=%zu",
+       stat_colored_frames_, stat_drop_no_image_, stat_drop_pose_,
+       stat_deferred_, stat_input_dropped_.load(std::memory_order_relaxed),
+-      map_points_.size(), stat_rot_frames_, stat_rot_usable_);
++      stat_online_knn_views_, stat_online_knn_fused_points_,
++      stat_online_knn_skipped_, map_points_.size(), stat_rot_frames_,
++      stat_rot_usable_);
+   return std::string(buf);
+ }
+ 
+@@ -995,6 +999,13 @@ void VisualPipeline::loadParameters() {
+   colorizer_options_.rgb.min_quality = params_.getFloat("color.min_quality", 0.2F);
+   // 高光并入：过曝像素保留原色直接进主点云（默认开）；false = quality=0 丢弃。
+   colorizer_options_.rgb.highlight_merge = params_.getBool("color.highlight_merge", true);
++  online_knn_enable_ = params_.getBool("color.online_knn_enable", false);
++  online_knn_max_views_ = params_.getInt("color.online_knn_max_views", 3);
++  online_knn_min_views_ = params_.getInt("color.online_knn_min_views", 2);
++  online_knn_history_window_s_ =
++      params_.getDouble("color.online_knn_history_window_s", 2.0);
++  online_knn_view_interval_s_ =
++      params_.getDouble("color.online_knn_view_interval_s", 0.5);
+ 
+   // ---- 地图锚定（移植自 A 臂 color.photo_map_anchor）----
+   // 自建模式：map_gray_ 在 accumulateColoredMap 里随彩色地图累积（3 cm 体素 EMA）；
+@@ -2275,7 +2286,8 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
+   std::vector<colorizer::PoseSample> local_reference_poses;
+   if (!color_reference_poses_.empty()) {
+     // ColorizerPipeline 内部只保留最近 200 个样本；完整 TUM 必须按帧截取窗口。
+-    const double t_begin = t_cloud - 1.0;
++    const double t_begin =
++        t_cloud - std::max(1.0, online_knn_history_window_s_ + 1.0);
+     const double t_end = t_cloud + 1.0;
+     auto it = std::lower_bound(
+         color_reference_poses_.begin(), color_reference_poses_.end(), t_begin,
+@@ -2287,9 +2299,74 @@ bool VisualPipeline::colorizeFrame(const PendingColorFrame& frame) {
+   const auto& color_poses = !local_reference_poses.empty()
+                                 ? local_reference_poses
+                                 : (color_map_uses_cam_pose_ ? cam_pose_cache_ : pose_cache_);
+-  const std::vector<colorizer::ColoredPoint> colored =
++  std::vector<colorizer::ColoredPoint> colored =
+       pipeline.process(frame.points_lidar, point_stamps, images_for_frame,
+                        pose_refined ? anchor_poses : color_poses, nullptr, nullptr);
++
++  int online_knn_views_used = 1;
++  std::size_t online_knn_fused = 0;
++  const bool backlog = pending_color_.size() > 1 || !pending_clouds_.empty();
++  if (online_knn_enable_ && colored.size() == frame.points_lidar.size() && backlog) {
++    ++stat_online_knn_skipped_;
++  }
++  if (online_knn_enable_ && colored.size() == frame.points_lidar.size() && !backlog) {
++    const Eigen::Vector3d t_lc = T_lc_.block<3, 1>(0, 3);
++    super_livo_visual_b::OnlineViewFusion fusion(
++        colored.size(), online_knn_max_views_, online_knn_min_views_);
++    for (std::size_t i = 0; i < colored.size(); ++i) {
++      if (colored[i].quality > 0.0F) {
++        const Eigen::Vector3f d = frame.points_lidar[i] - t_lc.cast<float>();
++        fusion.add(i, colored[i].rgb, d.squaredNorm(), colored[i].quality);
++      }
++    }
++
++    const double min_separation = std::max(0.05, online_knn_view_interval_s_);
++    const double t_oldest = t_img - std::max(0.0, online_knn_history_window_s_);
++    double newest_selected = t_img;
++    for (auto it = image_cache_.rbegin();
++         it != image_cache_.rend() && online_knn_views_used < fusion.maxViews(); ++it) {
++      if (!it->valid || it->image.empty()) continue;
++      const double candidate_t_img = it->arrival_stamp + img_time_offset_;
++      if (candidate_t_img >= t_img - 0.05 || candidate_t_img < t_oldest) continue;
++      if (newest_selected - candidate_t_img < min_separation) continue;
++
++      Eigen::Matrix4d T_wl_history = Eigen::Matrix4d::Identity();
++      if (!camPoseAtStamp(candidate_t_img, T_wl_history)) continue;
++      const Eigen::Matrix4d T_wc_history = T_wl_history * T_lc_;
++      colorizer::ColorizerPipeline::Options history_options = options;
++      history_options.T_cl = T_wc_history.inverse();
++      const colorizer::ColorizerPipeline history_pipeline(history_options);
++      colorizer::TimedImage history_image = *it;
++      history_image.exposure_mid_stamp = candidate_t_img;
++      history_image.arrival_stamp = candidate_t_img;
++      const std::vector<colorizer::TimedImage> history_images{history_image};
++      // Pose interpolation still belongs to the scanned points at t_cloud.
++      // Only T_cl above changes to the historical camera pose for sampling.
++      std::vector<colorizer::ColoredPoint> history_colored = history_pipeline.process(
++          frame.points_lidar, point_stamps, history_images, color_poses,
++          nullptr, nullptr, true);
++      if (history_colored.size() != colored.size()) continue;
++      for (std::size_t i = 0; i < colored.size(); ++i) {
++        if (history_colored[i].quality <= 0.0F) continue;
++        const Eigen::Vector3f d = frame.points_lidar[i] - t_lc.cast<float>();
++        fusion.add(i, history_colored[i].rgb, d.squaredNorm(),
++                   history_colored[i].quality);
++      }
++      newest_selected = candidate_t_img;
++      ++online_knn_views_used;
++      ++stat_online_knn_views_;
++    }
++    for (std::size_t i = 0; i < colored.size(); ++i) {
++      Eigen::Vector3f rgb = colored[i].rgb;
++      float quality = colored[i].quality;
++      if (fusion.fusedColor(i, rgb, quality)) {
++        colored[i].rgb = rgb;
++        colored[i].quality = quality;
++        ++online_knn_fused;
++      }
++    }
++    stat_online_knn_fused_points_ += online_knn_fused;
++  }
+   g_probe.ms_colorize.add(probeMs(t_pipe0));
+   if (colored.empty()) {
+     logfThrottled(LogLevel::kWarn, 5000,
+diff --git a/solution_d_fastlivo2/config/bright_visual_b.yaml b/solution_d_fastlivo2/config/bright_visual_b.yaml
+index f86d523..4384aa5 100644
+--- a/solution_d_fastlivo2/config/bright_visual_b.yaml
++++ b/solution_d_fastlivo2/config/bright_visual_b.yaml
+@@ -176,6 +176,15 @@
+         color.bilinear: true
+         color.keep_best_quality: true
+         color.min_quality: 0.2
++        # 因果在线 KNN：新扫描点除当前图外，可复用已到达的历史视角。
++        # 每 0.5 s 最多选一个视角，总视角数<=3；至少 2 个有效颜色才做
++        # 中位数/两视角均值，否则保留当前帧颜色。只处理本帧新点，不用未来
++        # 视角回填旧地图，也不做全段 multiview/rank。默认关闭，待完整回放验证。
++        color.online_knn_enable: false
++        color.online_knn_max_views: 3
++        color.online_knn_min_views: 2
++        color.online_knn_history_window_s: 2.0
++        color.online_knn_view_interval_s: 0.5
+         # 仅用当前帧 2D-3D 锚点优化取色旋转，不改轨迹/地图几何。
+         # Bright 对照中该修正会在失配老锚点上达到 0.2-0.7°，20 s PCD 无
+         # 稳定收益；关闭后取色严格使用宿主同刻位姿。失败时同样回退 LIO。
+diff --git a/solution_d_fastlivo2/launch/compose.launch.py b/solution_d_fastlivo2/launch/compose.launch.py
+index 8051db4..abfff3e 100644
+--- a/solution_d_fastlivo2/launch/compose.launch.py
++++ b/solution_d_fastlivo2/launch/compose.launch.py
+@@ -107,6 +107,7 @@ def generate_launch_description():
+         "'", visual_offset_arg, "' if '", visual_offset_arg,
+         "' != '' else ('0.1' if '", source, "' == 'superlio' else '", offset, "')"])
+     frame_topic = LaunchConfiguration("frame_topic")
++    vio_frame_topic = LaunchConfiguration("vio_frame_topic")
+     image_time_topic = LaunchConfiguration("image_time_topic")
+     super_world_cloud = LaunchConfiguration("super_world_cloud")
+     inject = LaunchConfiguration("inject")
+@@ -142,6 +143,9 @@ def generate_launch_description():
+         "' != '' else '", LaunchConfiguration("camera_intrinsic_yaml"), "'"])
+     rgb_camera_scale = LaunchConfiguration("rgb_camera_scale")
+     rgb_pose_source_arg = LaunchConfiguration("rgb_pose_source")
++    rgb_native_world = LaunchConfiguration("rgb_native_world")
++    rgb_color_crop_ratio = LaunchConfiguration("rgb_color_crop_ratio")
++    rgb_min_pixel_margin = LaunchConfiguration("rgb_min_pixel_margin")
+     rgb_pose_source = PythonExpression([
+         "'", rgb_pose_source_arg, "' if '", rgb_pose_source_arg,
+         "' != 'auto' else ('frame' if '", source, "' == 'superlio' else 'odom')"])
+@@ -211,6 +215,7 @@ def generate_launch_description():
+         "super_livo_visual": common_visual,
+         "time_offset": {"img_time_offset": offset},
+         "split": {"frame_topic": frame_topic,
++                  "vio_frame_topic": vio_frame_topic,
+                   "image_topic": LaunchConfiguration("image_topic"),
+                   "imu_topic": LaunchConfiguration("imu_topic"),
+                   "factor_topic": factor_topic,
+@@ -250,7 +255,10 @@ def generate_launch_description():
+                                "rgb_camera_scale": rgb_camera_scale,
+                                "rgb_undistort": rgb_undistort,
+                                "rgb_voxel_size": rgb_voxel_size,
+-                               "rgb_max_depth_m": rgb_max_depth_m},
++                               "rgb_max_depth_m": rgb_max_depth_m,
++                               "rgb_native_world": rgb_native_world,
++                               "rgb_color_crop_ratio": rgb_color_crop_ratio,
++                               "rgb_min_pixel_margin": rgb_min_pixel_margin},
+                      "time_offset": {"img_time_offset": rgb_image_offset}}],
+         output="screen")
+     vio = TimerAction(period=3.0, actions=[Node(
+@@ -258,6 +266,10 @@ def generate_launch_description():
+         condition=IfCondition(run_fl2_vio),
+         parameters=[cfg, cam, split_cfg, extra_overrides,
+                     {"split": {"frame_topic": frame_topic,
++                               "vio_frame_topic": vio_frame_topic,
++                               "vio_preserve_scan_geometry": ParameterValue(
++                                   LaunchConfiguration("vio_preserve_scan_geometry"),
++                                   value_type=bool),
+                                "image_time_topic": image_time_topic,
+                                "factor_topic": factor_topic,
+                                "rgb_dense_cloud_topic": rgb_dense_cloud_topic,
+@@ -274,6 +286,12 @@ def generate_launch_description():
+             description="A/B/C image capture offset; empty=0.1 for superlio, "
+                         "same as img_time_offset for fl2/ros"),
+         DeclareLaunchArgument("frame_topic", default_value="/lio/fl2/frame"),
++        DeclareLaunchArgument("vio_frame_topic", default_value="",
++                              description="Optional lightweight LioFrame topic "
++                                          "for fl2_vio_node only; empty=frame_topic"),
++        DeclareLaunchArgument("vio_preserve_scan_geometry", default_value="true",
++                              description="Reuse old points at their original scan "
++                                          "pose instead of moving them to image time"),
+         DeclareLaunchArgument("image_topic", default_value="/left_camera/image"),
+         DeclareLaunchArgument("imu_topic", default_value="/livox/imu"),
+         DeclareLaunchArgument("camera_intrinsic_yaml", default_value=""),
+@@ -389,12 +407,17 @@ def generate_launch_description():
+         DeclareLaunchArgument("rgb_undistort", default_value="true",
+                               description="Undistort images with the OpenCV K/D before "
+                                           "pinhole projection; false reproduces raw FL2"),
+-        DeclareLaunchArgument("rgb_voxel_size", default_value="0.02",
++        DeclareLaunchArgument("rgb_voxel_size", default_value="0.0",
+                               description="World voxel size; 0 keeps every accepted "
+                                           "projected observation without merging"),
+         DeclareLaunchArgument("rgb_max_depth_m", default_value="80.0",
+                               description="Maximum camera depth; 0 removes the far "
+                                           "limit while retaining z>0 and image bounds"),
++        DeclareLaunchArgument("rgb_native_world", default_value="false",
++                              description="Project unchanged world XYZ with the "
++                                          "image-time pose, matching native FL2"),
++        DeclareLaunchArgument("rgb_color_crop_ratio", default_value="1.0"),
++        DeclareLaunchArgument("rgb_min_pixel_margin", default_value="1"),
+         OpaqueFunction(function=validate_composition,
+                        args=[source, visual, inject, enable_fl2_vio,
+                              fl2_b_inject_arg, rgb_pcd_path,
+@@ -425,6 +448,7 @@ def generate_launch_description():
+                                          parity_native_image_input, value_type=bool)},
+                           "split": {"vio_update_en": False,
+                                     "frame_topic": frame_topic,
++                                    "vio_frame_topic": vio_frame_topic,
+                                     "image_time_topic": image_time_topic,
+                                     "fl2_b_inject": fl2_inject,
+                                     "factor_topic": factor_topic,
+diff --git a/solution_d_fastlivo2/scripts/fl2_experiment.py b/solution_d_fastlivo2/scripts/fl2_experiment.py
+index 808f1e4..d8bfb83 100644
+--- a/solution_d_fastlivo2/scripts/fl2_experiment.py
++++ b/solution_d_fastlivo2/scripts/fl2_experiment.py
+@@ -148,7 +148,29 @@ def explicit_overlay_env(d_workspace, msg_workspace, adapter_workspace):
+     }
+ 
+ 
+-def ros_env(domain, d_workspace, msg_workspace, adapter_workspace):
++def cyclonedds_participant_uri(max_auto_participants):
++    """Return an explicit local discovery cap, or empty for runner default.
++
++    CycloneDDS's default MaxAutoParticipantIndex is 9 on this machine. Extra
++    managed TUM/point recorders plus ros2 CLI queries can exhaust that even on
++    an otherwise unused domain. This changes only participant-index/discovery
++    capacity, not SLAM parameters.
++    """
++    if max_auto_participants in (None, 0):
++        return ''
++    if not isinstance(max_auto_participants, int) or not 10 <= max_auto_participants <= 120:
++        raise ValueError('CycloneDDS max auto participants must be 0 or in [10, 120]')
++    return (
++        '<CycloneDDS xmlns="https://cdds.io/config" '
++        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
++        '<Domain><Discovery><ParticipantIndex>auto</ParticipantIndex>'
++        f'<MaxAutoParticipantIndex>{max_auto_participants}</MaxAutoParticipantIndex>'
++        '</Discovery></Domain></CycloneDDS>'
++    )
++
++
++def ros_env(domain, d_workspace, msg_workspace, adapter_workspace,
++            extra_library_paths=(), cyclonedds_max_auto_participants=0):
+     # Source in underlay-to-overlay order. Each explicit workspace must exist;
+     # silently dropping a requested overlay would run a different binary.
+     overlays = []
+@@ -160,7 +182,14 @@ def ros_env(domain, d_workspace, msg_workspace, adapter_workspace):
+     explicit = explicit_overlay_env(d_workspace, msg_workspace, adapter_workspace)
+     prefix_path = ':'.join(explicit['ament_prefix_path'])
+     executable_path = ':'.join(explicit['path'])
+-    library_path = ':'.join(explicit['ld_library_path'])
++    colorizer_lib = Path(adapter_workspace) / 'install/pointcloud_colorizer/lib'
++    if colorizer_lib.is_dir():
++        extra_library_paths = (*extra_library_paths, str(colorizer_lib))
++    library_path = ':'.join([*explicit['ld_library_path'], *extra_library_paths])
++    cyclonedds_uri = cyclonedds_participant_uri(cyclonedds_max_auto_participants)
++    cyclonedds_export = (
++        f'export CYCLONEDDS_URI={shlex.quote(cyclonedds_uri)}'
++        if cyclonedds_uri else 'unset CYCLONEDDS_URI')
+     script = f'''
+ set +u
+ source /opt/ros/humble/setup.bash
+@@ -179,7 +208,7 @@ export LD_LIBRARY_PATH={library_path}:${{LD_LIBRARY_PATH:-}}
+ export ROS_DOMAIN_ID={domain}
+ export ROS_LOCALHOST_ONLY=1
+ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+-unset CYCLONEDDS_URI
++{cyclonedds_export}
+ export LD_LIBRARY_PATH={ROOT}/third_party/Super-LIO/install/super_lio/lib:{ROOT}/third_party/FAST-LIVO2-ROS2/.deps/vikit/lib:${{LD_LIBRARY_PATH:-}}
+ export LD_LIBRARY_PATH={':'.join(str(Path(ws) / 'install' / name / 'lib') for ws in dict.fromkeys([d_workspace, msg_workspace, adapter_workspace]) for name in ('visual_factor_adapters', 'fast_livo_split', 'fast_livo_split_msgs'))}:${{LD_LIBRARY_PATH:-}}
+ /usr/bin/env -0
+@@ -774,6 +803,25 @@ def launch_bool(value, default=False):
+     raise ValueError(f'invalid launch boolean {value!r}')
+ 
+ 
++def vio_record_requested(mode, launch_overrides):
++    """Whether this composition publishes the split VIO odom worth recording.
++
++    The dedicated VIO modes already record it by default. B requires both the
++    VIO consumer and the explicit ``allow_b_vio`` opt-in. This is recording
++    policy only; it never enables VIO by itself.
++    """
++    if mode in ('d_fl2_vio', 'd_fl2_vio_pose6', 'd_proxy_vio'):
++        return True
++    if mode not in MODES or MODES[mode].get('native'):
++        return False
++    if not launch_bool(launch_overrides.get('enable_fl2_vio'), False):
++        return False
++    if mode == 'd_b' and not launch_bool(
++            launch_overrides.get('allow_b_vio'), False):
++        return False
++    return True
++
++
+ def resolve_huber_settings(mode, reuse, recompute, delta_px, launch_overrides):
+     """Resolve explicit Huber mode without letting legacy flags override it.
+ 
+@@ -1194,19 +1242,97 @@ def trajectory_health(path):
+     by_stamp = {float(row[0]): row for row in rows}
+     a = np.asarray([by_stamp[t] for t in sorted(by_stamp)])
+     dt = np.diff(a[:, 0])
+-    dp = np.linalg.norm(np.diff(a[:, 1:4], axis=0), axis=1)
++    steps = np.linalg.norm(np.diff(a[:, 1:4], axis=0), axis=1)
++    max_step_index = int(np.argmax(steps)) if len(steps) else None
+     return {
+         'rows': len(a), 'raw_rows': len(rows),
+         'duplicate_or_reversed_dt': int(len(rows) - len(a)),
+         'first_s': float(a[0, 0]), 'last_s': float(a[-1, 0]),
+         'duration_s': float(a[-1, 0] - a[0, 0]),
+         'max_gap_s': float(dt.max()) if len(dt) else 0.0,
+-        'path_m': float(dp.sum()), 'max_step_m': float(dp.max()),
++        'path_m': float(steps.sum()), 'max_step_m': float(steps.max()),
++        'max_step_dt_s': (float(dt[max_step_index])
++                          if max_step_index is not None else None),
++        'max_step_from_s': (float(a[max_step_index, 0])
++                            if max_step_index is not None else None),
++        'max_step_to_s': (float(a[max_step_index + 1, 0])
++                          if max_step_index is not None else None),
+         'end_xyz': a[-1, 1:4].tolist(),
++        'end_distance_from_start_m': float(np.linalg.norm(a[-1, 1:4] - a[0, 1:4])),
+         'duplicate_or_reversed_dt': 0,
+     }
+ 
+ 
++def trajectory_motion_audit(health, max_step_m=2.0, max_speed_mps=10.0,
++                            min_speed_duration_s=20.0,
++                            max_step_gap_s=0.5, max_path_m=0.0,
++                            max_end_distance_m=0.0):
++    """Flag physically implausible/diverged trajectories, not ATE error.
++
++    A large displacement across a long recording gap is left to the coverage
++    gate instead of being called a jump. Average path speed is gated only for
++    sufficiently long streams so short windows are not dominated by startup
++    transients. Absolute path/end-distance limits are opt-in because legal
++    sequence scales vary widely. Zero disables the corresponding limit.
++    """
++    result = {
++        'status': 'pass',
++        'semantics': 'Motion-plausibility/divergence guard only; not ATE, '
++                     'accuracy ranking or a ground-truth endpoint test.',
++        'thresholds': {
++            'max_step_m': float(max_step_m),
++            'max_speed_mps': float(max_speed_mps),
++            'min_speed_duration_s': float(min_speed_duration_s),
++            'max_step_gap_s': float(max_step_gap_s),
++            'max_path_m': float(max_path_m),
++            'max_end_distance_m': float(max_end_distance_m),
++        },
++        'failed_streams': [],
++        'skipped_large_steps_over_gap_s': float(max_step_gap_s),
++        'streams': {},
++    }
++    for name, h in health.items():
++        reasons = []
++        duration = float(h.get('duration_s', 0.0) or 0.0)
++        path = h.get('path_m')
++        speed = (float(path) / duration
++                 if path is not None and duration > 0 else None)
++        step_dt = h.get('max_step_dt_s')
++        step = h.get('max_step_m')
++        step_gap_exempt = False
++        if (max_step_m > 0 and step is not None and
++                float(step) > max_step_m):
++            if step_dt is not None and float(step_dt) > max_step_gap_s:
++                step_gap_exempt = True
++            else:
++                reasons.append('MAX_STEP')
++        if (max_speed_mps > 0 and speed is not None and
++                duration >= min_speed_duration_s and speed > max_speed_mps):
++            reasons.append('PATH_SPEED')
++        if max_path_m > 0 and path is not None and float(path) > max_path_m:
++            reasons.append('MAX_PATH')
++        end_distance = h.get('end_distance_from_start_m')
++        if (max_end_distance_m > 0 and end_distance is not None and
++                float(end_distance) > max_end_distance_m):
++            reasons.append('MAX_END_DISTANCE')
++        failed = bool(reasons)
++        if failed:
++            result['failed_streams'].append(name)
++        result['streams'][name] = {
++            'path_m': path, 'duration_s': duration,
++            'average_path_speed_mps': speed,
++            'max_step_m': step, 'max_step_dt_s': step_dt,
++            'max_step_gap_exempt': step_gap_exempt,
++            'end_distance_from_start_m': end_distance,
++            'reasons': reasons, 'failed': failed,
++        }
++    if result['failed_streams']:
++        result['status'] = 'fail'
++    elif not result['streams']:
++        result['status'] = 'unavailable'
++    return result
++
++
+ def latest_stamp(path):
+     """Return the last finite TUM stamp without parsing the whole file."""
+     try:
+@@ -1360,6 +1486,10 @@ def main():
+     ap.add_argument('--direct-preload-all', action='store_true')
+     ap.add_argument('--cpus', default='4-7')
+     ap.add_argument('--domain', default='auto')
++    ap.add_argument('--cyclonedds-max-auto-participants', type=int, default=0,
++                    help='0 keeps unset CYCLONEDDS_URI; 10-120 sets an explicit '
++                         'CycloneDDS discovery participant-index cap for runs '
++                         'with extra managed recorders/CLI clients')
+     ap.add_argument('--out', required=True)
+     ap.add_argument('--d-workspace', default=DEFAULT_WS)
+     ap.add_argument('--msg-workspace', default=DEFAULT_WS)
+@@ -1368,6 +1498,11 @@ def main():
+                     default='/home/ywj/slam_data/output/d_unified_abc_20261208/native_ws')
+     ap.add_argument('--record-topic', action='append', default=[],
+                     help='topic:filename.tum; defaults depend on mode')
++    ap.add_argument('--record-lio-points', action='store_true',
++                    help='record compact frame map points as a managed child; '
++                         'includes full body_cloud XYZ for offline recoloring')
++    ap.add_argument('--lio-points-stride', type=int, default=1,
++                    help='save every Nth frame when --record-lio-points is set')
+     ap.add_argument('--expected-node-sha256', action='append', default=[])
+     ap.add_argument('--timeout', type=float, default=1800,
+                     help='maximum total playback wall seconds')
+@@ -1413,6 +1548,14 @@ def main():
+     ap.add_argument('--min-traj-coverage-ratio', type=float, default=0.5,
+                     help='INCOMPLETE when a recorded trajectory has fewer rows '
+                          'than this fraction of input LiDAR frames; 0 disables')
++    ap.add_argument('--max-traj-step-m', type=float, default=2.0,
++                    help='divergence guard for one adjacent TUM step; 0 disables')
++    ap.add_argument('--max-traj-speed-mps', type=float, default=10.0,
++                    help='average path-speed guard for windows >=20 s; 0 disables')
++    ap.add_argument('--max-traj-path-m', type=float, default=0.0,
++                    help='optional absolute path-length divergence limit; 0 disables')
++    ap.add_argument('--max-traj-end-distance-m', type=float, default=0.0,
++                    help='optional start/end distance limit, not loop closure ATE; 0 disables')
+     ap.add_argument('--residual-csv', default='',
+                     help='optional B per-observation residual CSV; otherwise auto-discover')
+     ap.add_argument('--launch-arg', action='append', default=[], metavar='KEY=VALUE',
+@@ -1493,6 +1636,7 @@ def main():
+     image_time = f'/lio/du_{tag}/image_time'
+     factor = f'/lio/du_{tag}/visual_factor'
+     super_prefix = f'/lio/du_{tag}'
++    launch_overrides = parse_launch_assignments(args.launch_arg)
+     vio_topic = (f'{super_prefix}/vio_odom' if MODES[args.mode]['source'] == 'superlio'
+                  else '/lio/fl2/visual_post_odom')
+     if native_mode:
+@@ -1511,7 +1655,8 @@ def main():
+             # Native post.tum is the LiDAR-frame pose T_wl=T_wi*T_il, not the
+             # split's legacy IMU-frame post_visual_odom stream.
+             records[1] = '/aft_mapped_lidar_to_init:post.tum'
+-    if args.mode in ('d_fl2_vio', 'd_fl2_vio_pose6', 'd_proxy_vio'):
++    if (vio_record_requested(args.mode, launch_overrides) and
++            not any(spec.endswith(':vio.tum') for spec in records)):
+         records.append(f'{vio_topic}:vio.tum')
+     if args.mode == 'd_native_parity' and not args.record_topic:
+         # Task 2's parity node republishes the native post-VIO LiDAR-origin
+@@ -1737,7 +1882,7 @@ def main():
+                          if args.mode in ('d_lio_only', 'd_fl2_vio') else
+                          'D post-external-factor-update IMU-origin LIO state'),
+             **({'vio.tum': 'D fl2_vio_node IMU-origin visual state on visual image-time stamp'}
+-               if args.mode in ('d_fl2_vio', 'd_fl2_vio_pose6', 'd_proxy_vio') else {}),
++               if vio_record_requested(args.mode, launch_overrides) else {}),
+             **({'vio.tum': '/vio/odom_lidar: native post-VIO LiDAR-origin state republished by parity output'}
+                if args.mode == 'd_native_parity' else {}),
+         }),
+@@ -1812,7 +1957,8 @@ def main():
+         manifest['qos_profile'] = str(QOS)
+     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2))
+     env = ros_env(domain, args.d_workspace, args.msg_workspace,
+-                  args.adapter_workspace)
++                  args.adapter_workspace,
++                  cyclonedds_max_auto_participants=args.cyclonedds_max_auto_participants)
+     if native_mode:
+         native_setup = Path(args.native_fl2_prefix) / 'install/setup.bash'
+         if not native_setup.is_file():
+@@ -1831,14 +1977,22 @@ def main():
+     parity_relay_condition = 'false' if parity_native_image else 'true'
+     if native_mode:
+         native_camera = out / 'native_camera.yaml'
+-        native_camera.write_text(Path(args.bag, 'camera_pinhole.yaml').read_text())
++        camera_source = (Path(args.fl2_camera_params_file)
++                         if args.fl2_camera_params_file
++                         else Path(args.bag, 'camera_pinhole.yaml'))
++        native_camera.write_text(camera_source.read_text())
++        native_pcd_enabled = launch_bool(
++            launch_overrides.get('pcd_save.pcd_save_en', False))
++        native_pcd_filter = float(
++            launch_overrides.get('pcd_save.filter_size_pcd', 0.15))
+         native_params = deep_merge(extra_data or {}, {
+-            '/**': {'ros__parameters': {
++            'laserMapping': {'ros__parameters': {
+                 'split': {'vio_update_en': MODES[args.mode]['vio'] == 'true',
+                           'image_time_topic': image_time},
+                 'parity': {'native_image_input': parity_native_image},
+                 'time_offset': {'img_time_offset': 0.1},
+-                'pcd_save': {'pcd_save_en': False},
++                'pcd_save': {'pcd_save_en': native_pcd_enabled,
++                             'filter_size_pcd': native_pcd_filter},
+                 'image_save': {'img_save_en': False},
+                 'evo': {'pose_output_en': False},
+             }}})
+@@ -1864,7 +2018,7 @@ def generate_launch_description():
+              output="screen"),
+         TimerAction(period={0.0 if args.input_mode == 'direct' else 2.0!r}, actions=[Node(
+             package="fast_livo", executable="fastlivo_mapping",
+-            parameters=[{str(ROOT / 'config/retail_fl2.yaml')!r},
++            parameters=[{str(Path(args.fl2_params_file or ROOT / 'config/retail_fl2.yaml'))!r},
+                         {str(native_camera)!r},
+                         {str(native_params_path)!r},
+                         {{"time_offset": {{"img_time_offset": 0.1}}}}],
+@@ -1873,9 +2027,9 @@ def generate_launch_description():
+ ''')
+         launch_args = ['ros2', 'launch', str(native_launch)]
+         manifest['native_params_note'] = (
+-            'Generated native wrapper loads retail_fl2.yaml, '
+-            'native_overrides.yaml and camera blackboard. Only the shared '
+-            'image-time relay is D; fastlivo_mapping is native.')
++            'Generated native wrapper loads --fl2-params-file (default '
++            'retail_fl2.yaml), native_overrides.yaml and the selected camera '
++            'file. Only the shared image-time relay is D; fastlivo_mapping is native.')
+     else:
+         fl2_params = args.fl2_params_file or str(ROOT / 'config/retail_fl2.yaml')
+         bag_camera = Path(args.bag) / 'camera_pinhole.yaml'
+@@ -1925,6 +2079,20 @@ def generate_launch_description():
+         launch_args.append('parity_native_image_input:=true')
+     if factor_debug_enabled:
+         launch_args.append('factor_debug_csv:=' + str(out / 'factor_information_debug.csv'))
++    point_recorder_proc = None
++    if args.record_lio_points and not native_mode:
++        if args.lio_points_stride < 1:
++            raise ValueError('--lio-points-stride must be >= 1')
++        point_recorder_proc = run.spawn(
++            'recorder_lio_points',
++            [sys.executable, str(ROOT / 'solution_d_fastlivo2/scripts/record_lio_points.py'),
++             '--topic', frame, '--out', str(out / 'lio_points'),
++             '--stride', str(args.lio_points_stride), '--include-body-cloud'],
++            'lio_points.record.log')
++        manifest['lio_points_recording'] = {
++            'topic': frame, 'directory': str(out / 'lio_points'),
++            'stride': args.lio_points_stride, 'include_body_cloud': True,
++            'managed_child': True}
+     if only_source:
+         # ros2 launch rejects a literal empty assignment (`key:=`).
+         launch_args.append(f'only_source:={only_source}')
+@@ -2370,6 +2538,12 @@ def generate_launch_description():
+     traj_coverage = trajectory_coverage_audit(
+         health, input_lidar_frames, args.min_traj_coverage_ratio)
+     validity['trajectory_coverage'] = traj_coverage
++    motion_audit = trajectory_motion_audit(
++        health, max_step_m=args.max_traj_step_m,
++        max_speed_mps=args.max_traj_speed_mps,
++        max_path_m=args.max_traj_path_m,
++        max_end_distance_m=args.max_traj_end_distance_m)
++    validity['trajectory_motion'] = motion_audit
+     max_gap = max((h.get('max_gap_s', 0) for h in health.values()), default=0)
+     validity['max_odom_gap_s'] = max_gap
+     missing_end_streams, gap_streams, late_streams = [], [], []
+@@ -2455,12 +2629,21 @@ def generate_launch_description():
+     # Apply artifact gates only after trajectory/direct classification so a
+     # missing PCD cannot hide a more fundamental NO_TRAJECTORY diagnosis.
+     traj_coverage_failed = bool(traj_coverage['failed_streams'])
++    motion_failed = bool(motion_audit['failed_streams'])
+     if traj_coverage_failed:
+         validity['reasons'].append(
+             'TRAJECTORY_COVERAGE_BELOW_'
+             f'{args.min_traj_coverage_ratio:.2f}:' +
+             ','.join(traj_coverage['failed_streams']))
+-    if ((pcd_gate_failed or coverage_gate_failed or traj_coverage_failed) and
++    if motion_failed:
++        motion_reasons = sorted({reason
++                                 for stream in motion_audit['streams'].values()
++                                 for reason in stream['reasons']})
++        validity['reasons'].append(
++            'TRAJECTORY_MOTION_IMPLAUSIBLE:' + ','.join(motion_reasons) +
++            ':' + ','.join(motion_audit['failed_streams']))
++    if ((pcd_gate_failed or coverage_gate_failed or traj_coverage_failed or
++         motion_failed) and
+             validity['status'] in ('RUNNING', 'VALID', 'DEGRADED')):
+         validity['status'] = 'INCOMPLETE'
+     # Compare expected install paths with the actual /proc/<pid>/exe samples.
+diff --git a/solution_d_fastlivo2/scripts/record_lio_points.py b/solution_d_fastlivo2/scripts/record_lio_points.py
+index a90c239..81ada09 100644
+--- a/solution_d_fastlivo2/scripts/record_lio_points.py
++++ b/solution_d_fastlivo2/scripts/record_lio_points.py
+@@ -14,17 +14,19 @@ import numpy as np
+ import rclpy
+ from rclpy.node import Node
+ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
++from sensor_msgs_py import point_cloud2
+ from fast_livo_split_msgs.msg import LioFrame
+ 
+ 
+ class PointRecorder(Node):
+-    def __init__(self, topic, out_dir, stride, max_frames):
++    def __init__(self, topic, out_dir, stride, max_frames, include_body_cloud=False):
+         super().__init__("fl2_color_point_recorder")
+         self.out_dir = out_dir
+         self.frames_dir = out_dir / "points"
+         self.frames_dir.mkdir(parents=True, exist_ok=False)
+         self.stride = max(1, stride)
+         self.max_frames = max_frames
++        self.include_body_cloud = include_body_cloud
+         self.index_path = (out_dir / "frames.jsonl").open("w", buffering=1)
+         self.count = 0
+         self.saved = 0
+@@ -46,9 +48,21 @@ class PointRecorder(Node):
+         for i, p in enumerate(msg.points):
+             world[i] = (p.point_w.x, p.point_w.y, p.point_w.z)
+             body[i] = (p.point_b.x, p.point_b.y, p.point_b.z)
++        body_cloud_count = 0
++        body_cloud = np.empty((0, 3), np.float32)
++        if self.include_body_cloud and msg.body_cloud.width * msg.body_cloud.height:
++            cloud = point_cloud2.read_points(
++                msg.body_cloud, field_names=("x", "y", "z"), skip_nans=True)
++            body_cloud = np.column_stack([
++                np.asarray(cloud["x"], dtype=np.float32),
++                np.asarray(cloud["y"], dtype=np.float32),
++                np.asarray(cloud["z"], dtype=np.float32)])
++            body_cloud_count = len(body_cloud)
+         sequence = int(msg.sequence)
+-        np.savez_compressed(self.frames_dir / f"{sequence:08d}.npz",
+-                            world=world, body=body)
++        arrays = {"world": world, "body": body}
++        if self.include_body_cloud:
++            arrays["body_cloud"] = body_cloud
++        np.savez_compressed(self.frames_dir / f"{sequence:08d}.npz", **arrays)
+         state = msg.state
+         odom = state.odom
+         entry = {
+@@ -63,6 +77,8 @@ class PointRecorder(Node):
+             "image_time": msg.image_time,
+             "img_time_offset": msg.img_time_offset,
+             "point_count": n,
++            "body_cloud_count": body_cloud_count,
++            "body_cloud_frame": msg.body_cloud.header.frame_id,
+             "map_mode": msg.map_mode,
+             "state_kind": state.state_kind,
+             "T_wi": {
+@@ -90,12 +106,16 @@ def main():
+     ap.add_argument("--out", type=Path, required=True)
+     ap.add_argument("--stride", type=int, default=1)
+     ap.add_argument("--max-frames", type=int, default=0)
++    ap.add_argument("--include-body-cloud", action="store_true",
++                    help="also save full deskewed frame.body_cloud XYZ; "
++                         "without it only the smaller map-point array is saved")
+     args, ros_args = ap.parse_known_args()
+     if args.out.exists():
+         raise SystemExit(f"refusing to overwrite existing {args.out}")
+     args.out.mkdir(parents=True)
+     rclpy.init(args=ros_args)
+-    node = PointRecorder(args.topic, args.out, args.stride, args.max_frames)
++    node = PointRecorder(args.topic, args.out, args.stride, args.max_frames,
++                         include_body_cloud=args.include_body_cloud)
+     try:
+         rclpy.spin(node)
+     except KeyboardInterrupt:
+@@ -104,7 +124,8 @@ def main():
+         node.close()
+         node.get_logger().info(f"received={node.count} saved={node.saved}")
+         node.destroy_node()
+-        rclpy.shutdown()
++        if rclpy.ok():
++            rclpy.shutdown()
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/solution_d_fastlivo2/scripts/test_fl2_experiment_config.py b/solution_d_fastlivo2/scripts/test_fl2_experiment_config.py
+index 3b8455d..adf7330 100644
+--- a/solution_d_fastlivo2/scripts/test_fl2_experiment_config.py
++++ b/solution_d_fastlivo2/scripts/test_fl2_experiment_config.py
+@@ -77,6 +77,81 @@ class OverlayOrderTest(unittest.TestCase):
+                 str(d_ws / 'install/fast_livo_split/lib/fast_livo_split'),
+                 env['path'])
+ 
++    def test_adapter_local_colorizer_is_used_before_underlay(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            d_ws = root / 'd_ws'
++            a_ws = root / 'a_ws'
++            for package in ('visual_factor_adapters', 'fast_livo_split'):
++                (a_ws / f'install/{package}').mkdir(parents=True)
++                (d_ws / f'install/{package}').mkdir(parents=True)
++            (a_ws / 'install/setup.bash').write_text('')
++            (d_ws / 'install/setup.bash').write_text('')
++            colorizer_lib = a_ws / 'install/pointcloud_colorizer/lib'
++            colorizer_lib.mkdir(parents=True)
++            env = fl2.ros_env(229, d_ws, d_ws, a_ws)
++            self.assertIn(
++                str(a_ws / 'install/visual_factor_adapters/lib'),
++                env['LD_LIBRARY_PATH'])
++            self.assertIn(str(colorizer_lib), env['LD_LIBRARY_PATH'])
++            self.assertLess(
++                env['LD_LIBRARY_PATH'].index(str(colorizer_lib)),
++                env['LD_LIBRARY_PATH'].index('/home/ywj/git/Super-LIVO/install'))
++
++
++class CycloneDdsParticipantConfigTest(unittest.TestCase):
++    def test_default_preserves_unset_uri(self):
++        self.assertEqual(fl2.cyclonedds_participant_uri(0), '')
++        self.assertEqual(fl2.cyclonedds_participant_uri(None), '')
++
++    def test_explicit_cap_is_bounded_and_serialized_as_xml(self):
++        uri = fl2.cyclonedds_participant_uri(64)
++        self.assertIn('<ParticipantIndex>auto</ParticipantIndex>', uri)
++        self.assertIn('<MaxAutoParticipantIndex>64</MaxAutoParticipantIndex>', uri)
++        for bad in (9, 121, -1):
++            with self.subTest(bad=bad), self.assertRaises(ValueError):
++                fl2.cyclonedds_participant_uri(bad)
++
++    def test_ros_env_exports_only_requested_cap(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            ws = root / 'ws'
++            (ws / 'install/setup.bash').parent.mkdir(parents=True)
++            (ws / 'install/setup.bash').write_text('')
++            env = fl2.ros_env(229, ws, ws, ws,
++                              cyclonedds_max_auto_participants=64)
++            self.assertIn('MaxAutoParticipantIndex>64', env['CYCLONEDDS_URI'])
++            default_env = fl2.ros_env(229, ws, ws, ws)
++            self.assertNotIn('CYCLONEDDS_URI', default_env)
++
++
++class VioRecordingPolicyTest(unittest.TestCase):
++    def test_dedicated_modes_record_by_default(self):
++        for mode in ('d_fl2_vio', 'd_fl2_vio_pose6', 'd_proxy_vio'):
++            with self.subTest(mode=mode):
++                self.assertTrue(fl2.vio_record_requested(mode, {}))
++
++    def test_b_requires_explicit_vio_opt_in(self):
++        self.assertFalse(fl2.vio_record_requested('d_b', {}))
++        self.assertFalse(fl2.vio_record_requested(
++            'd_b', {'enable_fl2_vio': 'true'}))
++        self.assertTrue(fl2.vio_record_requested('d_b', {
++            'enable_fl2_vio': 'true', 'allow_b_vio': 'true'}))
++        self.assertFalse(fl2.vio_record_requested(
++            'd_b', {'enable_fl2_vio': 'false', 'allow_b_vio': 'true'}))
++
++
++class PointRecordingOptionTest(unittest.TestCase):
++    def test_help_lists_managed_point_recording_options(self):
++        import subprocess
++        import sys
++        result = subprocess.run(
++            [sys.executable, str(SCRIPT), '--help'],
++            text=True, capture_output=True, timeout=20, check=False)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertIn('--record-lio-points', result.stdout)
++        self.assertIn('--lio-points-stride', result.stdout)
++
+ 
+ class TrajectoryCoverageTest(unittest.TestCase):
+     def test_detects_stalled_stream_despite_late_final_pose(self):
+@@ -103,5 +178,45 @@ class TrajectoryCoverageTest(unittest.TestCase):
+             'unavailable')
+ 
+ 
++class TrajectoryMotionAuditTest(unittest.TestCase):
++    @staticmethod
++    def health(path=22.0, duration=66.0, step=0.1, step_dt=0.1, end=0.01):
++        return {'post.tum': {
++            'rows': 660, 'path_m': path, 'duration_s': duration,
++            'max_step_m': step, 'max_step_dt_s': step_dt,
++            'end_distance_from_start_m': end}}
++
++    def test_normal_bright_motion_passes(self):
++        result = fl2.trajectory_motion_audit({'post.tum': self.health()})
++        self.assertEqual(result['status'], 'pass')
++        self.assertEqual(result['failed_streams'], [])
++
++    def test_metric_scale_divergence_fails_without_claiming_ate(self):
++        result = fl2.trajectory_motion_audit(
++            self.health(path=669.49, step=8.554, end=654.0))
++        self.assertEqual(result['status'], 'fail')
++        reasons = result['streams']['post.tum']['reasons']
++        self.assertIn('MAX_STEP', reasons)
++        self.assertIn('PATH_SPEED', reasons)
++        self.assertNotIn('MAX_END_DISTANCE', reasons)
++        self.assertIn('not ATE', result['semantics'])
++
++    def test_large_step_across_long_gap_is_not_called_instant_jump(self):
++        h = self.health(path=30.0, duration=66.0, step=3.0, step_dt=1.0)
++        result = fl2.trajectory_motion_audit(h)
++        self.assertEqual(result['status'], 'pass')
++        self.assertTrue(result['streams']['post.tum']['max_step_gap_exempt'])
++
++    def test_short_window_speed_and_optional_absolute_limits(self):
++        h = self.health(path=200.0, duration=10.0, step=0.2)
++        self.assertEqual(fl2.trajectory_motion_audit(h)['status'], 'pass')
++        result = fl2.trajectory_motion_audit(
++            self.health(), max_path_m=20.0,
++            max_end_distance_m=0.005)
++        self.assertEqual(result['status'], 'fail')
++        self.assertIn('MAX_PATH', result['streams']['post.tum']['reasons'])
++        self.assertIn('MAX_END_DISTANCE', result['streams']['post.tum']['reasons'])
++
++
+ if __name__ == '__main__':
+     unittest.main()
+diff --git a/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/rgb_map_accumulator.hpp b/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/rgb_map_accumulator.hpp
+index 728b928..88a50bf 100644
+--- a/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/rgb_map_accumulator.hpp
++++ b/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/rgb_map_accumulator.hpp
+@@ -30,19 +30,27 @@ inline Eigen::Isometry3d cameraFromImuExtrinsic(
+   return T_cl * T_il.inverse();
+ }
+ 
+-// Deterministic voxel accumulator for colored world points. The key is the
+-// integer voxel coordinate; the first valid observation wins, while later
+-// observations may update the color through a running average.
++// Colored world-point accumulator. With voxel_size > 0 the key is the integer
++// voxel coordinate, the first valid observation wins, and later observations
++// may update the color through a running average. With voxel_size == 0 every
++// accepted observation is appended unchanged and no spatial merging occurs.
+ class RgbMapAccumulator {
+  public:
+   struct RgbMapOptions {
+     // voxel_size > 0 merges by world voxel; 0 keeps every accepted projected
+     // observation (including repeated points across scans). max_depth_m <= 0
+     // disables the maximum-depth gate; the positive camera-z check remains.
+-    double voxel_size = 0.02;
++    // Zero is the delivery default: preserve every accepted observation.
++    double voxel_size = 0.0;
+     double max_depth_m = 80.0;
+     int min_pixel_margin = 1;
+     bool average_colors = true;
++    // true: preserve each scan's original world XYZ and project with the
++    // image-time T_wi_vio, matching native publish_frame_world(). false keeps
++    // the legacy color-only behavior (T_wi_vio also moves output geometry and
++    // projection remains in the scan camera frame).
++    bool native_world = false;
++    double color_crop_ratio = 1.0;
+   };
+ 
+   RgbMapAccumulator() = default;
+@@ -100,11 +108,18 @@ class RgbMapAccumulator {
+       }
+       if (!p_l.allFinite()) continue;
+       const Eigen::Vector3d p_i = T_il * p_l;
+-      const Eigen::Vector3d p_w = R_wi_vio * p_i + t_wi_vio;
++      Eigen::Vector3d p_w = R_wi_vio * p_i + t_wi_vio;
++      Eigen::Vector3d p_c = R_ci_ * p_i + P_ci_;
++      if (options_.native_world) {
++        // Native FL2 colors unchanged world points with the image-time pose.
++        // Do not move XYZ to that pose or project in the scan camera frame.
++        if (!points_world[i].allFinite()) continue;
++        p_w = points_world[i];
++        const Eigen::Vector3d p_image_i =
++            T_wi_vio.linear().transpose() * (p_w - t_wi_vio);
++        p_c = R_ci_ * p_image_i + P_ci_;
++      }
+       if (!p_w.allFinite()) continue;
+-
+-      // Camera convention: p_c = R_ci * p_i + P_ci.
+-      const Eigen::Vector3d p_c = R_ci_ * p_i + P_ci_;
+       if (!p_c.allFinite() || p_c.z() <= 0.1 ||
+           (options_.max_depth_m > 0.0 && p_c.z() > options_.max_depth_m)) {
+         continue;
+@@ -133,6 +148,14 @@ class RgbMapAccumulator {
+           u > width_ - 1 - margin || v > height_ - 1 - margin) {
+         continue;
+       }
++      if (options_.color_crop_ratio < 1.0) {
++        const double roi_hw = 0.5 * width_ * options_.color_crop_ratio;
++        const double roi_hh = 0.5 * height_ * options_.color_crop_ratio;
++        if (u < 0.5 * width_ - roi_hw || u > 0.5 * width_ + roi_hw ||
++            v < 0.5 * height_ - roi_hh || v > 0.5 * height_ + roi_hh) {
++          continue;
++        }
++      }
+       const int u0 = static_cast<int>(std::floor(u));
+       const int v0 = static_cast<int>(std::floor(v));
+       if (u0 < 0 || v0 < 0 || u0 + 1 >= bgr.cols || v0 + 1 >= bgr.rows) {
+diff --git a/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_match.hpp b/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_match.hpp
+index b2a31f2..cc57d03 100644
+--- a/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_match.hpp
++++ b/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_match.hpp
+@@ -11,6 +11,16 @@
+ 
+ namespace fast_livo_split {
+ 
++// Image-time pose linearization and scan-time point geometry are different.
++// Strict mode keeps an interpolated/reused scan's points at their original
++// reference pose; exact cuts have identical image and scan poses.
++inline Eigen::Isometry3d vioPointGeometryPose(
++    const Eigen::Isometry3d& T_wi_image,
++    const Eigen::Isometry3d& T_wi_scan,
++    bool preserve_scan_geometry) {
++  return preserve_scan_geometry ? T_wi_scan : T_wi_image;
++}
++
+ struct VioPoseMatch {
+   bool ok{false};
+   bool wait_for_future{false};
+diff --git a/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp b/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp
+index 6e14e30..a19cc0a 100644
+--- a/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp
++++ b/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp
+@@ -1,6 +1,7 @@
+ #ifdef FAST_LIVO_SPLIT_HAS_FL2
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <cmath>
+ #include <numeric>
+@@ -94,6 +95,13 @@ int main(int argc, char** argv) {
+       "split.publish_lio_frame", true);
+   auto pub = node->create_publisher<fast_livo_split_msgs::msg::LioFrame>(
+       frame_topic, rclcpp::QoS(5).best_effort());
++  const std::string vio_frame_topic = node->declare_parameter<std::string>(
++      "split.vio_frame_topic", "");
++  rclcpp::Publisher<fast_livo_split_msgs::msg::LioFrame>::SharedPtr vio_pub;
++  if (!vio_frame_topic.empty()) {
++    vio_pub = node->create_publisher<fast_livo_split_msgs::msg::LioFrame>(
++        vio_frame_topic, rclcpp::QoS(5).best_effort());
++  }
+ 
+   const bool inject_visual = node->declare_parameter<bool>(
+       "split.fl2_b_inject", node->declare_parameter<bool>("split.inject", false));
+@@ -186,6 +194,12 @@ int main(int argc, char** argv) {
+   // #region debug-point H2-H3: factor information and relinearization evidence
+   const std::string factor_debug_path = node->declare_parameter<std::string>(
+       "split.factor_debug_csv", "");
++  const auto camera_dimension = [&](const char* name) {
++    if (node->has_parameter(name)) return node->get_parameter(name).as_int();
++    return node->declare_parameter<int>(name, 0);
++  };
++  const int diag_image_width = camera_dimension("cam_width");
++  const int diag_image_height = camera_dimension("cam_height");
+   std::ofstream factor_debug;
+   if (!factor_debug_path.empty()) {
+     factor_debug.open(factor_debug_path, std::ios::out | std::ios::trunc);
+@@ -211,7 +225,10 @@ int main(int argc, char** argv) {
+            "first_actual_dr,first_actual_dp,"
+            "r_same_before_sse_px2,r_same_after_sse_px2,"
+            "acc_available,acc_status,recv_wall_ns,huber_source,"
+-           "H_host_eig_min,H_host_eig_max,info_cap_hit\n";
++           "H_host_eig_min,H_host_eig_max,info_cap_hit,"
++           "diag_schema,diag_image_width,diag_image_height,"
++           "H6_colmajor,b6,P6_solve_colmajor,H_eig6,P_eig6,ls_dx6,kalman_dx6,"
++           "ls_rank,grid4x4_projected_in_bounds\n";
+     }
+   }
+   // #endregion debug-point H2-H3
+@@ -654,7 +671,24 @@ int main(int argc, char** argv) {
+         double first_b_dot_dx = 0.0, first_dx_H_dx = 0.0;
+         double first_delta_dr = 0.0, first_delta_dp = 0.0;
+         double first_actual_dr = 0.0, first_actual_dp = 0.0;
++        Eigen::Matrix<double, 6, 6> first_H_host =
++            Eigen::Matrix<double, 6, 6>::Zero();
++        Eigen::Matrix<double, 6, 1> first_b_host =
++            Eigen::Matrix<double, 6, 1>::Zero();
++        Eigen::Matrix<double, 6, 6> first_P0_pose =
++            Eigen::Matrix<double, 6, 6>::Zero();
++        Eigen::Matrix<double, 6, 1> first_ls_dx =
++            Eigen::Matrix<double, 6, 1>::Zero();
++        Eigen::Matrix<double, 6, 1> first_kalman_dx =
++            Eigen::Matrix<double, 6, 1>::Zero();
++        Eigen::Matrix<double, 6, 1> first_H_eigenvalues =
++            Eigen::Matrix<double, 6, 1>::Zero();
++        Eigen::Matrix<double, 6, 1> first_P_eigenvalues =
++            Eigen::Matrix<double, 6, 1>::Zero();
+         int first_used = 0, first_rejected = 0;
++        int first_ls_rank = -1;
++        bool first_update_diag = false;
++        std::array<int, 16> first_grid_counts{};
+         StatesGroup state_linear = state_prior;
+         Eigen::Matrix<double, 6, 6> H_host = Eigen::Matrix<double, 6, 6>::Zero();
+         Eigen::Matrix<double, 6, 1> b_host = Eigen::Matrix<double, 6, 1>::Zero();
+@@ -680,7 +714,33 @@ int main(int argc, char** argv) {
+ 
+           bool observation_ok = false;
+           if (factor.kind == factor.KIND_REPROJECTION_M) {
+-            if (iteration == 0 && reproj_probe.is_open()) {
++            if (iteration == 0 && factor_debug.is_open()) {
++            for (size_t oi = 0; oi < factor.observations.size(); ++oi) {
++              const auto& obs = factor.observations[oi];
++              if (!obs.valid) continue;
++              const Eigen::Vector3d p_w(obs.point_w.x, obs.point_w.y,
++                                        obs.point_w.z);
++              const auto projected = fast_livo_split::reproject(
++                  p_w, Eigen::Vector2d(obs.u, obs.v),
++                  fast_livo_split::ReprojectionModel{
++                      T_linear, fast_livo_split::fromMsg(factor.pose_bc),
++                      factor.fx, factor.fy, factor.cx, factor.cy});
++              if (!projected.valid) continue;
++              const double u = projected.uv.x();
++              const double v = projected.uv.y();
++              if (diag_image_width <= 0 || diag_image_height <= 0 ||
++                  u < 0.0 || v < 0.0 || u >= diag_image_width ||
++                  v >= diag_image_height) {
++                continue;
++              }
++              const int col = std::min(3, static_cast<int>(
++                  4.0 * u / diag_image_width));
++              const int row = std::min(3, static_cast<int>(
++                  4.0 * v / diag_image_height));
++              ++first_grid_counts[row * 4 + col];
++            }
++          }
++          if (iteration == 0 && reproj_probe.is_open()) {
+               // Probe before gating so all-outlier/behind-camera factors are
+               // observable too. These are raw first-iteration projections.
+               const fast_livo_split::ReprojectionModel probe_model{
+@@ -789,6 +849,23 @@ int main(int argc, char** argv) {
+           if (b_prior_inflation > 1.0) {
+             cov_for_solve.template topLeftCorner<6, 6>() *= b_prior_inflation;
+           }
++          if (iteration == 0 && factor_debug.is_open()) {
++            first_H_host = H_host;
++            first_b_host = b_host;
++            first_P0_pose = cov_for_solve.template topLeftCorner<6, 6>();
++            Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> h_eig(
++                first_H_host);
++            Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> p_eig(
++                first_P0_pose);
++            if (h_eig.info() == Eigen::Success)
++              first_H_eigenvalues = h_eig.eigenvalues();
++            if (p_eig.info() == Eigen::Success)
++              first_P_eigenvalues = p_eig.eigenvalues();
++            Eigen::CompleteOrthogonalDecomposition<
++                Eigen::Matrix<double, 6, 6>> cod(first_H_host);
++            first_ls_dx = cod.solve(first_b_host);
++            first_ls_rank = static_cast<int>(cod.rank());
++          }
+           if (!fast_livo_split::poseInformationUpdate<DIM_STATE>(
+                   cov_for_solve, H_host, b_host, delta, covariance_next,
+                   &prior_error)) {
+@@ -833,6 +910,8 @@ int main(int argc, char** argv) {
+             first_dx_H_dx = delta.head<6>().dot(H_host * delta.head<6>());
+             first_delta_dr = delta.head<3>().norm();
+             first_delta_dp = delta.segment<3>(3).norm();
++            first_kalman_dx = delta.head<6>();
++            first_update_diag = true;
+             const Eigen::Matrix3d R_host_after = state_linear.rot_end;
+             first_actual_dr = Eigen::AngleAxisd(
+                 T_wi.linear().transpose() * R_host_after).angle();
+@@ -1073,7 +1152,64 @@ int main(int argc, char** argv) {
+             factor_debug << ",";
+           }
+           factor_debug << ',' << (limit_triggered ? 1 : 0);
+-          factor_debug << '\n' << std::flush;
++          static const auto write_array = [](std::ofstream& out,
++                                             const double* data, int size) {
++            out << '"';
++            for (int i = 0; i < size; ++i) {
++              if (i) out << ';';
++              out << data[i];
++            }
++            out << '"';
++          };
++          factor_debug << ",1," << diag_image_width << ',' << diag_image_height
++                       << ',';
++          if (first_ls_rank >= 0) {
++            write_array(factor_debug, first_H_host.data(), 36);
++          } else {
++            factor_debug << "\"\"";
++          }
++          factor_debug << ',';
++          if (first_ls_rank >= 0) {
++            write_array(factor_debug, first_b_host.data(), 6);
++          } else {
++            factor_debug << "\"\"";
++          }
++          factor_debug << ',';
++          if (first_ls_rank >= 0) {
++            write_array(factor_debug, first_P0_pose.data(), 36);
++          } else {
++            factor_debug << "\"\"";
++          }
++          factor_debug << ',';
++          if (first_ls_rank >= 0) {
++            write_array(factor_debug, first_H_eigenvalues.data(), 6);
++          } else {
++            factor_debug << "\"\"";
++          }
++          factor_debug << ',';
++          if (first_ls_rank >= 0) {
++            write_array(factor_debug, first_P_eigenvalues.data(), 6);
++          } else {
++            factor_debug << "\"\"";
++          }
++          factor_debug << ',';
++          if (first_ls_rank >= 0 && first_ls_dx.allFinite()) {
++            write_array(factor_debug, first_ls_dx.data(), 6);
++          } else {
++            factor_debug << "\"\"";
++          }
++          factor_debug << ',';
++          if (first_update_diag) {
++            write_array(factor_debug, first_kalman_dx.data(), 6);
++          } else {
++            factor_debug << "\"\"";
++          }
++          factor_debug << ',' << first_ls_rank << ",\"";
++          for (size_t i = 0; i < first_grid_counts.size(); ++i) {
++            if (i) factor_debug << ';';
++            factor_debug << first_grid_counts[i];
++          }
++          factor_debug << "\"\n" << std::flush;
+         }
+       }
+     }
+@@ -1082,6 +1218,28 @@ int main(int argc, char** argv) {
+     // per-point covariances were produced by the LIO update. Post-correction
+     // coloring is supplied separately through split.cam_pose_topic.
+     if (publish_lio_frame) pub->publish(raw_frame);
++    if (vio_pub && vio_pub->get_subscription_count() > 0) {
++      // The VIO photometric path consumes state and points only. Keep the
++      // full frame (including body/world clouds) on the B color channel.
++      fast_livo_split_msgs::msg::LioFrame vio_frame;
++      vio_frame.header = raw_frame.header;
++      vio_frame.schema_version = raw_frame.schema_version;
++      vio_frame.sequence = raw_frame.sequence;
++      vio_frame.source = raw_frame.source;
++      vio_frame.pose_time = raw_frame.pose_time;
++      vio_frame.image_cut_time = raw_frame.image_cut_time;
++      vio_frame.pose_time_source = raw_frame.pose_time_source;
++      vio_frame.wall_pub_time = raw_frame.wall_pub_time;
++      vio_frame.scan_beg_time = raw_frame.scan_beg_time;
++      vio_frame.scan_end_time = raw_frame.scan_end_time;
++      vio_frame.image_time = raw_frame.image_time;
++      vio_frame.img_time_offset = raw_frame.img_time_offset;
++      vio_frame.lidar_time_offset = raw_frame.lidar_time_offset;
++      vio_frame.state = raw_frame.state;
++      vio_frame.points = raw_frame.points;
++      vio_frame.map_mode = raw_frame.map_mode;
++      vio_pub->publish(vio_frame);
++    }
+     publish_odom(post_odom_pub, m._state, host_stamp);
+     publish_odom(b_odom_pub, m._state, host_stamp);
+     RCLCPP_INFO_THROTTLE(node->get_logger(), *node->get_clock(), 5000,
+diff --git a/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_rgb_node.cpp b/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_rgb_node.cpp
+index dd2286c..bf225ea 100644
+--- a/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_rgb_node.cpp
++++ b/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_rgb_node.cpp
+@@ -61,6 +61,7 @@ class LioRgbNode {
+     if (output_path_.empty()) {
+       throw std::runtime_error("split.rgb_pcd_path must be non-empty");
+     }
++    native_world_ = param<bool>(*node_, "split.rgb_native_world", false);
+     image_offset_ = param<double>(*node_, "time_offset.img_time_offset", 0.1);
+     undistort_ = param<bool>(*node_, "split.rgb_undistort", true);
+     image_frame_tol_ = param<double>(*node_, "split.rgb_image_frame_tol_s", 0.01);
+@@ -68,8 +69,25 @@ class LioRgbNode {
+     dense_cloud_topic_ = param<std::string>(*node_, "split.rgb_dense_cloud_topic", "");
+     dense_tol_ = param<double>(*node_, "split.rgb_dense_match_tol_s", 0.02);
+     dense_wait_s_ = param<double>(*node_, "split.rgb_dense_wait_s", 1.0);
++    pose_wait_s_ = param<double>(*node_, "split.rgb_pose_wait_s",
++                                 native_world_ ? 2.0 : 0.0);
+     max_frames_ = static_cast<size_t>(
+         param<int>(*node_, "split.rgb_history_frames", 400));
++    image_queue_capacity_ = static_cast<size_t>(
++        param<int>(*node_, "split.rgb_image_queue", 100));
++    image_qos_depth_ = static_cast<size_t>(
++        param<int>(*node_, "split.rgb_image_qos_depth", 20));
++    image_reliable_ = param<bool>(*node_, "split.rgb_image_reliable", false);
++    frame_qos_depth_ = static_cast<size_t>(
++        param<int>(*node_, "split.rgb_frame_qos_depth", 20));
++    pose_qos_depth_ = static_cast<size_t>(
++        param<int>(*node_, "split.rgb_pose_qos_depth", 50));
++    dense_qos_depth_ = static_cast<size_t>(
++        param<int>(*node_, "split.rgb_dense_qos_depth", 20));
++    if (image_queue_capacity_ == 0 || image_qos_depth_ == 0 ||
++        frame_qos_depth_ == 0 || pose_qos_depth_ == 0 || dense_qos_depth_ == 0) {
++      throw std::runtime_error("RGB queue capacities must be positive");
++    }
+ 
+     Eigen::Matrix3d R_il = Eigen::Matrix3d::Identity();
+     Eigen::Vector3d t_il = Eigen::Vector3d::Zero();
+@@ -106,12 +124,32 @@ class LioRgbNode {
+     T_ic_ = fast_livo_split::cameraFromImuExtrinsic(
+         T_il_.linear(), T_il_.translation(), R_cl_, P_cl_);
+ 
++    const std::string native_pose_trace = param<std::string>(
++        *node_, "split.rgb_native_pose_trace", "");
++    if (native_world_ && !native_pose_trace.empty()) {
++      native_pose_trace_.open(native_pose_trace, std::ios::out | std::ios::trunc);
++      if (native_pose_trace_) {
++        native_pose_trace_ << std::setprecision(17)
++            << "image_time,frame_cut,host_stamp,sequence,pose_source,pose_dt_s,"
++               "T_wi_tx,T_wi_ty,T_wi_tz\n";
++      }
++    }
++
+     loadCamera();
+ 
+     fast_livo_split::RgbMapAccumulator::RgbMapOptions options;
+-    options.voxel_size = param<double>(*node_, "split.rgb_voxel_size", 0.02);
++    options.voxel_size = param<double>(*node_, "split.rgb_voxel_size", 0.0);
+     options.max_depth_m = param<double>(*node_, "split.rgb_max_depth_m", 80.0);
+     options.average_colors = param<bool>(*node_, "split.rgb_average_colors", true);
++    options.native_world = native_world_;
++    options.color_crop_ratio = param<double>(
++        *node_, "split.rgb_color_crop_ratio", 1.0);
++    options.min_pixel_margin = param<int>(
++        *node_, "split.rgb_min_pixel_margin", native_world_ ? 3 : 1);
++    if (!(options.color_crop_ratio > 0.0 &&
++          options.color_crop_ratio <= 1.0)) {
++      throw std::runtime_error("rgb_color_crop_ratio must be in (0,1]");
++    }
+     if (!std::isfinite(options.voxel_size) || options.voxel_size < 0.0 ||
+         !std::isfinite(options.max_depth_m) || options.max_depth_m < 0.0) {
+       throw std::runtime_error(
+@@ -133,21 +171,24 @@ class LioRgbNode {
+     }
+ 
+     frame_sub_ = node_->create_subscription<fast_livo_split_msgs::msg::LioFrame>(
+-        frame_topic_, rclcpp::QoS(20).best_effort(),
++        frame_topic_, rclcpp::QoS(frame_qos_depth_).best_effort(),
+         [this](fast_livo_split_msgs::msg::LioFrame::ConstSharedPtr msg) {
+           onFrame(msg);
+         });
+     if (pose_source_ == "odom") {
+       pose_sub_ = node_->create_subscription<nav_msgs::msg::Odometry>(
+-          pose_topic_, rclcpp::QoS(50).best_effort(),
++          pose_topic_, rclcpp::QoS(pose_qos_depth_).best_effort(),
+           [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) { onPose(msg); });
+     }
++    rclcpp::QoS image_qos(image_qos_depth_);
++    if (image_reliable_) image_qos.reliable();
++    else image_qos.best_effort();
+     image_sub_ = node_->create_subscription<sensor_msgs::msg::Image>(
+-        image_topic_, rclcpp::QoS(20).best_effort(),
++        image_topic_, image_qos,
+         [this](sensor_msgs::msg::Image::ConstSharedPtr msg) { onImage(msg); });
+     if (!dense_cloud_topic_.empty()) {
+       dense_cloud_sub_ = node_->create_subscription<sensor_msgs::msg::PointCloud2>(
+-          dense_cloud_topic_, rclcpp::QoS(20).best_effort(),
++          dense_cloud_topic_, rclcpp::QoS(dense_qos_depth_).best_effort(),
+           [this](sensor_msgs::msg::PointCloud2::ConstSharedPtr msg) {
+             onDenseCloud(msg);
+           });
+@@ -158,7 +199,7 @@ class LioRgbNode {
+       RCLCPP_INFO(node_->get_logger(),
+                   "[lio-rgb] frames=%lu poses=%lu images=%lu colored=%lu "
+                   "voxels=%zu no_frame=%lu no_pose=%lu time_mismatch=%lu bad_cloud=%lu "
+-                  "dense_used=%lu dense_fallback=%lu",
++                  "image_queue_drop=%lu dense_used=%lu dense_fallback=%lu",
+                   static_cast<unsigned long>(frames_received_.load()),
+                   static_cast<unsigned long>(poses_received_.load()),
+                   static_cast<unsigned long>(images_received_.load()),
+@@ -168,6 +209,7 @@ class LioRgbNode {
+                   static_cast<unsigned long>(no_pose_.load()),
+                   static_cast<unsigned long>(time_mismatch_.load()),
+                   static_cast<unsigned long>(bad_cloud_.load()),
++                  static_cast<unsigned long>(image_queue_drops_.load()),
+                   static_cast<unsigned long>(dense_used_.load()),
+                   static_cast<unsigned long>(dense_fallback_.load()));
+     });
+@@ -339,7 +381,10 @@ class LioRgbNode {
+ 
+   void onImage(const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
+     std::lock_guard<std::mutex> lock(image_mutex_);
+-    if (images_.size() >= 100) images_.pop_front();
++    if (images_.size() >= image_queue_capacity_) {
++      images_.pop_front();
++      ++image_queue_drops_;
++    }
+     images_.push_back(msg);
+     ++images_received_;
+   }
+@@ -447,11 +492,70 @@ class LioRgbNode {
+       if (!images_.empty()) images_.pop_front();
+       return;
+     }
+-    if (pose_source_ == "odom" && !findPose(pose_time, T_wi_post)) {
+-      ++no_pose_;
+-      std::lock_guard<std::mutex> lock(image_mutex_);
+-      if (!images_.empty()) images_.pop_front();
+-      return;
++    int native_pose_source = 0;
++    double native_pose_dt_s = 0.0;
++    if (pose_source_ == "odom") {
++      if (native_world_) {
++        // FL2's image-cut state and next LIO host often share the same stamp.
++        // Accept the supplied image-state stream at either exact timestamp,
++        // choosing the nearest instead of forcing frame.image_cut_time.
++        std::lock_guard<std::mutex> lock(mutex_);
++        const auto candidates = poses_;
++        const double cut_time = fast_livo_split::frameImageCutTime(frame);
++        bool found = false;
++        double best_dt = pose_tol_;
++        for (const double candidate_time : {cut_time, pose_time}) {
++          for (const auto& p : candidates) {
++            const double dt = std::abs(p.stamp - candidate_time);
++            if (dt <= best_dt) {
++              best_dt = dt;
++              T_wi_post = p.T_wi;
++              native_pose_source = candidate_time == cut_time ? 1 : 2;
++              native_pose_dt_s = dt;
++              found = true;
++            }
++          }
++        }
++        if (!found) {
++          const auto now = std::chrono::steady_clock::now();
++          auto wait_it = pose_wait_started_.find(frame.sequence);
++          if (wait_it == pose_wait_started_.end()) {
++            wait_it = pose_wait_started_.emplace(frame.sequence, now).first;
++          }
++          if (std::chrono::duration<double>(now - wait_it->second).count() <
++              pose_wait_s_) {
++            return;
++          }
++          double nearest_dt = std::numeric_limits<double>::infinity();
++          double nearest_stamp = 0.0;
++          for (const double candidate_time : {cut_time, pose_time}) {
++            for (const auto& p : candidates) {
++              const double dt = std::abs(p.stamp - candidate_time);
++              if (dt < nearest_dt) {
++                nearest_dt = dt;
++                nearest_stamp = p.stamp;
++              }
++            }
++          }
++          RCLCPP_WARN_THROTTLE(
++              node_->get_logger(), *node_->get_clock(), 2000,
++              "[native-pose-miss] seq=%lu cut=%.6f host=%.6f nearest_dt_ms=%.3f "
++              "nearest=%.6f poses=%zu",
++              static_cast<unsigned long>(frame.sequence), cut_time, pose_time,
++              nearest_dt * 1000.0, nearest_stamp, candidates.size());
++          ++no_pose_;
++          pose_wait_started_.erase(frame.sequence);
++          std::lock_guard<std::mutex> lock(image_mutex_);
++          if (!images_.empty()) images_.pop_front();
++          return;
++        }
++        pose_wait_started_.erase(frame.sequence);
++      } else if (!findPose(pose_time, T_wi_post)) {
++        ++no_pose_;
++        std::lock_guard<std::mutex> lock(image_mutex_);
++        if (!images_.empty()) images_.pop_front();
++        return;
++      }
+     }
+ 
+     cv::Mat image;
+@@ -487,6 +591,26 @@ class LioRgbNode {
+       image = std::move(undistorted);
+     }
+ 
++    if (native_world_ && native_pose_trace_) {
++      native_pose_trace_ << image_time << ',' << fast_livo_split::frameImageCutTime(frame)
++                          << ',' << pose_time << ',' << frame.sequence << ','
++                          << native_pose_source << ',' << native_pose_dt_s << ','
++                          << T_wi_post.translation().x() << ','
++                          << T_wi_post.translation().y() << ','
++                          << T_wi_post.translation().z() << '\n';
++      native_pose_trace_.flush();
++    }
++
++    const Eigen::Isometry3d T_il_frame =
++        frame.state.has_extrinsic_il
++            ? fast_livo_split::frameExtrinsicIl(frame)
++            : T_il_;
++    if (!T_il_frame.matrix().allFinite()) {
++      ++bad_cloud_;
++      std::lock_guard<std::mutex> lock(image_mutex_);
++      if (!images_.empty()) images_.pop_front();
++      return;
++    }
+     std::vector<Eigen::Vector3d> p_world, p_lidar;
+     std::vector<bool> has_lidar;
+     fast_livo_split::CloudI dense_body;
+@@ -496,9 +620,17 @@ class LioRgbNode {
+       p_world.reserve(dense_body.size());
+       p_lidar.reserve(dense_body.size());
+       has_lidar.reserve(dense_body.size());
++      const Eigen::Isometry3d T_wi_scan =
++          fast_livo_split::frameImuPose(frame);
++      const Eigen::Isometry3d T_wl_scan = T_wi_scan * T_il_frame;
+       for (const auto& p : dense_body.points) {
+-        p_world.emplace_back(p.x, p.y, p.z);  // unused when has_lidar=true
+         p_lidar.emplace_back(p.x, p.y, p.z);
++        if (native_world_) {
++          const Eigen::Vector3d pw = T_wl_scan * Eigen::Vector3d(p.x, p.y, p.z);
++          p_world.emplace_back(pw);
++        } else {
++          p_world.emplace_back(p.x, p.y, p.z);  // unused when has_lidar=true
++        }
+         has_lidar.push_back(true);
+       }
+       ++dense_used_;
+@@ -517,16 +649,6 @@ class LioRgbNode {
+         has_lidar.push_back(exists);
+       }
+     }
+-    const Eigen::Isometry3d T_il_frame =
+-        frame.state.has_extrinsic_il
+-            ? fast_livo_split::frameExtrinsicIl(frame)
+-            : T_il_;
+-    if (!T_il_frame.matrix().allFinite()) {
+-      ++bad_cloud_;
+-      std::lock_guard<std::mutex> lock(image_mutex_);
+-      if (!images_.empty()) images_.pop_front();
+-      return;
+-    }
+     T_ic_ = fast_livo_split::cameraFromImuExtrinsic(
+         T_il_frame.linear(), T_il_frame.translation(), R_cl_, P_cl_);
+     rgb_map_->setCamera(fx_, fy_, cx_, cy_, T_ic_.linear(), T_ic_.translation(),
+@@ -584,7 +706,7 @@ class LioRgbNode {
+     RCLCPP_INFO(node_->get_logger(),
+                 "[lio-rgb] saved %s points=%zu projected=%lu frames=%lu "
+                 "poses=%lu no_frame=%lu no_pose=%lu time_mismatch=%lu "
+-                "dense_used=%lu dense_fallback=%lu",
++                "image_queue_drop=%lu dense_used=%lu dense_fallback=%lu",
+                 output_path_.c_str(), cloud->size(),
+                 static_cast<unsigned long>(projected_points_.load()),
+                 static_cast<unsigned long>(frames_received_.load()),
+@@ -592,6 +714,7 @@ class LioRgbNode {
+                 static_cast<unsigned long>(no_frame_.load()),
+                 static_cast<unsigned long>(no_pose_.load()),
+                 static_cast<unsigned long>(time_mismatch_.load()),
++                static_cast<unsigned long>(image_queue_drops_.load()),
+                 static_cast<unsigned long>(dense_used_.load()),
+                 static_cast<unsigned long>(dense_fallback_.load()));
+   }
+@@ -600,14 +723,16 @@ class LioRgbNode {
+   std::string frame_topic_, image_topic_, pose_topic_, pose_source_, output_path_;
+   double image_offset_{0.1}, image_frame_tol_{0.01}, pose_tol_{0.003};
+   std::string dense_cloud_topic_;
+-  double dense_tol_{0.02}, dense_wait_s_{1.0};
++  double dense_tol_{0.02}, dense_wait_s_{1.0}, pose_wait_s_{0.0};
+   fast_livo_split::DenseBodyCloudCache dense_cache_;
+   std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> dense_wait_started_;
++  std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> pose_wait_started_;
+   double fx_{646.78472}, fy_{646.65775}, cx_{313.456795}, cy_{261.399612};
+   cv::Mat dist_coeffs_, map1_, map2_;
+   bool undistort_{true}, undistort_maps_ready_{false};
++  bool native_world_{false};
+   int expected_width_{1280}, expected_height_{1024};
+-  double voxel_size_{0.02};
++  double voxel_size_{0.0};
+   size_t max_frames_{400};
+   Eigen::Isometry3d T_il_{Eigen::Isometry3d::Identity()};
+   Eigen::Matrix3d R_cl_{Eigen::Matrix3d::Identity()};
+@@ -628,9 +753,13 @@ class LioRgbNode {
+   std::deque<StampedPose> poses_;
+   std::deque<sensor_msgs::msg::Image::ConstSharedPtr> images_;
+   std::atomic<uint64_t> frames_received_{0}, poses_received_{0}, images_received_{0};
++  size_t image_queue_capacity_{100}, image_qos_depth_{20};
++  bool image_reliable_{false};
++  size_t frame_qos_depth_{20}, pose_qos_depth_{50}, dense_qos_depth_{20};
+   std::atomic<uint64_t> projected_points_{0}, no_frame_{0}, no_pose_{0};
+-  std::atomic<uint64_t> time_mismatch_{0}, bad_cloud_{0};
++  std::atomic<uint64_t> time_mismatch_{0}, bad_cloud_{0}, image_queue_drops_{0};
+   std::atomic<uint64_t> dense_used_{0}, dense_fallback_{0};
++  std::ofstream native_pose_trace_;
+   bool saved_{false};
+ };
+ 
+diff --git a/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp b/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp
+index 3145743..f4e8fbe 100644
+--- a/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp
++++ b/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp
+@@ -62,7 +62,10 @@ class ProxyVioNode {
+       initializeNativeParity();
+       return;
+     }
+-    topic_ = node_->declare_parameter<std::string>("split.frame_topic", "");
++    topic_ = node_->declare_parameter<std::string>("split.vio_frame_topic", "");
++    if (topic_.empty()) {
++      topic_ = node_->declare_parameter<std::string>("split.frame_topic", "");
++    }
+     if (topic_.empty()) {
+       topic_ = node_->declare_parameter<std::string>("split.lio_frame_topic",
+                                                      "/lio/fl2/frame");
+@@ -77,6 +80,8 @@ class ProxyVioNode {
+         node_->declare_parameter<bool>("split.use_fl2_point_covariance", true);
+     use_pose_cross_covariance_ =
+         node_->declare_parameter<bool>("split.use_pose_cross_covariance", true);
++    preserve_scan_geometry_ = node_->declare_parameter<bool>(
++        "split.vio_preserve_scan_geometry", true);
+     enable_plane_map_ =
+         node_->declare_parameter<bool>("split.enable_fl2_plane_map", false);
+     force_world_pca_ =
+@@ -189,7 +194,7 @@ class ProxyVioNode {
+     }
+     if (!rgb_pcd_path_.empty()) {
+       fast_livo_split::RgbMapAccumulator::RgbMapOptions opt;
+-      opt.voxel_size = node_->declare_parameter<double>("split.rgb_voxel_size", 0.02);
++      opt.voxel_size = node_->declare_parameter<double>("split.rgb_voxel_size", 0.0);
+       opt.max_depth_m = node_->declare_parameter<double>("split.rgb_max_depth_m", 80.0);
+       opt.average_colors = node_->declare_parameter<bool>("split.rgb_average_colors", true);
+       if (!std::isfinite(opt.voxel_size) || opt.voxel_size < 0.0 ||
+@@ -204,9 +209,10 @@ class ProxyVioNode {
+     }
+     report_timer_ = node_->create_wall_timer(std::chrono::seconds(5), [this]() {
+       RCLCPP_INFO(node_->get_logger(),
+-                  "[proxy-vio-frames] received=%lu invalid=%lu out_of_order=%lu "
+-                  "history_cleared=%lu queued=%zu",
++                  "[proxy-vio-frames] received=%lu missing_seq=%lu invalid=%lu "
++                  "out_of_order=%lu history_cleared=%lu queued=%zu",
+                   static_cast<unsigned long>(received_frames_),
++                  static_cast<unsigned long>(missing_sequences_),
+                   static_cast<unsigned long>(invalid_frames_),
+                   static_cast<unsigned long>(out_of_order_),
+                   static_cast<unsigned long>(history_cleared_), frames_.size());
+@@ -460,6 +466,13 @@ class ProxyVioNode {
+       reused_scan_sequences_.erase(frames_.front().msg.sequence);
+       frames_.pop_front();
+     }
++    if (msg->sequence != 0 && last_received_sequence_ != 0 &&
++        msg->sequence > last_received_sequence_ + 1) {
++      missing_sequences_ += msg->sequence - last_received_sequence_ - 1;
++    }
++    if (msg->sequence != 0 && msg->sequence > last_received_sequence_) {
++      last_received_sequence_ = msg->sequence;
++    }
+     ++received_frames_;
+     if (outage_active_) {
+       RCLCPP_INFO(node_->get_logger(),
+@@ -601,16 +614,19 @@ class ProxyVioNode {
+   }
+ 
+   std::vector<pointWithVar> makePoints(const Msg& msg,
+-                                       const Eigen::Isometry3d& T_wi,
+-                                       const Eigen::Isometry3d& T_msg_wl) {
++                                       const Eigen::Isometry3d& T_wi_image,
++                                       const Eigen::Isometry3d& T_msg_wl,
++                                       const Eigen::Isometry3d& T_wi_scan) {
+     std::vector<pointWithVar> points;
+     points.reserve(msg.points.size());
+-    const Eigen::Matrix3d R_wl = T_wi.linear() * T_il_.linear();
+-    const Eigen::Vector3d t_wl = T_wi * T_il_.translation();
++    const Eigen::Isometry3d T_wi_geometry = fast_livo_split::vioPointGeometryPose(
++        T_wi_image, T_wi_scan, preserve_scan_geometry_);
++    const Eigen::Matrix3d R_wl = T_wi_geometry.linear() * T_il_.linear();
++    const Eigen::Vector3d t_wl = T_wi_geometry * T_il_.translation();
+     const Eigen::Matrix3d R_body_world = R_wl.transpose();
+-    // Super normals and covariance belong to the selected message's scan pose.
+-    // Interpolation may use a nearby current pose, so rotate them by the
+-    // message->current world rotation delta.
++    // The bridge sends world normals at the original scan pose. In strict
++    // mode that is exactly the geometry pose; legacy mode keeps the old
++    // current-pose rotation delta for A/B reproduction only.
+     const Eigen::Matrix3d R_normal_delta =
+         R_wl * T_msg_wl.linear().transpose();
+     const auto& P = mapper_->_state.cov;
+@@ -630,7 +646,7 @@ class ProxyVioNode {
+         pv.point_b = R_wl.transpose() * (pv.point_w - t_wl);
+       }
+       pv.point_w = R_wl * pv.point_b + t_wl;
+-      pv.point_i = T_il_ * pv.point_b;
++      pv.point_i = T_il_ * pv.point_b;  // Original scan IMU frame in strict mode.
+       pv.point_crossmat << SKEW_SYM_MATRX(pv.point_i);
+       pv.normal = {in.normal.x, in.normal.y, in.normal.z};
+       const bool has_normal = in.has_normal && pv.normal.allFinite() &&
+@@ -681,7 +697,7 @@ class ProxyVioNode {
+       pose_cov.position = P_pos;
+       pose_cov.rotation_position = P_rp;
+       pv.var = fast_livo_split::worldPointCovariance(
+-          pv.point_i, T_wi.linear(), body_var_i, pose_cov,
++          pv.point_i, T_wi_geometry.linear(), body_var_i, pose_cov,
+           use_pose_cross_covariance_);
+       if (!pv.var.allFinite() || !pv.var_nostate.allFinite()) {
+         pv.var_nostate = Eigen::Matrix3d::Identity() * 0.01;
+@@ -789,7 +805,7 @@ class ProxyVioNode {
+             if (!(l0 >= 0.0) || l1 <= 1e-8 || l0 > 0.25 * l1) continue;
+             pointWithVar pv;
+             pv.point_w = xyz[i];
+-            pv.point_i = T_wi.inverse() * pv.point_w;
++            pv.point_i = T_wi_geometry.inverse() * pv.point_w;
+             pv.point_b = T_il_.inverse() * pv.point_i;
+             pv.point_crossmat << SKEW_SYM_MATRX(pv.point_i);
+             pv.normal = R_normal_delta * es.eigenvectors().col(0).normalized();
+@@ -805,7 +821,7 @@ class ProxyVioNode {
+                              error.c_str());
+       }
+     }
+-    (void)T_wi;
++    (void)T_wi_image;
+     return points;
+   }
+ 
+@@ -1106,7 +1122,8 @@ class ProxyVioNode {
+           fast_livo_split::fromMsg(point_msg->state.odom.pose.pose), T_il_);
+     }
+     if (!T_msg_wl.matrix().allFinite()) T_msg_wl = T_wi * T_il_;
+-    auto points = makePoints(*point_msg, T_wi, T_msg_wl);
++    const Eigen::Isometry3d T_wi_scan = fast_livo_split::frameImuPose(*point_msg);
++    auto points = makePoints(*point_msg, T_wi, T_msg_wl, T_wi_scan);
+     if (points.size() <= 10) {
+       ++no_points_;
+       std::lock_guard<std::mutex> lock(image_mutex_);
+@@ -1401,6 +1418,7 @@ class ProxyVioNode {
+   bool use_external_covariance_{true};
+   bool use_fl2_point_covariance_{true};
+   bool use_pose_cross_covariance_{true};
++  bool preserve_scan_geometry_{true};
+   bool enable_plane_map_{false};
+   bool force_world_pca_{false};
+   std::string normal_source_{"super"};
+@@ -1424,7 +1442,7 @@ class ProxyVioNode {
+   size_t pcd_min_observations_{1};
+   std::string rgb_pcd_path_;
+   std::string rgb_geometry_pose_{"lio"};
+-  double rgb_voxel_size_{0.02};
++  double rgb_voxel_size_{0.0};
+   std::unique_ptr<fast_livo_split::RgbMapAccumulator> rgb_map_;
+   uint64_t rgb_frames_{0}, rgb_projected_{0}, rgb_scan_miss_{0};
+   bool rgb_saved_{false};
+@@ -1432,7 +1450,8 @@ class ProxyVioNode {
+   std::mutex mutex_, image_mutex_;
+   std::deque<FrameData> frames_;
+   std::deque<sensor_msgs::msg::Image::ConstSharedPtr> images_;
+-  uint64_t received_frames_{0}, invalid_frames_{0}, out_of_order_{0},
++  uint64_t received_frames_{0}, missing_sequences_{0}, last_received_sequence_{0},
++      invalid_frames_{0}, out_of_order_{0},
+       out_of_range_{0}, gap_rejected_{0}, no_pose_{0}, no_points_{0},
+       bad_images_{0}, processed_images_{0}, images_dropped_{0}, history_cleared_{0};
+   bool first_pose_set_{false};
+diff --git a/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_rgb_map_accumulator.cpp b/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_rgb_map_accumulator.cpp
+index 9e850e3..33e0e51 100644
+--- a/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_rgb_map_accumulator.cpp
++++ b/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_rgb_map_accumulator.cpp
+@@ -161,10 +161,13 @@ int main() {
+     return 11;
+   }
+ 
+-  // voxel_size=0 preserves repeated observations; max_depth_m=0 disables only
+-  // the far-depth gate, not the positive-camera-z check.
++  // The default voxel_size=0 preserves repeated observations; max_depth_m=0
++  // disables only the far-depth gate, not the positive-camera-z check.
+   fast_livo_split::RgbMapAccumulator::RgbMapOptions raw_opt;
+-  raw_opt.voxel_size = 0.0;
++  if (raw_opt.voxel_size != 0.0) {
++    std::cerr << "RGB delivery default must not voxelize output\n";
++    return 15;
++  }
+   raw_opt.max_depth_m = 0.0;
+   fast_livo_split::RgbMapAccumulator raw_map(raw_opt);
+   raw_map.setCamera(500.0, 500.0, 320.0, 256.0,
+@@ -193,6 +196,41 @@ int main() {
+     return 14;
+   }
+ 
++  // native_world: preserve original world XYZ, but project using the later
++  // image-time T_wi. With the camera shifted +0.2 m in x, a world point at
++  // (0,0,5) projects at u=300 instead of u=320 and must remain at x=0.
++  fast_livo_split::RgbMapAccumulator::RgbMapOptions native_opt;
++  native_opt.native_world = true;
++  native_opt.max_depth_m = 0.0;
++  native_opt.min_pixel_margin = 3;
++  fast_livo_split::RgbMapAccumulator native(native_opt);
++  native.setCamera(500.0, 500.0, 320.0, 256.0,
++                   Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero(),
++                   640, 512);
++  cv::Mat native_image(512, 640, CV_8UC3, cv::Scalar(10, 20, 200));
++  for (int y = 250; y <= 262; ++y)
++    for (int x = 294; x <= 306; ++x)
++      native_image.at<cv::Vec3b>(y, x) = cv::Vec3b(1, 2, 3);
++  Eigen::Isometry3d T_wi_image = Eigen::Isometry3d::Identity();
++  T_wi_image.translation().x() = 0.2;
++  std::vector<Eigen::Vector3d> native_world_p(1, Eigen::Vector3d(0, 0, 5));
++  std::vector<Eigen::Vector3d> native_lidar_p(1, Eigen::Vector3d(0, 0, 5));
++  if (native.addFrame(native_world_p, native_lidar_p, has_b, T_wi,
++                      T_wi_image, Eigen::Isometry3d::Identity(),
++                      native_image) != 1) {
++    std::cerr << "native-world point should remain in front of image camera\n";
++    return 16;
++  }
++  const auto native_cloud = native.cloud();
++  const auto& np = native_cloud->points[0];
++  if (std::abs(np.x) > 1e-5 || std::abs(np.z - 5.0f) > 1e-5 ||
++      np.r != 3 || np.g != 2 || np.b != 1) {
++    std::cerr << "native-world contract failed x=" << np.x << " z=" << np.z
++              << " rgb=" << int(np.r) << "," << int(np.g) << "," << int(np.b)
++              << " (expected unchanged XYZ and green patch at u=300)\n";
++    return 17;
++  }
++
+   std::cout << "rgb map accumulator checks passed\n";
+   return 0;
+ }
+diff --git a/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_match.cpp b/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_match.cpp
+index fc9585e..661406e 100644
+--- a/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_match.cpp
++++ b/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_match.cpp
+@@ -87,6 +87,23 @@ int main() {
+   c = selectVioReuseCandidate(bad_times, poses, 10.08, unused, pose(0.04), limits);
+   check(!c.valid, "all non-finite times rejected");
+ 
++  const Eigen::Vector3d p_b(1.0, 2.0, 3.0);
++  const Eigen::Isometry3d T_wi_scan = pose(0.0);
++  const Eigen::Isometry3d T_wi_image = pose(0.2, 0.05);
++  const Eigen::Isometry3d T_il = Eigen::Isometry3d::Identity();
++  const auto T_strict = fast_livo_split::vioPointGeometryPose(
++      T_wi_image, T_wi_scan, true);
++  const auto T_legacy = fast_livo_split::vioPointGeometryPose(
++      T_wi_image, T_wi_scan, false);
++  const Eigen::Vector3d p_strict = T_strict * (T_il * p_b);
++  const Eigen::Vector3d p_legacy = T_legacy * (T_il * p_b);
++  check((p_strict - p_b).norm() < 1e-12,
++        "strict scan geometry does not move old points with image pose");
++  const Eigen::Vector3d p_legacy_expected = T_wi_image * (T_il * p_b);
++  check((p_legacy - p_legacy_expected).norm() < 1e-12 &&
++            (p_legacy - p_strict).norm() > 0.05,
++        "legacy helper preserves the old current-pose reprojection behavior");
++
+   if (failures) {
+     std::cerr << failures << " VIO reuse checks failed\n";
+     return 1;
+diff --git a/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/a_pipeline_factor_exporter.cpp b/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/a_pipeline_factor_exporter.cpp
+index 8a4a72b..0543951 100644
+--- a/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/a_pipeline_factor_exporter.cpp
++++ b/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/a_pipeline_factor_exporter.cpp
+@@ -16,6 +16,7 @@
+ #include <vector>
+ 
+ #include <cv_bridge/cv_bridge.h>
++#include <pcl_conversions/pcl_conversions.h>
+ #include <rclcpp/rclcpp.hpp>
+ #include <nav_msgs/msg/odometry.hpp>
+ #include <sensor_msgs/image_encodings.hpp>
+@@ -561,6 +562,123 @@ class APipelineExporter {
+     pipeline_->submitOdom(T_wl.matrix(), stamp);
+     last_frame_stamp_.store(stamp, std::memory_order_relaxed);
+ 
++    // #region debug-point A: post-update vs propagated scan-end pose evidence
++    if (!diagnostics_path_.empty()) {
++      std::string trace_path = diagnostics_path_;
++      const std::size_t slash = trace_path.find_last_of("/\\");
++      if (slash != std::string::npos) {
++        trace_path = trace_path.substr(0, slash + 1) + "a_lio_input_trace.csv";
++        std::ofstream trace(trace_path, std::ios::app);
++        if (trace.is_open()) {
++          static std::size_t input_trace_rows = 0;
++          if (input_trace_rows++ == 0) {
++            trace << std::setprecision(17)
++                  << "sequence,stamp,scan_beg,scan_end,image_time,has_prop,"
++                     "post_minus_prop_mm,post_minus_prop_deg,"
++                     "tx,ty,tz,prop_tx,prop_ty,prop_tz,post_prop_rvx,post_prop_rvy,"
++                     "post_prop_rvz,body_points,world_points,"
++                     "wall_body_n,wall_bx,wall_by,wall_bz,"
++                     "early_n,early_curv_ms,early_bx,early_by,early_bz,"
++                     "late_n,late_curv_ms,late_bx,late_by,late_bz,"
++                     "curv_min,curv_max,curv_desc_inversions,curv_rows\n";
++          }
++          double dp_mm = -1.0, dr_deg = -1.0;
++          Eigen::Vector3d dp_world = Eigen::Vector3d::Zero();
++          Eigen::Vector3d dr_world = Eigen::Vector3d::Zero();
++          Eigen::Isometry3d T_prop = T_wl;
++          if (msg->state.has_propagated_state) {
++            T_prop = fast_livo_split::fromMsg(msg->state.propagated_pose);
++            if (T_prop.matrix().allFinite()) {
++              const Eigen::Matrix3d dR =
++                  T_wl.linear() * T_prop.linear().transpose();
++              dp_world = T_wl.translation() - T_prop.translation();
++              Eigen::AngleAxisd aa(dR);
++              dr_world = aa.axis() * aa.angle();
++              dp_mm = dp_world.norm() * 1000.0;
++              dr_deg = aa.angle() * 180.0 / M_PI;
++            }
++          }
++          std::size_t wall_n = 0;
++          Eigen::Vector3d wall_body_sum = Eigen::Vector3d::Zero();
++          struct WallTimeBin {
++            std::size_t n = 0;
++            double curvature_sum = 0.0;
++            Eigen::Vector3d body_sum = Eigen::Vector3d::Zero();
++          } early, late;
++          if (!msg->body_cloud.data.empty()) {
++            pcl::PointCloud<pcl::PointXYZINormal> body_cloud;
++            pcl::fromROSMsg(msg->body_cloud, body_cloud);
++            if (!body_cloud.empty()) {
++              const Eigen::Vector3d normal(0.999484, 0.046510, 0.000184);
++              std::vector<float> wall_curvatures;
++              for (const auto& pcl_p : body_cloud.points) {
++                const Eigen::Vector3d p(pcl_p.x, pcl_p.y, pcl_p.z);
++                const Eigen::Vector3d pw = T_wl * p;
++                if (pw.y() < -6.6 || pw.y() > -0.1 || pw.z() < 0.88 ||
++                    pw.z() > 2.08 || std::abs(pw.x() - 4.97356) > 0.45) {
++                  continue;
++                }
++                const double d = (pw - Eigen::Vector3d(4.97356, 0, 0)).dot(normal);
++                if (std::abs(d) < 0.25) {
++                  ++wall_n;
++                  wall_body_sum += p;
++                  if (std::isfinite(pcl_p.curvature)) {
++                    wall_curvatures.push_back(pcl_p.curvature);
++                  }
++                }
++              }
++              if (!wall_curvatures.empty()) {
++                std::sort(wall_curvatures.begin(), wall_curvatures.end());
++                const float median_curv =
++                    wall_curvatures[wall_curvatures.size() / 2];
++                for (const auto& pcl_p : body_cloud.points) {
++                  if (!std::isfinite(pcl_p.curvature)) continue;
++                  const Eigen::Vector3d p(pcl_p.x, pcl_p.y, pcl_p.z);
++                  const Eigen::Vector3d pw = T_wl * p;
++                  if (pw.y() < -6.6 || pw.y() > -0.1 || pw.z() < 0.88 ||
++                      pw.z() > 2.08 || std::abs(pw.x() - 4.97356) > 0.45) {
++                    continue;
++                  }
++                  const double d =
++                      (pw - Eigen::Vector3d(4.97356, 0, 0)).dot(normal);
++                  if (std::abs(d) >= 0.25) continue;
++                  WallTimeBin& bin =
++                      pcl_p.curvature <= median_curv ? early : late;
++                  ++bin.n;
++                  bin.curvature_sum += pcl_p.curvature;
++                  bin.body_sum += p;
++                }
++              }
++            }
++          }
++          Eigen::Vector3d wall_b = Eigen::Vector3d::Zero();
++          if (wall_n > 0) wall_b = wall_body_sum / static_cast<double>(wall_n);
++          const auto bin_center = [](const WallTimeBin& b, int index) {
++            if (!b.n) return 0.0;
++            if (index == 0) return b.curvature_sum / static_cast<double>(b.n);
++            return b.body_sum[index - 1] / static_cast<double>(b.n);
++          };
++          trace << std::setprecision(17) << msg->sequence << ',' << stamp << ','
++                << msg->scan_beg_time << ',' << msg->scan_end_time << ','
++                << msg->image_time << ','
++                << (msg->state.has_propagated_state ? 1 : 0) << ',' << dp_mm << ','
++                << dr_deg << ',' << T_wl.translation().x() << ','
++                << T_wl.translation().y() << ',' << T_wl.translation().z() << ','
++                << T_prop.translation().x() << ',' << T_prop.translation().y() << ','
++                << T_prop.translation().z() << ',' << dr_world.x() << ','
++                << dr_world.y() << ',' << dr_world.z() << ',' << msg->body_cloud.width
++                << ',' << msg->points.size() << ',' << wall_n << ',' << wall_b.x()
++                << ',' << wall_b.y() << ',' << wall_b.z() << ',' << early.n << ','
++                << bin_center(early, 0) << ',' << bin_center(early, 1) << ','
++                << bin_center(early, 2) << ',' << bin_center(early, 3) << ','
++                << late.n << ',' << bin_center(late, 0) << ','
++                << bin_center(late, 1) << ',' << bin_center(late, 2) << ','
++                << bin_center(late, 3) << '\n';
++        }
++      }
++    }
++    // #endregion debug-point A
++
+     if (enable_body_color_ && !msg->body_cloud.data.empty()) {
+       std::vector<Eigen::Vector3f> body_points;
+       std::string body_error;
+diff --git a/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp b/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp
+index 00ff23b..3588b6d 100644
+--- a/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp
++++ b/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp
+@@ -612,6 +612,11 @@ class CExporter {
+     return retry_queue_->isClaimActive(claim);
+   }
+ 
++  bool payloadMatchesClaimForTest(const TestRetryQueue::Claimed& claim) {
++    std::lock_guard<std::mutex> lock(history_mutex_);
++    return retry_snapshots_.contains(claim.key, claim.generation);
++  }
++
+   bool completeStaleClaimForTest(const TestRetryQueue::Claimed& claim) {
+     std::lock_guard<std::mutex> lock(history_mutex_);
+     const auto events = retry_queue_->completeProcessing(
+diff --git a/solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_lio_reset_export.cpp b/solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_lio_reset_export.cpp
+index cabd991..78a4e8d 100644
+--- a/solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_lio_reset_export.cpp
++++ b/solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_lio_reset_export.cpp
+@@ -8,8 +8,10 @@
+ #include <stdexcept>
+ #include <string>
+ #include <thread>
++#include <unordered_map>
+ #include <vector>
+ 
++#include <opencv2/imgproc.hpp>
+ #include <unistd.h>
+ 
+ #include "../src/c_factor_exporter.cpp"
+@@ -23,6 +25,17 @@ void require(bool condition, const std::string& message) {
+   if (!condition) throw std::runtime_error(message);
+ }
+ 
++using TestClaim = TestExporter::TestRetryQueue::Claimed;
++using TestKey = TestExporter::TestRetryQueue::Key;
++
++TestClaim claimFromBatch(TestExporter& exporter, const TestKey& key) {
++  auto claims = exporter.claimBatchForTest(8);
++  auto it = std::find_if(claims.begin(), claims.end(),
++                         [&](const TestClaim& claim) { return claim.key == key; });
++  require(it != claims.end(), "real snapshot entry found in retry claim batch");
++  return *it;
++}
++
+ LioFrame::SharedPtr lioFrame(double stamp, std::uint64_t sequence) {
+   auto frame = std::make_shared<LioFrame>();
+   frame->schema_version = LioFrame::SCHEMA_VERSION;
+@@ -192,6 +205,216 @@ std::vector<ChainGeneration> produceContinuousResetChain() {
+   return chain;
+ }
+ 
++cv::Mat metricScaleMotionImage() {
++  cv::Mat image(240, 320, CV_32FC1);
++  for (int y = 0; y < image.rows; ++y) {
++    for (int x = 0; x < image.cols; ++x) {
++      const double value = 128.0 +
++          18.0 * std::sin(2.0 * M_PI * x / 41.0) *
++              std::cos(2.0 * M_PI * y / 37.0) +
++          13.0 * std::sin(2.0 * M_PI * x / 23.0 + 0.7) *
++              std::cos(2.0 * M_PI * y / 19.0 + 0.3) +
++          8.0 * std::sin(2.0 * M_PI * x / 11.0 + 1.1);
++      image.at<float>(y, x) = static_cast<float>(value);
++    }
++  }
++  image.convertTo(image, CV_8U);
++  return image;
++}
++
++superlivo_c::PyramidPtr metricScaleTranslatedPyramid(
++    const cv::Mat& host, const superlivo_c::Pinhole& cam, double depth_z,
++    double translation) {
++  cv::Mat map1(host.size(), CV_32FC1);
++  cv::Mat map2(host.size(), CV_32FC1);
++  for (int y = 0; y < host.rows; ++y) {
++    for (int x = 0; x < host.cols; ++x) {
++      const Eigen::Vector3d ray = cam.unprojectNormalized(x, y);
++      const Eigen::Vector3d current_point = ray * (depth_z / ray.z());
++      const Eigen::Vector3d host_point =
++          current_point + Eigen::Vector3d(translation, 0.0, 0.0);
++      map1.at<float>(y, x) = static_cast<float>(cam.project(host_point).x());
++      map2.at<float>(y, x) = static_cast<float>(cam.project(host_point).y());
++    }
++  }
++  cv::Mat current;
++  cv::remap(host, current, map1, map2, cv::INTER_LINEAR,
++            cv::BORDER_REFLECT101);
++  return superlivo_c::Pyramid::build(current, 3);
++}
++
++superlivo_c::FactorSnapshot produceMetricScaleSnapshot(
++    double scale, std::uint64_t sequence) {
++  namespace sc = superlivo_c;
++  sc::Pinhole cam(200.0, 200.0, 160.0, 120.0, 320, 240, {});
++  sc::SelectorOptions selector;
++  selector.min_gradient = 10.0f;
++  selector.max_points = 300;
++  sc::StereoDepthOptions stereo;
++  stereo.min_depth = 0.4;
++  stereo.max_depth = 80.0;  // Fixed across scales; covers 5*7.5=37.5 m.
++  sc::MetricTrackingOptions metric;
++  metric.use_external_depth = true;
++  metric.min_host_interval_s = 0.0;
++  metric.retire_after_consecutive_failures = 100;
++  metric.reset_after_consecutive_tracking_failures = 3;
++  metric.rotation_prior_weight = 0.0;
++  sc::MetricFrontend frontend(cam, Eigen::Isometry3d::Identity(),
++                              sc::TrackerOptions(), selector,
++                              sc::KeyframeOptions(), stereo, metric);
++  const Eigen::Isometry3d T_wc_host = Eigen::Isometry3d::Identity();
++  Eigen::Isometry3d T_wc_current = Eigen::Isometry3d::Identity();
++  T_wc_current.translation().x() = 0.1 * scale;
++  frontend.setPoseCallback([&](double stamp, sc::MetricPose& pose) {
++    pose.stamp = stamp;
++    pose.generation = 0;
++    pose.T_w_i = stamp < 10.05 ? T_wc_host : T_wc_current;
++    pose.T_i_c = Eigen::Isometry3d::Identity();
++    return true;
++  });
++  frontend.setDepthCallback([&](double, const Eigen::Vector2d&, double& z,
++                                double& variance) {
++    z = 5.0 * scale;
++    variance = 0.01;
++    return true;
++  });
++  const cv::Mat host_image = metricScaleMotionImage();
++  const auto first = frontend.processFrame(
++      10.0, sc::Pyramid::build(host_image, 3));
++  require(first.new_points > 10,
++          "scale chain seeds real metric landmarks: selected=" +
++              std::to_string(first.selected) +
++              " dq=" + std::to_string(first.depth_queries) +
++              " dh=" + std::to_string(first.depth_hits) +
++              " created=" + std::to_string(first.new_points) +
++              " reason=" + first.reason);
++  const auto second = frontend.processFrame(
++      10.1, metricScaleTranslatedPyramid(
++                host_image, cam, 5.0 * scale, 0.1 * scale));
++  require(second.tracking_valid && second.snapshot.observations.size() >= 12,
++          "scale chain tracks and exports real metric observations: candidates=" +
++              std::to_string(second.candidates) +
++              " inliers=" + std::to_string(second.inliers) +
++              " obs=" + std::to_string(second.snapshot.observations.size()) +
++              " geometry_gated=" + std::to_string(second.geometry_gated) +
++              " reason=" + second.reason);
++  auto snapshot = second.snapshot;
++  snapshot.sequence = sequence;
++  return snapshot;
++}
++
++fast_livo_split_msgs::msg::VisualFactor publishMetricScaleFactor(
++    const rclcpp::Node::SharedPtr& node,
++    const superlivo_c::FactorSnapshot& snapshot) {
++  auto scale_node = std::make_shared<rclcpp::Node>(
++      "metric_scale_exporter_" + std::to_string(snapshot.sequence) + "_" +
++          std::to_string(::getpid()));
++  scale_node->declare_parameter("split.snapshot_retry_enabled", false);
++  scale_node->declare_parameter("split.min_observations", 12);
++  scale_node->declare_parameter("split.max_factor_age_s", 0.25);
++  scale_node->declare_parameter("c.depth_source", "lio_scan");
++  scale_node->declare_parameter("c.external_depth_mode", "off");
++  scale_node->declare_parameter("c.metric_pose_wait_s", 0.0);
++  scale_node->declare_parameter(
++      "super_livo_visual.odom.tum_save_dir",
++      "/tmp/super_livo_scale_test_" + std::to_string(::getpid()));
++  const std::string topic = "/metric_scale_test_" +
++      std::to_string(snapshot.sequence);
++  scale_node->declare_parameter("split.factor_topic", topic);
++  CExporter exporter(scale_node);
++  auto host_frame = lioFrame(10.0, 1);
++  host_frame->state.odom.pose.pose =
++      fast_livo_split::toMsg(Eigen::Isometry3d::Identity());
++  Eigen::Isometry3d T_current = Eigen::Isometry3d::Identity();
++  T_current.translation().x() = snapshot.T_w_i.translation().x();
++  auto current_frame = lioFrame(10.1, 2);
++  current_frame->state.odom.pose.pose = fast_livo_split::toMsg(T_current);
++  exporter.onLioFrameForTest(host_frame);
++  exporter.onLioFrameForTest(current_frame);
++  fast_livo_split_msgs::msg::VisualFactor published;
++  int received = 0;
++  auto subscription = node->create_subscription<
++      fast_livo_split_msgs::msg::VisualFactor>(
++          topic, rclcpp::QoS(20).best_effort(),
++          [&](const fast_livo_split_msgs::msg::VisualFactor& msg) {
++            published = msg;
++            ++received;
++          });
++  for (int i = 0; i < 40; ++i) {
++    rclcpp::spin_some(node);
++    rclcpp::spin_some(scale_node);
++    std::this_thread::sleep_for(std::chrono::milliseconds(5));
++  }
++  const auto result = exporter.processForTest(snapshot);
++  require(result == TestExporter::TestRetryQueue::ProcessResult::kPublished,
++          "scaled real snapshot publishes through exporter");
++  for (int i = 0; i < 50 && received == 0; ++i) {
++    rclcpp::spin_some(node);
++    std::this_thread::sleep_for(std::chrono::milliseconds(5));
++  }
++  require(received == 1 && published.observations.size() >= 12,
++          "actual exporter ROS message contains scaled observations");
++  return published;
++}
++
++void testMetricScaleInitializationAndExport(
++    const rclcpp::Node::SharedPtr& node) {
++  const std::vector<double> scales{0.5, 2.0, 7.5};
++  std::unordered_map<std::uint64_t, superlivo_c::ReprojectionObservation> base;
++  std::unordered_map<std::uint64_t, geometry_msgs::msg::Point> base_world;
++  for (size_t index = 0; index < scales.size(); ++index) {
++    const double scale = scales[index];
++    auto snapshot = produceMetricScaleSnapshot(scale, 900 + index);
++    const auto factor = publishMetricScaleFactor(node, snapshot);
++    std::unordered_map<std::uint64_t,
++                       fast_livo_split_msgs::msg::VisualObservation> messages;
++    for (const auto& obs : factor.observations) messages.emplace(obs.point_id, obs);
++    std::size_t common_ids = 0;
++    for (const auto& original : snapshot.observations) {
++      const auto it = messages.find(original.landmark_id);
++      require(it != messages.end(), "every tracked landmark reaches ROS factor");
++      const auto& msg = it->second;
++      require(msg.host_stamp == original.host_stamp &&
++                  msg.depth_source == "metric_stereo" &&
++                  !msg.depth_valid,
++              "missing scan preserves verified metric-rho source");
++      require(std::abs(msg.ray_camera.x - original.bearing.x()) < 1e-12 &&
++                  std::abs(msg.ray_camera.y - original.bearing.y()) < 1e-12 &&
++                  std::abs(msg.ray_camera.z - original.bearing.z()) < 1e-12,
++              "exported ray matches frontend landmark bearing");
++      if (index == 0) {
++        base.emplace(original.landmark_id, original);
++        base_world.emplace(original.landmark_id, msg.point_w);
++      } else {
++        const auto base_it = base.find(original.landmark_id);
++        const auto bw_it = base_world.find(original.landmark_id);
++        if (base_it == base.end() || bw_it == base_world.end()) continue;
++        ++common_ids;
++        const auto& b = base_it->second;
++        const auto& bw = bw_it->second;
++        const double relative_scale = scale / scales[0];
++        const double expected_rho = b.rho / relative_scale;
++        require(std::abs(original.rho - expected_rho) <=
++                    2e-4 * std::max(expected_rho, 1e-6),
++                "frontend rho scales inversely with metric z");
++        require(std::abs(original.uv.x() - b.uv.x()) < 0.08 &&
++                    std::abs(original.uv.y() - b.uv.y()) < 0.08 &&
++                    std::abs(msg.u - b.uv.x()) < 0.08 &&
++                    std::abs(msg.v - b.uv.y()) < 0.08,
++                "frontend and exported current pixels are scale invariant");
++        const double world_error = std::hypot(
++            msg.point_w.x - relative_scale * bw.x,
++            msg.point_w.y - relative_scale * bw.y,
++            msg.point_w.z - relative_scale * bw.z);
++        require(world_error <= 0.03 * relative_scale + 1e-9,
++                "actual exporter world point scales with metric scale");
++      }
++    }
++    require(index == 0 || common_ids >= 12,
++            "scale comparison checks at least 12 common real landmark IDs");
++  }
++}
++
+ void testConsecutiveCResetsThenLioResetChain(
+     CExporter& exporter, const rclcpp::Node::SharedPtr& node) {
+   const auto chain = produceContinuousResetChain();
+@@ -201,26 +424,33 @@ void testConsecutiveCResetsThenLioResetChain(
+   old_snapshot.lio_generation = exporter.testState().lio_generation;
+   old_snapshot.stamp = 40.0;
+   exporter.onSnapshotForTest(old_snapshot);
+-  const auto old_claim = exporter.claimForTest({41.0, 701});
+-  require(old_claim.has_value(), "continuous-chain old claim is in flight");
++  const TestKey same_key{40.0, 700};
++  const auto old_claim = claimFromBatch(exporter, same_key);
++  require(exporter.payloadMatchesClaimForTest(old_claim),
++          "continuous-chain old payload belongs to exact old claim");
+ 
+   exporter.onLioFrameForTest(lioFrame(9.0, 90));
+   require(exporter.testState().resets >= 1,
+           "continuous-chain LIO reset executed");
+-  require(!exporter.isClaimActiveForTest(*old_claim),
++  require(!exporter.isClaimActiveForTest(old_claim),
+           "continuous-chain old claim invalidated by LIO reset");
+ 
+   auto new_snapshot = chain[2].snapshot;
+-  new_snapshot.sequence = 701;
++  new_snapshot.sequence = same_key.sequence;
+   new_snapshot.lio_generation = exporter.testState().lio_generation;
+-  new_snapshot.stamp = 40.0;
++  new_snapshot.stamp = same_key.stamp;
+   exporter.onSnapshotForTest(new_snapshot);
+-  require(exporter.testState().payload_size >= 1,
++  const auto new_claim = claimFromBatch(exporter, same_key);
++  require(new_claim.key == old_claim.key &&
++              new_claim.generation != old_claim.generation,
++          "same stamp/sequence starts a distinct post-reset claim epoch");
++  require(exporter.payloadMatchesClaimForTest(new_claim),
+           "new-generation same-key payload retained");
+-  const auto before_complete = exporter.testState().payload_size;
+-  exporter.completeStaleClaimForTest(*old_claim);
+-  require(exporter.testState().payload_size == before_complete,
+-          "late old chain completion cannot remove new payload");
++  exporter.completeStaleClaimForTest(old_claim);
++  require(exporter.payloadMatchesClaimForTest(new_claim) &&
++              exporter.isClaimActiveForTest(new_claim),
++          "late old chain completion cannot remove same-key new payload");
++  exporter.completeStaleClaimForTest(new_claim);
+   (void)node;
+ }
+ 
+@@ -365,8 +595,10 @@ int main(int argc, char** argv) {
+     auto old_c_session = futureSnapshot(40.0, 500, 1);
+     old_c_session.generation = 20;
+     exporter.onSnapshotForTest(old_c_session);
+-    const auto old_c_claim = exporter.claimForTest({41.0, 501});
+-    require(old_c_claim.has_value(), "old C-session claim created");
++    const TestKey c_same_key{40.0, 500};
++    const auto old_c_claim = claimFromBatch(exporter, c_same_key);
++    require(exporter.payloadMatchesClaimForTest(old_c_claim),
++            "old C-session payload belongs to exact old claim");
+     auto restarted = futureSnapshot(10.0, 1, 1);
+     restarted.generation = 1;
+     exporter.onSnapshotForTest(restarted);
+@@ -375,25 +607,35 @@ int main(int argc, char** argv) {
+         restart_state.c_map_generation != 1 ||
+         restart_state.retry_waiting != 1 || restart_state.payload_size != 1 ||
+         restart_state.history_size < 2 ||
+-        exporter.isClaimActiveForTest(*old_c_claim)) {
++        exporter.isClaimActiveForTest(old_c_claim)) {
+       std::cerr << "FAIL: C sequence/map restart did not isolate old claims "
+                    "while preserving LIO history\n";
+       ++failures;
+     }
+-    exporter.completeStaleClaimForTest(*old_c_claim);
+-    if (exporter.testState().payload_size != 1) {
+-      std::cerr << "FAIL: old C-session completion removed new payload\n";
+-      ++failures;
+-    }
+     auto restarted_next = futureSnapshot(10.1, 2, 1);
+     restarted_next.generation = 2;
+     exporter.onSnapshotForTest(restarted_next);
++    auto replacement_c_session = futureSnapshot(
++        c_same_key.stamp, c_same_key.sequence, 1);
++    replacement_c_session.generation = 3;
++    exporter.onSnapshotForTest(replacement_c_session);
++    const auto new_c_claim = claimFromBatch(exporter, c_same_key);
++    require(new_c_claim.key == old_c_claim.key &&
++                new_c_claim.generation != old_c_claim.generation &&
++                exporter.payloadMatchesClaimForTest(new_c_claim),
++            "C restart permits same-key replacement in a new claim epoch");
++    exporter.completeStaleClaimForTest(old_c_claim);
++    require(exporter.payloadMatchesClaimForTest(new_c_claim) &&
++                exporter.isClaimActiveForTest(new_c_claim),
++            "old C-session completion cannot remove same-key new payload");
++    exporter.completeStaleClaimForTest(new_c_claim);
+     if (exporter.testState().c_sequence_restarts != 1) {
+       std::cerr << "FAIL: new C sequence was not accepted monotonically\n";
+       ++failures;
+     }
+ 
+     testConsecutiveCResetsThenLioResetChain(exporter, node);
++    testMetricScaleInitializationAndExport(node);
+ 
+     std::cout << "test_lio_reset_export: failures=" << failures << "\n";
+   } catch (const std::exception& error) {

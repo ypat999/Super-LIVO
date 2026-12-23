@@ -109,7 +109,7 @@
   - 对照数量：off/on published 39/297、applied 27/197，最大 published 间隔约 1.60/0.70 s，最大 applied 间隔约 1.60/1.00 s，均无 >3 s 断档。`ab53off/ab54on` 因运行脚本未显式关闭环境变量而实际均为 on，只保留为重复机制证据，不作为本 TR 的 off/on 对照。
 
 ## Task 8: 完整 Retail、PCD 交付与独立审查
-- **Status**: `in_progress`
+- **Status**: `completed`
 - **Priority**: medium
 - **Depends On**: Task 7
 - **Description**:
@@ -121,9 +121,11 @@
   - `rule` TR-8.1: 完整回放正常结束或明确记录外部中断；覆盖统计包含导出/applied 时间序列与最大断档，所有结论关联同一 run。
   - `rule` TR-8.2: PCD 重新加载核验通过并保存摘要；精度汇报未复用旧 PCD，未把 LIO host 轨迹当作 C 精度。
   - `rubric` TR-8.3: 证据与结论可信度；scale 1–5；anchors 同 AC-7；阈值 >=4；证据为 run 清单、日志、CSV、PCD 核验和独立 review。
-- **Post-R1 Evidence (2026-12-12)**: 最新完整 run `CALIGN_metric57final` 已完成自然播放、连续性/跟踪/深度重算和同 run PCD 独立核验，详见文末“Post-R1 最终完整回放”。C 13/13、D 2/2、C-only Release exporter 3/3 已复跑通过。Task 8 仅差全新独立 Review R2；在最新 review=pass 且无 actionable finding 前保持 `in_progress`。
+- **Final Evidence (2026-12-12)**: R2 曾判 FAIL（P-R2-01 同 key claim 无效、P-R2-02 尺度未穿前端/export、P-R2-03 深度归因错误）。I-6～I-8 已完成：真实同 key/epoch 旧 completion 隔离、真实前端→exporter→ROS 三尺度公共 ID 断言、深度恒等式更正。最终复跑 C 13/13、D 2/2、C-only Release exporter 3/3（`test_lio_reset_export` 约 1.2–1.4 s），scoped diff/ldd 通过。生产发布逻辑未因 R2 改变，仅新增 test-only payload 查询，故无需仅为测试补强重跑 bag；`metric57final` 仍是最终完整运行证据。**全新独立 Review R3 已 PASS、无 P-R3 finding，AC-4=4/5、AC-7=4/5，明确可关闭 Task 8；最新审查见 `review.md` Review R3。**
 
 ## Completion Evidence (2026-12-11)
+
+> 以下为按时间保留的历史证据与当时未决状态，不是最新结论。后续阻断已由 R1/R2 整改及 `metric57final` 处理；当前所有 Task 1–8 完成，最新独立结论为 `review.md` 的 R3 PASS。
 
 - 构建与测试：`build_c_current` 全量构建通过，13/13 CTest 通过；`test_visual_adapters` 与 `test_snapshot_retry` 通过。本次编辑文件 `git diff --check`、尾随空白和冲突标记扫描通过。既有 `ITERATION_LOG.md` 的无关空白问题未触碰。
 - 关键契约修复：
@@ -169,18 +171,18 @@
 
 - 配置/退出：完整 Retail bag 135.470 s，0.5×（约 271 s）小于 `PLAY_SECONDS=300`，`play_rc=0`、`launch_wait_rc=0`，自然播放完成；不是超时截断。`valid_for_parameter_comparison=true`，`host_trajectory_implausible=false`、`vio_blocked=false`。
 - 覆盖：627 个有观测快照且全部 published，394 applied；published 首末 946685438.400–946685572.700，span 134.300 s，最大 gap 1.200 s；applied 首末 946685438.600–946685572.900，span 134.300 s，最大 gap 1.800 s；两者 >3 s/>10 s 均为 0。前/中/后 published 232/205/190，applied 159/124/111。原始 CSV 与 `continuity_analysis.json` 同目录。
-- 跟踪：660 个 `[cmf]` 帧，627 帧 `ok>0`，pool=0 为 0，cand=0 仅 1 帧，最长连续 track-fail 0.300 s；新点总计 20,522。深度必须按阶段区分：① `[cmf]` 359 个建 host 帧的 `dq/dhit=254,401/77,544`，未形成有效米制深度的 `dq-dhit=176,857`，其中包含 external no-hit、z>30 m 和参考/一致性过滤；② `c_export_trace.csv.external_depth.csv` 共 254,401 次原始 external 查询，`valid=77,648`、`no_projection_hit=176,753`，另有 104 条 valid 但 z>30 m 被范围门剔除，故 `77,648-104=77,544`、`176,753+104=176,857`；③ 627 个 published snapshot 的 export 汇总为 observations=122,260、depth_hit=107,331、depth_miss=14,929，另有 `depth_inconsistent=30,388`。`landmarks.csv` 的 152,648 行是 D 深度增强前的 C snapshot 行，不能当作 LIO hit。map generation 1/2/3 分别 125/173/362 帧，均约 0.10 s 内首次恢复跟踪；前/中/后 new points 6,846/8,142/5,534，map rebuild 1/1/0。详见 `tracking_continuity.json` 与 I-4 重算记录。
+- 跟踪：660 个 `[cmf]` 帧，627 帧 `ok>0`，pool=0 为 0，cand=0 仅 1 帧，最长连续 track-fail 0.300 s；新点总计 20,522。深度必须按阶段区分：① `[cmf]` 359 个建 host 帧的 `dq/dhit=254,401/77,544`，未通过 external/范围门的 `dq-dhit=176,857`，其中包含 external no-hit 和 z>30 m；`dhit` 在光度参考评分前计数，不包含后续 reference/export consistency 拒绝；② `c_export_trace.csv.external_depth.csv` 共 254,401 次原始 external 查询，`valid=77,648`、`no_projection_hit=176,753`，另有 104 条 valid 但 z>30 m 被范围门剔除，故 `77,648-104=77,544`、`176,753+104=176,857`；③ 627 个 published snapshot 的 export 汇总为 observations=122,260、depth_hit=107,331、depth_miss=14,929，另有 `depth_inconsistent=30,388`。`landmarks.csv` 的 152,648 行是 D 深度增强前的 C snapshot 行，不能当作 LIO hit。map generation 1/2/3 分别 125/173/362 帧，均约 0.10 s 内首次恢复跟踪；前/中/后 new points 6,846/8,142/5,534，map rebuild 1/1/0。详见 `tracking_continuity.json` 与 I-4 重算记录。
 - 轨迹边界：C post-visual 818 行、134.800 s、最大速度 1.351 m/s，终点约 (-0.029, 0.022, 0.0014) m，z 范围约 -0.0036–1.0705 m；仅作同 run 健康/连续性检查，不是 ATE、绝对精度或闭环误差证明。
 - 残差：`factor_trace.csv` 为 394 applied + 9 stale；`factor_debug.csv` 中 accepted=394，与 applied 一一对应。before mean px 中位 3.866、p95 9.032、max 11.480，SSE after/before=0.9690。不同门控集合与无真值意味着不能声称精度提升。
 - PCD：`CALIGN_post_colored.pcd` 由同 run 生成并独立 binary reload；2,430,404 点，file bytes 38,886,650，payload 38,886,464 = n×16，XYZ finite 2,430,404/2,430,404，RGB nonblack 2,430,404/2,430,404；SHA256 `bfcbff2f94cb2c75b364861aedbd0e61bbfcf131a988e384115ef0df3fa1159f`。结果追加到同目录 `pcd_validation.txt`。
 
-### 测试、限制与未完成的 Review gate
+### 测试、限制与 Review gate（R3 已通过）
 
 - 最终测试：C `ctest` 13/13；D `test_split_types` + `test_depth_service` 2/2；exporter `test_visual_adapters`、`test_snapshot_retry`、`test_lio_reset_export` 3/3。exporter 在 `vfa_reset` 前缀与运行一致的 `LD_LIBRARY_PATH` 下 `ldd -r` 无 undefined symbol。
 - 本轮 scoped `git diff --check` 无新增空白错误；全仓 `git diff --check` 仍报告既有 `ITERATION_LOG.md:2173` 的 space-before-tab，未修改该无关内容。
 - `metric51full` 因 IMU loopback=60 无效，只作机制证据；其 PCD 独立核验为 2,381,182 点、SHA `ea12c26d…17e01`。`metric52full` 不覆盖该 run。
-- 完整 run 后曾增强测试断言和分析脚本；R1 remediation 又修改了 C ID 耗尽/快照代际字段与 exporter C-session restart 检测，因此这些新改动**尚未由新的完整回放验证**，不能倒填为 `metric52full` 已覆盖。A/B 两组的 exporter/adapter 哈希一致，manifest 除 `depth.lio_metric`、tag/domain/输出路径外无其他配置差异；但 manifest 的 LIO 哈希字段写死默认 `overlay`（`bfd4cf…`），而 A/B 脚本实际设置 `overlay_portable`，且运行结束后无 `/proc/<pid>/exe` 或 runtime 哈希，故 A/B 实际 LIO 二进制未能回溯证实。`metric52full` 的 `/proc` 权威记录为 portable `95840d…`，不能声称 A/B 与该完整 run 使用同一 LIO 二进制。
-- Task 8 的 TR-8.3 自评证据完整度 **4/5**：同 run 原始 CSV、配置、运行时路径、健康、覆盖、轨迹、PCD 和哈希均可复查；扣分项是尚无全新独立 Review，且无真值、未覆盖所有机器/PCL 组合。最终状态必须等独立 Review 结论。
+- 完整 run 后曾增强测试断言和分析脚本；R1 remediation 又修改了 C ID 耗尽/快照代际字段与 exporter C-session restart 检测，因此在当时**尚未由新的完整回放验证**，不能倒填为 `metric52full` 已覆盖；该缺口随后已由 `metric57final` 补齐（见 Post-R1 段），R2 后仅 test-only 改动。A/B 两组的 exporter/adapter 哈希一致，manifest 除 `depth.lio_metric`、tag/domain/输出路径外无其他配置差异；但 manifest 的 LIO 哈希字段写死默认 `overlay`（`bfd4cf…`），而 A/B 脚本实际设置 `overlay_portable`，且运行结束后无 `/proc/<pid>/exe` 或 runtime 哈希，故 A/B 实际 LIO 二进制未能回溯证实。`metric52full` 的 `/proc` 权威记录为 portable `95840d…`，不能声称 A/B 与该完整 run 使用同一 LIO 二进制。
+- Task 8 的 TR-8.3 证据完整度经 R3 复核为 **4/5**：同 run 原始 CSV、配置、运行时路径、健康、覆盖、轨迹、PCD 和哈希均可复查；扣分/限制是无本次 `/proc` LIO 哈希、无真值、未覆盖所有机器/PCL 组合，以及 A/B 实际 LIO 版本不能回溯证实。**全新独立 Review R3 已 PASS，Task 8 于 2026-12-12 关闭；历史 R1/R2 FAIL 保留在 `review.md`。**
 
 ## Review R1 Remediation Issues（2026-12-12）
 
@@ -230,7 +232,7 @@
 - **Completion Evidence (2026-12-12)**:
   - TR-I-3.1：`ReprojectionFactorTest.RejectsInvalidRayAndInverseDepthAtEveryEntry` 对直接几何入口和 gate/linearize 入口分别覆盖 rho=0/-1/NaN/Inf、零/NaN/光学 z<=0 bearing；合法斜射线由既有数值 fixture 保留。
   - TR-I-3.2/3.6：`testCHostRayMessageContract` 使用非单位 `T_wi_host/T_wi_current/T_ic` 与斜 bearing，先以手算 `p_c/p_i/p_w/uv/ray` 固定数值，再逐条对照 C 几何、D `reproject` 和实际 `VisualFactor` 的 `point_w/ray_camera/host_stamp/stamp/depth/depth_variance/depth_stamp/depth_host_stamp/depth_source/weight/variance/point_id/uv`，并检查 factor 的 sequence/source/kind/stamp/K/T_wi/T_ic。消息无 map/LIO generation 字段，generation 由 snapshot/retry/claim 测试断言；`testRetryKeepsSnapshotExtrinsicAndGeneration` 验证旧外参/generation 不被 retry 混用、外参改变后新 payload 使用新值。
-  - TR-I-3.3：`SynchronizedMetricScaleLeavesPixelsInvariant` 在 scale=0.5/2/7.5 同步缩放 LIO 平移与 `rho∝1/scale`，断言 uv 差为 0、camera point norm 与 z 按 scale 改变。
+  - TR-I-3.3：`SynchronizedMetricScaleLeavesPixelsInvariant` 在 scale=0.5/2/7.5 同步缩放 LIO 平移与 `rho∝1/scale`，断言 uv 差为 0、camera point norm 与 z 按 scale 改变。**R2/P-R2-02 认定该直接几何测试不足以单独关闭串联要求；最终真实前端→exporter→ROS 消息证据见 I-7。**
   - TR-I-3.4：`MetricPipelineTest.DefaultModeNeverCallsMetricCallbacks` 断言默认模式 pose/depth 调用均为 0；`MissingPoseBlocksFactorsAndRecoveryPublishes` 用真实 pipeline 断言无 pose 时 depth=0、snapshot 为空，恢复并输入与位姿一致的图像后 depth>0、snapshot 非空且 `lio_generation/map generation` 正确。
   - TR-I-3.5：`InvalidExpiredBaselineAndInvisibleHostsAreExcluded` 的逐项断言见 Task 4/TR-4.2。最终 C 13/13、C-only Release exporter 3/3。
 
@@ -247,8 +249,8 @@
   - `rule` TR-I-4.1: 从原始日志/CSV 重算并分别记录 `[cmf]` 选点查询、逐观测深度、exporter export 汇总的 hit/miss/valid/no_hit；每个数字注明来源、阶段和过滤条件，JSON 与 tasks/README 一致。
   - `rule` TR-I-4.2: 核对 `ab55off/ab56on` 的 manifest、runtime_exporter 和可用 `/proc`/ELF 证据，列出 LIO/exporter/adapter 哈希；明确 A/B 内部是否只改变 `lio_metric`，以及它们与 `metric52full` 的版本差异。撤回无依据的“同一已验证二进制”表述。
 - **Completion Evidence (2026-12-12)**:
-  - TR-I-4.1：已将正确口径写入本文件“最终完整 run”与 `metric52full/tracking_continuity.json`。分析脚本新增 `depth_query_total=254401`、`depth_hit_total=77544`、`depth_miss_total=176857` 和 `depth_scope`，并从原始 external CSV 重算 `queries=254401,valid=77648,no_projection_hit=176753,ok=77648,z>30m=104`；JSON 明确这些是建 host 阶段查询，不是 export observations。627 snapshots 的 `observations=122260/depth_hit=107331/depth_miss=14929/depth_inconsistent=30388` 来自 `continuity_analysis.json`/exporter 汇总；`landmarks.csv` 152,648 行保持“D 深度增强前 C snapshot”定义。早先 112094/13901 不再作为任何阶段结果使用。
-  - TR-I-4.2：`ab55off/ab56on` 的 `runtime_exporter.txt` 均记录 exporter `8b30b355…7357`、adapter `ea025363…e7a6`；manifest 除 `vc_lio_metric_requested/depth_lio_metric_effective`、tag/domain/输出路径外无其他参数差异，故 A/B 内部 exporter/adapter 一致、唯一显式算法变量为 `lio_metric`。两者 manifest 的 LIO 行都是默认 `overlay/fl2_lio_node` 候选 `bfd4cfb5…2581`，但脚本实际选择 `overlay_portable`，且无 `/proc`/runtime 哈希，实际 LIO 二进制未证实。已在 `ab55_ab56_comparison.json.binary_provenance` 和本文件明确：不得把 `bfd4cf…` 当实际进程哈希，不得声称 A/B 与 `metric52full` 的 `/proc` LIO `95840de2…abb4` 相同。R1 后 C/exporter 又有修改，A/B 也不等同于 `metric57final` 的 `e4919fb7…adc2b` exporter。
+  - TR-I-4.1：已将正确口径写入本文件“最终完整 run”与 `metric52full/tracking_continuity.json`。分析脚本新增 `depth_query_total=254401`、`depth_hit_total=77544`、`depth_miss_total=176857` 和 `depth_scope`，并从原始 external CSV 重算 `queries=254401,valid=77648,no_projection_hit=176753,ok=77648,z>30m=104`；JSON 明确这些是建 host 阶段查询，不是 export observations。**R2/P-R2-03 进一步精确：hit 在范围门后、光度参考评分前计数，raw valid−z>30=hit，未解释差额 0；最终表述以 I-8 为准。**627 snapshots 的 `observations=122260/depth_hit=107331/depth_miss=14929/depth_inconsistent=30388` 来自 `continuity_analysis.json`/exporter 汇总；`landmarks.csv` 152,648 行保持“D 深度增强前 C snapshot”定义。早先 112094/13901 不再作为任何阶段结果使用。
+  - TR-I-4.2：`ab55off/ab56on` 的 `runtime_exporter.txt` 均记录 exporter `8b30b355…7357`、adapter `ea025363…e7a6`；manifest 除 `vc_lio_metric_requested/depth_lio_metric_effective`、tag/domain/输出路径外无其他参数差异，故 A/B 内部 exporter/adapter 一致、唯一显式算法变量为 `lio_metric`。两者 manifest 的 LIO 行都是默认 `overlay/fl2_lio_node` 候选 `bfd4cfb5…2581`，但脚本实际选择 `overlay_portable`，且无 `/proc`/runtime 哈希，实际 LIO 二进制未证实。已在 `ab55_ab56_comparison.json.binary_provenance` 和本文件明确：不得把 `bfd4cf…` 当实际进程哈希，不得声称 A/B 与 `metric52full` 的 `/proc` LIO `95840de2…abb4` 相同。R1 后 C/exporter 又有修改，A/B 也不等同于 `metric57final` 的 exporter；该 run 当时为 `e4919fb7…adc2b`，R2 后仅新增 test-only 访问器，最终磁盘 exporter 为 `89c1ebc7…71f0`（运行中的 57final 不因此改变）。
 
 ## Issue I-5: 补记同 run PCD 容量与载荷上限
 - **Status**: `completed`
@@ -263,12 +265,50 @@
   - **路径说明**：上述 `metric52full` 是 R1 针对旧 PCD 的原始整改对象，已由下方证据完成；最终代码的 Task 8 另核验同 run `metric57final` PCD，未复用旧 PCD。
 - **Completion Evidence (2026-12-12)**: `metric52full/pcd_capacity_validation.json` 与 `pcd_validation.txt` 的 R1 段记录 `WIDTH=POINTS=2430404,HEIGHT=1,FIELDS=x y z rgb,SIZE=4 4 4 4,TYPE=F F F U,COUNT=1 1 1 1,DATA=binary,point_step=16`；声明容量/预期最大 payload 38,886,464 B = 实际 payload，file bytes=38,886,650，`width*height=POINTS`，XYZ finite 与 RGB nonblack 均为 2,430,404，SHA256 保持 `bfcbff2f94cb2c75b364861aedbd0e61bbfcf131a988e384115ef0df3fa1159f`。这里的“上限”仅指 PCD header 声明容量，不虚构传感器/体素的理论最大点数。最终 `metric57final` 另用通用、幂等参数版脚本独立核验，未复用或改写该旧 PCD。
 
+## Issue I-6: R2 同链/重启测试必须使用真实同 key 与 claim epoch
+- **Status**: `completed`
+- **Priority**: high
+- **Depends On**: I-1, I-2
+- **Discovered By**: Review R2 / P-R2-01
+- **Description**:
+  - R1 新增连续 reset 与 C restart 用例中的旧 claim key 为 `{40,700}/{41,701}`，新 payload 为 `{40,701}`，旧 completion 实际不可能匹配新 payload，因此所述隔离证明无效。
+- **Acceptance Criteria Addressed**: AC-2, AC-5
+- **Test Requirements**:
+  - `rule` TR-I-6.1: 旧 claim 必须从真实 snapshot retry 队列取得精确 key；reset/restart 后以完全相同 `{stamp,sequence}` 输入新代际 payload，断言 queue generation 改变、新 payload 存活，再投递旧 claim 的迟到 terminal completion，新 payload 与新 claim 均不得被删除/失活。
+  - `rule` TR-I-6.2: C restart 用例必须真实触发 sequence+map generation 同时回退；新会话恢复到与旧 claim 相同 sequence 后执行同 key 检查。
+- **Completion Evidence (2026-12-12)**: 新增 test-only `payloadMatchesClaimForTest(key,generation)` 与 `claimFromBatch()`。连续 C reset×2→LIO reset 链现在由真实 `onSnapshot` 生成 `{40,700}` 旧 claim，LIO reset 后同 key、同 stamp/sequence 的新代际 snapshot 取得不同 queue generation；旧 completion 后 `payloadMatchesClaimForTest(new_claim)` 与 `isClaimActiveForTest(new_claim)` 均为 true。C restart 先让旧 seq=500/map=20 在途，再以 seq=1/map=1 同时回退触发 `c_sequence_restarts=1`，恢复 seq=2 后构造同 `{40,500}` 新代际 payload，旧 completion 同样不能删除新 payload。Release C-only `test_lio_reset_export` 通过。生产发布/完成逻辑未改，仅新增测试访问器。
+
+## Issue I-7: 尺度测试必须穿过真实前端初始化与 exporter 消息
+- **Status**: `completed`
+- **Priority**: medium
+- **Depends On**: I-3
+- **Discovered By**: Review R2 / P-R2-02
+- **Description**:
+  - 原 `SynchronizedMetricScaleLeavesPixelsInvariant` 只直接调用重投影函数并手工缩放 rho，不能证明 LIO 位姿/深度进入前端建点及实际导出消息的尺度一致性。
+- **Acceptance Criteria Addressed**: AC-7
+- **Test Requirements**:
+  - `rule` TR-I-7.1: 对 scale=0.5/2/7.5 使用同一合成平面与同步缩放的 LIO 平移/深度/图像 warp，经过真实 `MetricFrontend` 深度回调、建点、跟踪和 snapshot；至少 12 个跨尺度公共 ID 比较 rho、uv、世界点。
+  - `rule` TR-I-7.2: snapshot 经真实 exporter `processForTest`/history/代际/发布路径并由 ROS 订阅接收；检查实际 `VisualFactor` 的 point_w/ray/host_stamp/depth_source，验证 rho 反比缩放、世界点和 LIO 平移同比缩放、像素不变。
+- **Completion Evidence (2026-12-12)**: `testMetricScaleInitializationAndExport` 用固定相机和 5s 平面对三尺度运行真实前端，首帧 >10 点且第二帧至少 12 条真实 observations；深度范围固定 `[0.4,80] m`，不随 scale 放宽。每尺度创建独立 exporter、输入两帧真实 LIO history，`processForTest=kPublished` 且实际 ROS 消息至少 12 条；无 scan 时保留 C `metric_rho_valid`，消息 source 为 `metric_stereo`、`depth_valid=false`，不断言不存在的 rho 字段。按基线 s0=0.5 的 relative=s/s0 比较公共 landmark：`rho≈rho0/relative`、`p_w≈relative*p_w0`（容差 2e-4 rho 相对值、0.03*relative m）、uv/msg u/v 差 <0.08 px，且每尺度公共 ID>=12。曾因 warp 平面固定 5 m 与深度 5s 不一致导致 0 inliers，已修正为同步 5s；未放宽算法门限。
+
+## Issue I-8: 更正 cmf depth hit 的精确过滤阶段
+- **Status**: `completed`
+- **Priority**: low
+- **Depends On**: I-4
+- **Discovered By**: Review R2 / P-R2-03
+- **Description**:
+  - I-4/Post-R1 文案把 raw valid 与 cmf hit 的差额部分归因于后续参考/一致性过滤；源码显示 hit 在 `checkExternalMetricDepth` 后、光度参考评分前递增。
+- **Acceptance Criteria Addressed**: AC-7
+- **Test Requirements**:
+  - `rule` TR-I-8.1: 更正 52full/57final JSON、tasks、README；从原始 external CSV 分别统计 no-hit、valid、z>30、z<0.4、非有限/不可解析，并验证 `valid-rejected == cmf_hits` 的未解释差额为 0。
+- **Completion Evidence (2026-12-12)**: 分析器新增 `valid_z_under_0_4m/valid_z_nonfinite_or_unparsed/unexplained_valid_minus_cmf_hits` 和准确 `depth_scope`。57final：69,672 valid−81 z>30−0 其他=69,591 hits，未解释差额 0；52full：77,648−104=77,544，未解释差额 0。两 run 的 `depth_miss=dq-hit` 只表示未通过 external/范围门，不是最终建点数，也不包含后续 reference/export consistency 拒绝。
+
 ## Post-R1 最终完整回放：`CALIGN_metric57final`（2026-12-12）
 
 - **版本与构建**：R1 后 C `FactorSnapshot`/ID 耗尽/host 筛选与 exporter C-session restart 均包含在本次构建。C 安装 `c_final` 的 `libsuper_livo_visual_c.so` SHA256 `68537d56a81b27a335470695b158e15552bcd4b06a4b062263232911aab3b164`；C-only `vfa_final` 为 **Release** 隔离构建（不是工作区原始全方案构建，不包含 A/B 目标），exporter `e4919fb7877caa9c583c2fcd81adb609cba40c04e8cb2672f8c98dbc9e2adc2b`、adapter `7d9163f9e3a26235cfe84e9c85358eb100adb698cc19be88154181682d600d91`。磁盘上的 portable LIO ELF 为 `95840de2af4551b676092d87ed83a0a40901cc634dc3c9c1f4dd200bcc31abb4`，与 `metric52full` 的 `/proc` 哈希相同；但 `metric57final` 结束后才记录哈希，**没有本次 `/proc/<pid>/exe` 证据，故只能称候选/实际路径 ELF 哈希，不能声称运行时已权威核验**。manifest 的默认 overlay `bfd4cf…` 行同样不是本次实际进程证明。
 - **运行健康**：domain 158，同一 Retail bag 起点、`PLAY_SECONDS=300/RATE=0.5`、offset 0.1、`init_only`、rotation prior 100、`VC_LIO_METRIC=1`；完整 bag 自然播放，`play_rc=0`、`launch_wait_rc=0`，0 节点死亡、0 段错误、0 fatal、0 IMU loopback，`valid_for_parameter_comparison=true`。`final_overrides.yaml` 与 `metric52full` 的算法参数一致，仅输出路径及显式 `depth.lio_metric:true` 等清单差异；没有放宽 max age、匹配、内点或深度门限。
 - **导出/applied**：594 个 export 行均为 published、均有观测；380 applied + 12 stale。published 首末 946685438.299665–946685572.799966，span 134.500 s、最大 gap 1.700 s；applied 按 host stamp 首末 946685438.799310–946685572.799966，span 134.001 s、最大 gap 1.900 s；两者 >3 s/>10 s 均为 0。前/中/后 published 213/191/190，applied 149/117/114。export 汇总 observations=119,591、depth_hit=107,264、depth_miss=12,327；这些是发布快照的观测口径，不与建 host 的 `[cmf]` 查询混用。详见 `continuity_analysis.json`。
-- **跟踪/深度**：630 个 `[cmf]` 帧，594 帧 `ok>0`，pool=0 为 0、cand=0 仅 1，最长连续 track-fail 约 0.200 s；new points=19,925。325 个建 host 帧 `dq=233,982/dhit=69,591/dq-dhit=164,391`；external CSV 原始查询 233,982，valid=69,672、no_projection_hit=164,310、z>30m=81，剩余差额含后续参考/一致性过滤。map generation 1/2/3 为 559/41/30 帧，后两次均为 `persistent_visual_tracking_failure` 重建，首次恢复跟踪约 0.100 s。nodes.log 另有 3 次 image queue-drop（qsize 34/39/41），未造成 >3 s 导出/applied 断档，但不得写成“零丢帧”。`run_summary.json` 的 C tracking 汇总仍为 0，是其未解析当前 `[cmf]` 格式所致；跟踪结论来自 `analyze_metric_tracking.py` 生成的 `tracking_continuity.json`，不是该零值字段。
+- **跟踪/深度**：630 个 `[cmf]` 帧，594 帧 `ok>0`，pool=0 为 0、cand=0 仅 1，最长连续 track-fail 约 0.200 s；new points=19,925。325 个建 host 帧 `dq=233,982/dhit=69,591/dq-dhit=164,391`；external CSV 原始查询 233,982，valid=69,672、no_projection_hit=164,310、z>30m=81；`69,672-81=69,591`，z<0.4/非有限/不可解析均为 0，未解释差额为 0。`dhit` 是范围门后、光度参考评分前的计数，不含后续 reference/export consistency 拒绝。map generation 1/2/3 为 559/41/30 帧，后两次均为 `persistent_visual_tracking_failure` 重建，首次恢复跟踪约 0.100 s。nodes.log 另有 3 次 image queue-drop（qsize 34/39/41），未造成 >3 s 导出/applied 断档，但不得写成“零丢帧”。`run_summary.json` 的 C tracking 汇总仍为 0，是其未解析当前 `[cmf]` 格式所致；跟踪结论来自 `analyze_metric_tracking.py` 生成的 `tracking_continuity.json`，不是该零值字段。
 - **残差/轨迹边界**：380 accepted 的 before mean px 中位 3.813、p95 8.663、max 16.269，SSE after/before=0.9620；仅描述通过门控的非配对残差，不推断精度提升。post-visual 833 行、135.000 s、最大速度约 1.192 m/s、终点约 (-0.0223,0.0379,-0.0108) m；只作同 run 健康/连续性检查，不是 ATE、绝对精度或闭环证明。
 - **同 run PCD**：`CALIGN_post_colored.pcd` 独立 binary reload 与 header 容量校验通过。POINTS=WIDTH=2,333,730、HEIGHT=1，x/y/z float + rgb uint、各 count=1、point_step=16；声明容量/实际 payload=37,339,680 B，file bytes=37,339,866；XYZ finite=2,333,730/2,333,730，RGB nonblack=2,333,730/2,333,730；xyz 范围约 [-39.9652,-90.3354,-4.5392] 至 [56.2695,26.1445,17.1572]。SHA256 `5a20f63ebee950718d3ab7bbf32905074c3bf793a12d332d6f96fe7b70d24f7c`。证据：`pcd_validation.txt`、`pcd_capacity_validation.json`。
 - **无效诊断 run**：`CALIGN_metric56final` 误用 Debug 隔离构建（C 源未优化）并把 C 安装前缀误传给 `visual_c_overlay`（该参数应为 YAML 文件），导致严重队列积压、0 published、16 IMU loopback；虽进程未崩且生成 PCD，仍不是有效完整 LIVO 证据。它只保留为配置/性能诊断，不能替代 `metric57final`，也未覆盖任何旧 run。
