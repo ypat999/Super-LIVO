@@ -284,8 +284,8 @@ bag `test4_move_ros2`（sqlite3，图像偏移 −204701439.4937），`run_one.s
 | 端到端 `[Img->VisCloud]`（末段窗口） | avg 59.5 ms / max 402.3 | avg 102.6 ms / max 517.4 |
 | 总墙钟（含 5 s 预热 + 落盘） | 115 s | 113 s |
 
-两臂标定覆盖均生效：内参取 `config/camera_intrinsic.yaml`（1280×1024, fx=708.63），
-外参取 FAST-Calib `output/calib_result.txt`。端到端计时由 `super_livo_visual.timing` 门控，
+两臂标定覆盖均生效：内参取 `config/camera_intrinsic.yaml`（1280×1024, fx=711.61），
+外参取 `config/move_calib_1280.txt`（2026-12-15 联合标定）。端到端计时由 `super_livo_visual.timing` 门控，
 `run_one.sh` 已统一打开。
 
 ---

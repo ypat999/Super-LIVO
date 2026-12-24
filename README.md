@@ -413,23 +413,31 @@ Super-LIO 与 FAST-LIVO2-ROS2 为自有 fork：
 2. **无目标**：`direct_visual_lidar_calibration` —— 全自动直接视觉-雷达配准，无需标定板也无需初值。
 
 本机相机（海康 MV-CB013，1280×1024 全局快门）的实测内参与畸变归档在
-[config/camera_intrinsic.yaml](config/camera_intrinsic.yaml)；`qr_params.yaml` 与
-`config/move_fastcalib.yaml` 的内参均出自该文件。
+[config/camera_intrinsic.yaml](config/camera_intrinsic.yaml)；2×2 binning（640×512）
+模式见 [config/move_intrinsic_640.yaml](config/move_intrinsic_640.yaml)。
 
-**标定板法向退化修正（holefix，2026-11-13）**：`qr_params.yaml` 的 `board_normal`
-与雷达实测板面法向差 9.46°，导致孔心求解退化（四孔心偏离真实板面 24–90 mm）。修正为：
-真实板面 RANSAC 拟合（σ=4.08 mm）+ 孔心取前表面（+8 mm）+ ±1° 扇区最小半径取点 +
-重力消歧。复标定后四孔重投影 1.00/1.62 px（FAST-Calib 直出 1.26/2.17 px），
-新外参已写入 A/B 的 `*_move.yaml` 与 `config/move_fastcalib.yaml`：
+手持 move 的配置已统一收敛到 `config/`，按分辨率各一套：
+
+| 用途 | 1280×1024 全幅 | 640×512（2×2 binning） |
+| --- | --- | --- |
+| FAST-LIVO2 主参数 | [config/move_fl2.yaml](config/move_fl2.yaml) | 同左（与分辨率无关） |
+| FL2 相机黑板（parameter_blackboard） | [config/move_camera_1280.yaml](config/move_camera_1280.yaml) | [config/move_camera_640.yaml](config/move_camera_640.yaml) |
+| FAST-LIVO2 标定（内参+外参） | [config/move_calib_1280.txt](config/move_calib_1280.txt) | [config/move_calib_640.txt](config/move_calib_640.txt) |
+| OpenCV 内参（A/B/C/D） | `config/camera_intrinsic.yaml` | [config/move_intrinsic_640.yaml](config/move_intrinsic_640.yaml) |
+
+**统一标定（2026-12-15，shots02+03 联合 ML）**：内参为 2026-12-02 棋盘重标定
+（RMS 0.281 px）；LiDAR→Camera 外参已写入 A/B 的 `*_move.yaml`、
+`config/move_fl2.yaml` 与 `config/move_calib_1280.txt`：
 
 ```
-Rcl = [-0.016751, -0.999859, -0.001174,
-        0.458555, -0.006640, -0.888641,
-        0.888508, -0.015424,  0.458601]
-Pcl = [0.016642, -0.113077, -0.037398]
+Rcl = [-0.013742, -0.999894, 0.004880,
+        0.453009, -0.010577, -0.891443,
+        0.891400, -0.010040, 0.453106]
+Pcl = [-0.001403, -0.091819, -0.034896]
 ```
 
-远场（5–15 m）边缘距离场对两版外参不可分辨（差值 <1 px，本底 3–16 px），故以标定板残差最优为准。
+远场（5–15 m）边缘距离场对多版外参不可分辨（差值 <1 px，本底 3–16 px），
+故统一采用 2026-12-15 联合标定结果，以板面几何与像素重投影残差为准。
 细节见 [exp_records.md](experiments/exp_records.md)。
 
 ## 评测与工具

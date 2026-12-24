@@ -51,7 +51,7 @@ colcon build --packages-select super_livo_common pointcloud_colorizer \
 已按本机改过（未提交）：
 
 - `calib.camera_intrinsic_yaml` → `/home/ztl/git/sl_ws/Super-LIVO/config/camera_intrinsic.yaml`
-- `calib.fast_calib_result` → `/home/ztl/git/sl_ws/Super-LIVO/third_party/FAST-Calib-ROS2/output/calib_result.txt`
+- `calib.fast_calib_result` → `/home/ztl/git/sl_ws/Super-LIVO/config/move_calib_1280.txt`
 - `pcd.save_dir` → `/home/ztl/slam_data/output/move_a`
 - `img_time_offset: -204701439.380`（见 3.3）
 - `color.sync_max_offset: 0.1`
