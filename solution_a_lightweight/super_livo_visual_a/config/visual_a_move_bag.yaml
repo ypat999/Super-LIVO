@@ -45,25 +45,23 @@
           max_queue_latency: 0.5
         cam_width: 1280
         cam_height: 1024
-        cam_fx: 7.0863125924497740e+02
-        cam_fy: 7.0871513587278127e+02
-        cam_cx: 6.4449372682521789e+02
-        cam_cy: 4.9588359175254533e+02
-        cam_d: [5.4466418090825280e-02, -4.5147373415016401e-02,
-                8.5461102120314711e-06, 1.0486594840736336e-03]
+        cam_fx: 7.1160906671750000e+02
+        cam_fy: 7.1133517598050000e+02
+        cam_cx: 6.4643864786950000e+02
+        cam_cy: 4.9102115257440000e+02
+        cam_d: [4.9717086700000000e-02, -4.8341262900000000e-02,
+                -1.9732120000000000e-04, -1.3450570000000000e-04]
         # LiDAR -> Camera（p_cam = Rcl * P_lidar + Pcl）
-        # FAST-Calib 重标（all_ros2 + img_0120.png，本地标定参数，RMSE 7.9 mm）
-        # holefix：真实板面 RANSAC 法向 + 前表面 + 1° 扇区最小半径重解 4 孔心 → Kabsch，
-        # 四孔 3D 对应点 RMSE 3.2 mm（优于 FAST-Calib 直出的 7.9 mm）。2026-11-17 重写。
-        Rcl: [-0.017100, -0.999833, -0.006427,
-               0.482159, -0.002615, -0.876080,
-               0.875917, -0.018080,  0.482123]
-        Pcl: [0.027840, -0.172288, -0.047550]
-        # 标定源覆盖（各取所长，最高优先级）：intrinsic.yaml 提供内参+畸变、
-        # FAST-Calib 提供外参，读取成功则覆盖上面的 cam_*/Rcl/Pcl；留空或读取失败沿用本文件。
+        # 统一标定源：2026-12-15 FAST-Calib shots02+03 联合 ML。
+        Rcl: [-0.013742, -0.999894, 0.004880,
+               0.453009, -0.010577, -0.891443,
+               0.891400, -0.010040, 0.453106]
+        Pcl: [-0.001403, -0.091819, -0.034896]
+        # 标定源覆盖（最高优先级）：内参+畸变取 config/camera_intrinsic.yaml，
+        # 外参取 config/move_calib_1280.txt；读取失败才沿用上面的兜底值。
         calib:
           camera_intrinsic_yaml: "/home/ywj/git/Super-LIVO/config/camera_intrinsic.yaml"
-          fast_calib_result: "/home/ywj/git/Super-LIVO/third_party/FAST-Calib-ROS2/output/calib_result.txt"
+          fast_calib_result: "/home/ywj/git/Super-LIVO/config/move_calib_1280.txt"
         # 图像-雷达时钟偏移（t_lidar = t_img + offset）的初值。
         # 实时运行：clock_calib_en=true 时由"雷达 IMU 到达时间"一次性标定后冻结
         # （硬件 GPS/PPS 授时下偏移不漂移，无需 EMA 跟踪）；IMU 不可用时退回
