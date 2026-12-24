@@ -1,0 +1,17 @@
+/**:
+  ros__parameters:
+    # 手持 move 全幅模式（1280x1024）。FL2 从 parameter_blackboard 读取。
+    # 2026-12-02 棋盘重标定（8x6 内角点，0.08 m，27/28 图，RMS 0.281 px）。
+    cam_model: Pinhole
+    cam_width: 1280
+    cam_height: 1024
+    scale: 1.0
+    cam_fx: 711.6090667175000
+    cam_fy: 711.3351759805000
+    cam_cx: 646.4386478695000
+    cam_cy: 491.0211525744000
+    # FL2 的 PinholeCamera 只做针孔投影；真正去畸变由主参数 camera.dist_coeffs 完成。
+    cam_d0: 0.0497170867000000
+    cam_d1: -0.0483412629000000
+    cam_d2: -0.0001973212000000
+    cam_d3: -0.0001345057000000

@@ -1,5 +1,15 @@
 /**:
   ros__parameters:
+    # 手持 move 平台：MID-360 + 海康 MV-CB013（全局快门）FAST-LIVO2 主参数。
+    # 本文件只放与分辨率无关的 FL2 参数；相机内参按录制模式分别取
+    #   config/move_camera_1280.yaml（全幅 1280x1024）
+    #   config/move_camera_640.yaml （2x2 binning 640x512）
+    # 经 parameter_blackboard 加载（LIVMapper.cpp: loadFromRosNs）。
+    #
+    # 标定统一来源（2026-12-15 shots02+03 联合 ML）：
+    #   config/move_calib_1280.txt / config/move_calib_640.txt
+    # 内参+畸变同时归档在 config/camera_intrinsic.yaml（1280）与
+    # config/move_intrinsic_640.yaml（640）。
     common:
       img_topic: "/left_camera/image"
       lid_topic: "/livox/lidar"
@@ -10,45 +20,28 @@
       livox_msg_type: "livox_ros_driver2"
 
     extrin_calib:
-      # FAST-Calib (FAST-Calib-ROS2, all_ros2_pc2 + img_0120.png, RMSE 7.9 mm)
-      # 语义 p_cam = Rcl * p_lidar + Pcl
-      # 2026-11-17 重标：holefix 链重写（板面 RANSAC + 前表面 + 1°扇区最小半径
-      # 重解 4 孔心 → Kabsch），四孔 3D 对应点 RMSE 3.2 mm（优于直出 7.9 mm）。
-      Rcl: [-0.017100, -0.999833, -0.006427,
-             0.482159, -0.002615, -0.876080,
-             0.875917, -0.018080,  0.482123]
-      Pcl: [0.027840, -0.172288, -0.047550]
+      # IMU -> LiDAR（MID360 内置 IMU 出厂外参）
       extrinsic_T: [0.011, 0.02329, -0.04412]
       extrinsic_R: [1.0, 0.0, 0.0,
                     0.0, 1.0, 0.0,
                     0.0, 0.0, 1.0]
-
-    camera:
-      # vikit 的 PinholeCamera 只做针孔投影，不使用 cam_d0..d3；而 FAST-Calib
-      # 求 Rcl/Pcl 时是先把图像去畸变（cv::undistort）、再用纯针孔 K 投影。
-      # 因此图像入 VIO 前必须按同一套畸变模型去畸变，否则投影位置与原始畸变图
-      # 不一致（全场中位 6 px、最大 11 px 偏移），表现为标定板中心尚可、墙面与
-      # 门框边缘明显着色错位。
-      undistort_en: true
-      dist_coeffs: [0.054466418090825280, -0.045147373415016401,
-                    0.0000085461102120314711, 0.0010486594840736336]
+      # LiDAR -> Camera：p_cam = Rcl * p_lidar + Pcl
+      # 2026-12-15 FAST-Calib shots02+03 联合 ML（板面 + 像素重投影）。
+      Rcl: [-0.013742, -0.999894, 0.004880,
+             0.453009, -0.010577, -0.891443,
+             0.891400, -0.010040, 0.453106]
+      Pcl: [-0.001403, -0.091819, -0.034896]
 
     time_offset:
-      # IMU 与雷达同一设备时钟；+0.104 s 是雷达 header=扫描起始 vs IMU=即时 的语义差，不补偿。
+      # IMU 与雷达同设备时钟；雷达 header=扫描起始与 IMU 即时采样相差 ~0.104 s，不补偿。
       imu_time_offset: 0.0
-      # 两路时钟基准不同：图像 header 用主机时钟，IMU/雷达 header 用设备时钟。
-      # 用 IMU（header=采样瞬时，无累积延迟）标定设备-主机差：
-      #   move.bag: median(rec - hdr_imu) = 204262818.9974
-      #   all.bag : median(rec - hdr_imu) = 204262819.0116
-      # 雷达的 rec-hdr 比 IMU 大 ~0.104 s，是 header=扫描起始造成的延迟，不能用来定偏移。
+      # 图像 header 用主机钟、IMU/雷达用设备钟，须按 bag 实测覆盖。
+      # move_ros2 默认值（median(rec - hdr_imu) = 204262818.9974 s）：
       img_time_offset: -204262818.9974
       exposure_time_init: 0.0
 
     rolling_shutter:
-      # 相机为 MV-CB013-A0UC-S：1/2" CMOS 全局快门，1280x1024，4.8um 像元。
-      # 全局快门整帧同时曝光，不存在自上而下的逐行读出时差；若仍按 11.01 ms
-      # 行读出时间给每个特征点加时间位移，等于向 VIO 注入与像点高度相关的假运动。
-      # 因此必须关闭 RS 补偿与 td 在线估计。
+      # MV-CB013 为全局快门：整帧同时曝光，禁止逐行读出补偿与 td 在线估计。
       enable: false
       tr_readout: 0.0
       anchor_factor: 0.5
@@ -59,6 +52,14 @@
       td_lambda: 100.0
       td_min_jac_sq: 1.0
 
+    camera:
+      # 入 VIO 前先按 FAST-Calib 同一套 K/D 去畸变，再用纯针孔投影。
+      # 2026-12-02 棋盘重标定（8x6 内角点，0.08 m，27/28 图，RMS 0.281 px）。
+      # 2x2 binning 只改变焦距/主点（除以 2），畸变系数不变。
+      undistort_en: true
+      dist_coeffs: [0.0497170867, -0.0483412629,
+                    -0.0001973212, -0.0001345057]
+
     preprocess:
       point_filter_num: 1
       filter_size_surf: 0.1
@@ -68,6 +69,7 @@
 
     vio:
       max_iterations: 5
+      # 默认 100；放宽到 1000 会让无效匹配进入 EKF，仅用于专项诊断。
       outlier_threshold: 100
       img_point_cov: 100
       patch_size: 8
