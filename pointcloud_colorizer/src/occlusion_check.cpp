@@ -80,7 +80,12 @@ bool OcclusionChecker::isDepthEdge(const ProjectionResult& projection) const {
   if (!has_data || max_depth <= 0.0F || min_depth <= 0.0F) {
     return false;
   }
-  return (max_depth - min_depth) > static_cast<float>(options_.edge_threshold);
+  const float threshold = static_cast<float>(options_.edge_threshold);
+  if (options_.edge_reject_far_only) {
+    const float depth = depth_buffer_.at<float>(v, u);
+    return std::isfinite(depth) && depth > min_depth + threshold;
+  }
+  return (max_depth - min_depth) > threshold;
 }
 
 const OcclusionChecker::Options& OcclusionChecker::options() const { return options_; }
