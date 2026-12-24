@@ -281,3 +281,8 @@ symlink_install_manifest.txt
 wsl.txt
 *.bak_*
 tempCodeRunnerFile.py
+.tools/
+
+# 本地工作树与分析产物（体积大，不入库）
+.worktrees/
+solution_d_fastlivo2/analysis/
