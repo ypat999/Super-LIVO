@@ -1,0 +1,24 @@
+# Fill only with real vehicle measurements. null means not measured and blocks stage E.
+# Coordinate convention and measurement method must be recorded with each value.
+vehicle:
+  brand_model: BMW F35
+  wheelbase_mm: null
+  overall_length_mm: null
+  overall_width_mm: null
+  overall_height_mm: null
+  measurement_date: null
+  measurement_method: null
+
+# Required before millimetre calibration of the first door.
+front_door_xplus:
+  width_mm: null
+  height_mm: null
+  diagonal_mm: null
+  landmark_names: null
+  measurement_error_mm: null
+
+orientation:
+  x_positive_side: UNKNOWN  # LEFT, RIGHT or UNKNOWN
+  y_positive_direction: UNKNOWN  # FRONT, REAR or UNKNOWN
+  confirmed_by: null
+  confirmation_date: null
