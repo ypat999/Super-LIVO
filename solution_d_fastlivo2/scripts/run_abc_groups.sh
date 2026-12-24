@@ -16,8 +16,8 @@ case "$SEQ" in
     C_CFG=${C_CFG:-$ROOT/solution_c_high_precision_vio/super_livo_visual_c/config/visual_c_params.yaml}
     C_OVERLAY=${C_OVERLAY:-$SOL/config/visual_c_move_overrides.yaml}
     VISUAL_OFFSET=${VISUAL_IMG_TIME_OFFSET:--205899321.3040}
-    INTRINSIC_CFG=${INTRINSIC_CFG:-$SOL/config/visual_move_calib.yaml}
-    FAST_CALIB_CFG=${FAST_CALIB_CFG:-$SOL/config/visual_move_fastcalib.txt}
+    INTRINSIC_CFG=${INTRINSIC_CFG:-$ROOT/config/camera_intrinsic.yaml}
+    FAST_CALIB_CFG=${FAST_CALIB_CFG:-$ROOT/config/move_calib_1280.txt}
     ;;
   retail)
     BAG=${BAG:-/home/ywj/slam_data/livo_bag/retail/retail Street_2022-03-10.bag}

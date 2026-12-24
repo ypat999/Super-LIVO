@@ -132,4 +132,4 @@
     # are loaded from the unchanged A/B/C YAML via compose.launch.py.
     calib:
       camera_intrinsic_yaml: "/home/ywj/git/Super-LIVO/config/camera_intrinsic.yaml"
-      fast_calib_result: "/home/ywj/git/Super-LIVO/third_party/FAST-Calib-ROS2/output/calib_result.txt"
+      fast_calib_result: "/home/ywj/git/Super-LIVO/config/move_calib_1280.txt"
