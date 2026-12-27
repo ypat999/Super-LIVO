@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # bag_record 一键部署
-# 用法: ./install.sh [录制时长秒，默认 120]
+# 用法: ./install.sh [最长录制时长秒，默认 0=不限时，仅 IMU 运动后静止停止]
 # 需要 sudo 权限
 set -eo pipefail
 
-DURATION="${1:-120}"
+DURATION="${1:-0}"
+IMU_STATIC_SEC="${2:-10}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SERVICE="/etc/systemd/system/bag_record.service"
 DAEMON_SERVICE="/etc/systemd/system/ros2-daemon.service"
@@ -21,7 +22,12 @@ HOME_DIR="$(eval echo ~$RUN_USER)"
 echo "=== 部署 bag_record 服务 ==="
 echo "  用户   : $RUN_USER"
 echo "  HOME   : $HOME_DIR"
-echo "  时长   : ${DURATION}s"
+if [[ "$DURATION" -gt 0 ]]; then
+  echo "  时长   : 最长 ${DURATION}s"
+else
+  echo "  时长   : 不限时"
+fi
+echo "  静止停止: IMU 运动后连续静止 ${IMU_STATIC_SEC}s"
 echo "  脚本目录: $SCRIPT_DIR"
 echo ""
 
@@ -74,7 +80,7 @@ sudo systemctl enable --now ros2-daemon.service
 echo "[4/5] 生成 $SERVICE"
 cat << EOF | sudo tee "$SERVICE" > /dev/null
 [Unit]
-Description=ROS2 Bag Record Service (${DURATION}s, timestamped)
+Description=ROS2 Bag Record Service (IMU static stop, timestamped)
 # 注意：不要依赖 network-online.target —— 若系统里 networkd-wait-online
 # 与 NM 并存且 networkd 无接口，会把整条启动链卡死几分钟
 [Service]
@@ -86,7 +92,7 @@ Environment=ROS_DOMAIN_ID=13
 # 与手动验证的录制流程一致，允许相机 SCHED_FIFO 50；无权限时脚本会自动降级。
 LimitRTPRIO=50
 
-ExecStart=${SCRIPT_DIR}/bag_record_service.sh ${DURATION}
+ExecStart=${SCRIPT_DIR}/bag_record_service.sh ${DURATION} ${IMU_STATIC_SEC}
 
 Restart=on-failure
 RestartSec=5

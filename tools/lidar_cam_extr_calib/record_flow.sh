@@ -19,6 +19,7 @@
 #   ./record_flow.sh test --ae-target 128        # 软件AE目标灰度（默认 128）
 #   ./record_flow.sh test --binning 1            # 临时恢复全幅；默认 2x2 -> 640x512
 #   ./record_flow.sh test1 -d 0                  # 不限时，自己按 Ctrl+C 结束（会优雅收尾）
+#   ./record_flow.sh test --imu-static 10        # 检测到运动后再连续静止 10s 自动停止录制
 #
 # 同步/帧内分析默认行为：
 #   * 只录 /left_camera/image /livox/lidar /livox/imu（-a 恢复全部话题）
@@ -40,6 +41,7 @@ mkdir -p "$LOG_DIR" "$BAG_DIR"
 # ========== 默认参数 ==========
 NAME=""
 DURATION=30
+IMU_STATIC_SEC=0
 TOPICS=()
 # 同步分析默认只录关键话题；-a/--all-topics 可恢复全量录制
 RECORD_ALL=false
@@ -56,6 +58,7 @@ CAM_AE_MODE=software
 CAM_AE_TARGET=128.0
 CAM_BINNING=2
 REC_PID=""
+IMU_WATCH_PID=""
 INTERRUPTED=false
 
 # ========== 环境 ==========
@@ -77,6 +80,7 @@ ROS2_DAEMONS_BEFORE="$(ros2_daemon_pids)"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -d|--duration) DURATION="$2"; shift 2 ;;
+    --imu-static) IMU_STATIC_SEC="$2"; shift 2 ;;
     -t|--topic)
       # 收集多个 -t 参数作为话题列表；一旦显式指定任何 -t，就不再用默认话题
       RECORD_ALL=false
@@ -93,7 +97,7 @@ while [[ $# -gt 0 ]]; do
     --no-camera) CAMERA=false;      shift ;;
     --no-livox)  LIVOX=false;       shift ;;
     -h|--help)
-      sed -n '8,22p' "$0"
+      sed -n '8,23p' "$0"
       exit 0 ;;
     -*) echo "未知参数: $1（-h 查看帮助）"; exit 1 ;;
     *)  NAME="$1"; shift ;;
@@ -106,6 +110,7 @@ if [[ "$RECORD_ALL" == "false" && ${#TOPICS[@]} -eq 0 ]]; then
 fi
 
 [[ -z "$NAME" ]] && { echo "缺少录制名，例如: ./record_flow.sh test"; exit 1; }
+[[ "$IMU_STATIC_SEC" =~ ^[0-9]+$ ]] || { echo "错误: --imu-static 需为非负整数秒"; exit 1; }
 
 OUT_BAG="$BAG_DIR/${NAME}"
 [[ -e "$OUT_BAG" ]] && { echo "错误: $OUT_BAG 已存在，请先删除或换名"; exit 1; }
@@ -119,6 +124,11 @@ OUT_BAG="$BAG_DIR/${NAME}"
 # ========== 退出清理 ==========
 # ros2 bag record 只认 SIGINT 收尾（刷缓存 + 写 metadata.yaml），不能直接 pkill
 cleanup() {
+  if [[ -n "$IMU_WATCH_PID" ]] && kill -0 "$IMU_WATCH_PID" 2>/dev/null; then
+    kill "$IMU_WATCH_PID" 2>/dev/null || true
+    wait "$IMU_WATCH_PID" 2>/dev/null || true
+  fi
+  IMU_WATCH_PID=""
   if [[ -n "$REC_PID" ]] && kill -0 "$REC_PID" 2>/dev/null; then
     kill -INT "$REC_PID" 2>/dev/null || true
     # 必须等它把缓存刷完、写完 metadata.yaml；被信号打断就重试，不能改成 SIGTERM
@@ -162,6 +172,9 @@ if [[ "$DURATION" -gt 0 ]]; then
   echo "  时长     : ${DURATION}s（可随时 Ctrl+C 提前结束）"
 else
   echo "  时长     : 不限时（Ctrl+C 结束）"
+fi
+if [[ "$IMU_STATIC_SEC" -gt 0 ]]; then
+  echo "  静止停止 : IMU 先检测到运动，再连续静止 ${IMU_STATIC_SEC}s 自动停止"
 fi
 echo "  输出     : $OUT_BAG (ros2 bag 目录)"
 echo "  相机     : $([[ $CAMERA == true ]] && echo 启 || echo 不启) $([[ $CAMERA == true ]] && [[ $USE_TRIGGER == true ]] && echo "(Line2硬件触发)" || echo "") binning=${CAM_BINNING} 曝光=${CAM_EXPOSURE_US}us AE=${CAM_AE_MODE}"
@@ -384,10 +397,38 @@ if [[ "$REC_READY" != true && "$INTERRUPTED" != true ]]; then
   exit 1
 fi
 
-# 录制计时：从进入 Recording 后开始；-d 0 表示不限时，只等 Ctrl+C
+# IMU 静止检测：进入 Recording 后才开始计时，连续静止达到阈值则优雅停止
+IMU_WATCH_LOG="$LOG_DIR/imu_watch_${NAME}.log"
+if [[ "$IMU_STATIC_SEC" -gt 0 ]]; then
+  python3 "$ROOT/imu_static_watch.py" \
+    --topic /livox/imu \
+    --static-sec "$IMU_STATIC_SEC" \
+    > "$IMU_WATCH_LOG" 2>&1 &
+  IMU_WATCH_PID=$!
+  echo "  IMU 静止检测已启动：连续静止 ${IMU_STATIC_SEC}s 自动停止（日志 $IMU_WATCH_LOG）"
+fi
+
+# 录制计时：从进入 Recording 后开始；-d 0 表示不限时，只等静止停止 / Ctrl+C
+STOP_REASON=""
 ELAPSED=0
 while [[ "$INTERRUPTED" != true ]]; do
   if [[ "$DURATION" -gt 0 ]] && (( ELAPSED >= DURATION )); then
+    STOP_REASON="duration"
+    break
+  fi
+  if [[ -n "$IMU_WATCH_PID" ]] && ! kill -0 "$IMU_WATCH_PID" 2>/dev/null; then
+    set +e
+    wait "$IMU_WATCH_PID"
+    IMU_WATCH_RC=$?
+    set -e
+    IMU_WATCH_PID=""
+    if [[ $IMU_WATCH_RC -eq 0 ]]; then
+      STOP_REASON="imu_static"
+      break
+    fi
+    echo "  [错误] IMU 静止检测异常退出 (rc=$IMU_WATCH_RC)，停止录制："
+    tail -5 "$IMU_WATCH_LOG" 2>/dev/null | sed 's/^/    /' || true
+    STOP_REASON="imu_watch_error"
     break
   fi
   sleep 1 || true
@@ -399,7 +440,11 @@ if [[ "$INTERRUPTED" == true ]]; then
   # 这里绝不能再补发信号，否则可能打断收尾（再按 Ctrl+C 也一样）
   echo "  [Ctrl+C] 提前结束，等待 recorder 刷缓存并写 metadata.yaml（请等待优雅退出）..."
 else
-  # 到点正常结束
+  if [[ "$STOP_REASON" == "imu_static" ]]; then
+    echo "  [IMU] 检测到运动后连续静止 ${IMU_STATIC_SEC}s，停止录制并等待 recorder 优雅收尾..."
+  elif [[ "$STOP_REASON" == "imu_watch_error" ]]; then
+    echo "  [警告] IMU 静止检测异常，提前停止录制并等待 recorder 优雅收尾..."
+  fi
   kill -INT "$REC_PID" 2>/dev/null || true
 fi
 

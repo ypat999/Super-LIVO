@@ -8,7 +8,7 @@
 # ---- 下面是 install.sh 生成后的最终内容示例 ----
 #
 # [Unit]
-# Description=ROS2 Bag Record Service (120s, timestamped)
+# Description=ROS2 Bag Record Service (IMU static stop, timestamped)
 # 注意：不要依赖 network-online.target（networkd-wait-online 无接口时会卡死启动链）
 # After=network-online.target
 # Wants=network-online.target
@@ -20,7 +20,7 @@
 # Environment=HOME=/home/{{USER}}
 # Environment=ROS_DOMAIN_ID=13
 #
-# ExecStart={{DIR}}/bag_record_service.sh 120
+# ExecStart={{DIR}}/bag_record_service.sh 0 10
 #
 # Restart=on-failure
 # RestartSec=5

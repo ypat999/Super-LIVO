@@ -12,8 +12,18 @@ LOG_DIR="${SCRIPT_DIR}/FAST-Calib/output/logs"
 mkdir -p "$LOG_DIR"
 
 NAME="$(date +%Y%m%d_%H%M%S)"
-DURATION="${1:-120}"
+# 0 = 不限制录制时长，仅由 IMU 运动后连续静止停止（或手动停止）
+DURATION="${1:-0}"
+# IMU 运动后连续静止达到该秒数自动停止录制（0 = 关闭，只按最长时长停止）
+IMU_STATIC_SEC="${2:-10}"
 REC_LOG="${LOG_DIR}/record_${NAME}.log"
+
+# LED 状态反馈：heartbeat=未录制/等待，常亮=正在录制
+led_set() {
+  if ! sudo -n /usr/local/bin/led-ctl work "$1" 2>/dev/null; then
+    echo "  [LED] 警告: 设置 work $1 失败（检查 /etc/sudoers.d/ztl-led）"
+  fi
+}
 
 # 防并发：同一时间只允许一个录制实例
 exec 9>"${LOG_DIR}/.bag_record.lock"
@@ -25,22 +35,28 @@ fi
 # 清理：杀 watchdog + 恢复 LED
 cleanup_led() {
   [[ -n "${WATCHDOG_PID:-}" ]] && kill "$WATCHDOG_PID" 2>/dev/null || true
-  sudo /usr/local/bin/led-ctl work heartbeat 2>/dev/null || true
+  led_set heartbeat
 }
 trap cleanup_led EXIT INT TERM
 
+if [[ "$DURATION" -gt 0 ]]; then
+  DURATION_DESC="最长${DURATION}s"
+else
+  DURATION_DESC="不限时"
+fi
+
 echo "=================================================="
-echo "  bag_record 启动 $(date +%Y-%m-%d_%H-%M-%S)  dir=$NAME  ${DURATION}s"
+echo "  bag_record 启动 $(date +%Y-%m-%d_%H-%M-%S)  dir=$NAME  ${DURATION_DESC} / IMU运动后静止${IMU_STATIC_SEC}s停止"
 echo "=================================================="
 
 # ---- 复位 LED：清除上次异常退出残留的常亮 ----
-sudo /usr/local/bin/led-ctl work heartbeat 2>/dev/null || true
+led_set heartbeat
 
 # ---- watchdog：等 ros2 bag 真正进入 Recording 才亮灯 ----
 (
   for _ in $(seq 1 120); do
     if grep -q "Recording\.\.\." "$REC_LOG" 2>/dev/null; then
-      sudo /usr/local/bin/led-ctl work on 2>/dev/null || true
+      led_set on
       echo "  [LED] work ON — bag 已开始 Recording"
       exit 0
     fi
@@ -52,7 +68,7 @@ WATCHDOG_PID=$!
 
 # ---- 执行录制 ----
 set +e
-"$RECORD_SCRIPT" "$NAME" -d "$DURATION"
+"$RECORD_SCRIPT" "$NAME" -d "$DURATION" --imu-static "$IMU_STATIC_SEC"
 REC_EXIT=$?
 # 130 = Ctrl+C / systemctl stop 有意中断，不算失败
 [[ "$REC_EXIT" == "130" || "$REC_EXIT" == "143" ]] && REC_EXIT=0
