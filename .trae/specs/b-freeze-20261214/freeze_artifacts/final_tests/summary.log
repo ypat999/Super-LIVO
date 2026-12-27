@@ -1,0 +1,10 @@
+test_diagnostic_point_recorder PASS
+test_state_stage_recorder PASS
+test_vio_match PASS
+test_split_types PASS
+python 23 tests PASS
+test_diagnostic_point_recorder PASS
+test_state_stage_recorder PASS
+test_vio_match PASS
+test_split_types PASS
+python 25 tests PASS

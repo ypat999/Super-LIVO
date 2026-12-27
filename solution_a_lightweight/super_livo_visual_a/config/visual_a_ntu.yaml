@@ -37,6 +37,11 @@
         # 官方对 NTU 用 img_time_offset=0.0、lidar_time_offset=-0.1（后者属 LIO 侧）。
         # 先取 0，若着色/约束出现系统性错位再按 offset 扫描法重定。
         img_time_offset: 0.0
+        clock_calib_en: false
+        image.max_age_sec: 0.0
+        runtime.mode: production
+        runtime.cpu_set: ""
+        debug.enable: false
 
         # ---- 前端（灰度图，特征阈值先沿用默认）----
         klt.max_features: 150
@@ -76,7 +81,8 @@
         gate.high_degeneracy: 0.7
 
         # ---- 视觉更新 ----
-        update.enable: true
+        update.enable: false
+        update.reinject: false
         update.max_dx_norm: 0.5
         update.prior_rot_sigma: 0.02
         update.prior_pos_sigma: 0.05

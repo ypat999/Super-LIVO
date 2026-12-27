@@ -16,14 +16,29 @@
 # ============================================================================
 # 注意：不要开 `set -u`，ROS 的 setup.bash 里有未定义变量引用，会直接退出。
 
-ROOT=/home/ztl/git/sl_ws/Super-LIVO
+FASTLIVO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$FASTLIVO/../.." && pwd)"
 SOL="$ROOT/solution_d_fastlivo2"
-FASTLIVO="$ROOT/third_party/FAST-LIVO2-ROS2"
-LIVOX=/home/ztl/PointPanoramaTex/livox_driver2
-HIK_CPP=/home/ztl/git/sl_ws/install_hik/hik_camera_cpp/lib/hik_camera_cpp/hik_camera_publisher
+HIK_CPP=${HIK_CPP:-}
+if [ -z "$HIK_CPP" ]; then
+  for candidate in \
+    "$ROOT/install_hik/hik_camera_cpp/lib/hik_camera_cpp/hik_camera_publisher" \
+    "$HOME/git/sl_ws/install_hik/hik_camera_cpp/lib/hik_camera_cpp/hik_camera_publisher"; do
+    if [ -x "$candidate" ]; then HIK_CPP="$candidate"; break; fi
+  done
+fi
+LIVOX_SETUP=${LIVOX_SETUP:-}
+if [ -z "$LIVOX_SETUP" ]; then
+  for candidate in \
+    "$HOME/fastlivo2_ws/install/setup.bash" \
+    "$HOME/PointPanoramaTex/livox_driver2/install/setup.bash" \
+    "$ROOT/third_party/livox_ros_driver2/install/setup.bash"; do
+    if [ -f "$candidate" ]; then LIVOX_SETUP="$candidate"; break; fi
+  done
+fi
 
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-93}
-OUT=${1:-/home/ztl/slam_data/output/live_d_$(date +%m%d_%H%M%S)}
+OUT=${1:-${OUT_ROOT:-$HOME/slam_data/output}/live_d_$(date +%m%d_%H%M%S)}
 
 # pgrep -x 不可用：comm 截断到 15 字符（fastlivo_mappi），用 -f 精确匹配
 if pgrep -f '[f]astlivo_mapping' >/dev/null; then
@@ -40,7 +55,7 @@ LOG="$OUT/app.log"
 : > "$LOG"
 
 source /opt/ros/humble/setup.bash
-source "$LIVOX/install/setup.bash"
+if [ -n "$LIVOX_SETUP" ]; then source "$LIVOX_SETUP"; fi
 source "$SOL/ws/install/setup.bash"
 
 # vikit_common（plain CMake）装在 .deps/vikit，需要手动加库路径
@@ -49,7 +64,11 @@ export LD_LIBRARY_PATH="$SOL/.deps/vikit/lib:${LD_LIBRARY_PATH}"
 # ---- 传感器（已在跑就复用；不在则后台拉起） ----
 start_livox() {
   echo "[start] Livox MID360 驱动 -> /tmp/livox_mid360.log"
-  ( cd "$LIVOX" && nohup ros2 launch livox_ros_driver2 msg_MID360_launch.py \
+  if [ -z "$LIVOX_SETUP" ]; then
+    echo "[err ] 未找到 Livox 工作区，请设置 LIVOX_SETUP=/path/to/livox_ws/install/setup.bash"
+    exit 1
+  fi
+  ( cd "$(dirname "$LIVOX_SETUP")/.." && nohup ros2 launch livox_ros_driver2 msg_MID360_launch.py \
       > /tmp/livox_mid360.log 2>&1 & )
 }
 start_hik() {

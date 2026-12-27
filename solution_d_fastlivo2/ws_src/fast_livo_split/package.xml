@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>fast_livo_split</name>
+  <version>0.1.0</version>
+  <description>Interfaces, adapters and split nodes for FAST-LIVO2 composition.</description>
+  <maintainer email="ywj@example.com">Super-LIVO</maintainer>
+  <license>BSD</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>pcl_conversions</depend>
+  <depend>fast_livo_split_msgs</depend>
+  <build_depend>libpcl-all-dev</build_depend>
+  <build_depend>eigen</build_depend>
+  <test_depend>ament_lint_auto</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

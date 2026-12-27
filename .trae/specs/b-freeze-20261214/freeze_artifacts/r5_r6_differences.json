@@ -1,0 +1,129 @@
+{
+  "current_head_differs_from_r6_head": true,
+  "head_note": "HEAD may have advanced through external/parallel work; r6_source_baseline.patch is relative to the archived r6 head.",
+  "r6_key_sources_current_match": {
+    "solution_d_fastlivo2/scripts/fl2_experiment.py": {
+      "expected_at_r6": "7c9779a19ae6cc2af3c19a370bf7230af4bde77cf1f818731f34b0fd178fa2e5",
+      "current": "7c9779a19ae6cc2af3c19a370bf7230af4bde77cf1f818731f34b0fd178fa2e5",
+      "match": true
+    },
+    "solution_d_fastlivo2/scripts/record_trajectory.py": {
+      "expected_at_r6": "933636b19ae59dd87a041603c8f2cf839cb10e6ea971e381defd5f942c4f0004",
+      "current": "933636b19ae59dd87a041603c8f2cf839cb10e6ea971e381defd5f942c4f0004",
+      "match": true
+    },
+    "solution_d_fastlivo2/scripts/trajectory_accuracy.py": {
+      "expected_at_r6": "1b9fbc35ffa7e7a977ccc659c38b8373c8ee6a60544c36c7800f0ddb266aeff3",
+      "current": "1b9fbc35ffa7e7a977ccc659c38b8373c8ee6a60544c36c7800f0ddb266aeff3",
+      "match": true
+    },
+    "solution_d_fastlivo2/launch/compose.launch.py": {
+      "expected_at_r6": "f403491f958ad74a796ddad1d2fbbe3e86c34a0308b39833fa81cc31994965d3",
+      "current": "f403491f958ad74a796ddad1d2fbbe3e86c34a0308b39833fa81cc31994965d3",
+      "match": true
+    },
+    "solution_d_fastlivo2/config/replay_qos.yaml": {
+      "expected_at_r6": "06cc4d5cd150468c3206872d7e0e469a06c10d9a0a87eb7e693c163bbacc84db",
+      "current": "06cc4d5cd150468c3206872d7e0e469a06c10d9a0a87eb7e693c163bbacc84db",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/factor_adapter.hpp": {
+      "expected_at_r6": "736809d7a729430f62f6bfdc5266194595b474de697e2c4491ea9223502df324",
+      "current": "736809d7a729430f62f6bfdc5266194595b474de697e2c4491ea9223502df324",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp": {
+      "expected_at_r6": "07b5b7384ae13b1573d2043751afe57880450ce376f9e6deb02afdc633c366d6",
+      "current": "07b5b7384ae13b1573d2043751afe57880450ce376f9e6deb02afdc633c366d6",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp": {
+      "expected_at_r6": "8ebf0ba31faf6e8a97a7b1490bff0f14225676ed9a35034879ed3a30d741bd7f",
+      "current": "8ebf0ba31faf6e8a97a7b1490bff0f14225676ed9a35034879ed3a30d741bd7f",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_parity_codec.hpp": {
+      "expected_at_r6": "028e2572b9e31bbab7aa66aca39a932a1b9678ebbb647cbfb32cb7e26cbb1fbf",
+      "current": "028e2572b9e31bbab7aa66aca39a932a1b9678ebbb647cbfb32cb7e26cbb1fbf",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_parity_codec.cpp": {
+      "expected_at_r6": "488999efc5217af12288f07a2f36490689b638ff69c44b5bfe557bfd5e4b4f11",
+      "current": "488999efc5217af12288f07a2f36490689b638ff69c44b5bfe557bfd5e4b4f11",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/CMakeLists.txt": {
+      "expected_at_r6": "51459f35bd3e5637a8327fb820dbb9147e767f36787f98d78fb41d777dad156c",
+      "current": "51459f35bd3e5637a8327fb820dbb9147e767f36787f98d78fb41d777dad156c",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/srv/ProcessVioFrame.srv": {
+      "expected_at_r6": "39aa3c84d8a0dc1b97f389dcbb6e45cb10dc583e0a26c6e6399cf6d111849115",
+      "current": "39aa3c84d8a0dc1b97f389dcbb6e45cb10dc583e0a26c6e6399cf6d111849115",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VioParityVoxel.msg": {
+      "expected_at_r6": "d96a5d45ed87e3c97e30a9cf964f2f825d95bd8929d774ab173f18aabd6f3593",
+      "current": "d96a5d45ed87e3c97e30a9cf964f2f825d95bd8929d774ab173f18aabd6f3593",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/src/image_time_relay.cpp": {
+      "expected_at_r6": "19e5f3cb6eb1dea4ceef65939595408232cdc144c2488c6c28e4c4cd707a5366",
+      "current": "19e5f3cb6eb1dea4ceef65939595408232cdc144c2488c6c28e4c4cd707a5366",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_split_types.cpp": {
+      "expected_at_r6": "0e0991b141e76aaed116be26ebcf8cb7634001484bae8f4f062ab6bf09280112",
+      "current": "0e0991b141e76aaed116be26ebcf8cb7634001484bae8f4f062ab6bf09280112",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/snapshot_retry.cpp": {
+      "expected_at_r6": "ff3bc2f3328f75564913ea46991ab3b310819fac7a84e63322cb2601741114c6",
+      "current": "ff3bc2f3328f75564913ea46991ab3b310819fac7a84e63322cb2601741114c6",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/snapshot_retry.hpp": {
+      "expected_at_r6": "f3c260ef5d899b7e4da66bb593adf16d2c7f9edb12fb5f4fe8fdf998f06010ea",
+      "current": "f3c260ef5d899b7e4da66bb593adf16d2c7f9edb12fb5f4fe8fdf998f06010ea",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp": {
+      "expected_at_r6": "64310f818d53e67ae669bb3ab638517894b5da20a35d7a20ebb7fe3732b70bcb",
+      "current": "64310f818d53e67ae669bb3ab638517894b5da20a35d7a20ebb7fe3732b70bcb",
+      "match": true
+    },
+    "solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_snapshot_retry.cpp": {
+      "expected_at_r6": "abfc0d14bc4fb4cfa831f3be9f600fe62810b6d9fae4796d53a0e957f4fee915",
+      "current": "abfc0d14bc4fb4cfa831f3be9f600fe62810b6d9fae4796d53a0e957f4fee915",
+      "match": true
+    }
+  },
+  "r6_key_sources_changed_since_run": [],
+  "same_source_head": true,
+  "same_source_diff": false,
+  "same_launch_sha256": false,
+  "r5_only_launch_args": [],
+  "r6_only_launch_args": [
+    "vio_frame_topic:=/lio/fl2/vio_frame",
+    "vio_preserve_scan_geometry:=true"
+  ],
+  "changed_key_sources": {
+    "solution_d_fastlivo2/launch/compose.launch.py": {
+      "r5": "9657ccff8521aecdf44abcf1dc87cd7d0a281ec8bcf89e26c5e36b2d27aa38bf",
+      "r6": "f403491f958ad74a796ddad1d2fbbe3e86c34a0308b39833fa81cc31994965d3"
+    },
+    "solution_d_fastlivo2/scripts/fl2_experiment.py": {
+      "r5": "4d0be34ddf7675081e57fcae135aed6493cbef788fdaab6dc78692bc52c84b5a",
+      "r6": "7c9779a19ae6cc2af3c19a370bf7230af4bde77cf1f818731f34b0fd178fa2e5"
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp": {
+      "r5": "650950dddbd4c74c6b0e5f52e7c3c8d7e6fe970d07977ef4fe152e87dfb73303",
+      "r6": "07b5b7384ae13b1573d2043751afe57880450ce376f9e6deb02afdc633c366d6"
+    },
+    "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp": {
+      "r5": "dcaba7f0480979f8f422d24af5803c98c7b5571cd74a9d8e72192ffb4bb6bec8",
+      "r6": "8ebf0ba31faf6e8a97a7b1490bff0f14225676ed9a35034879ed3a30d741bd7f"
+    }
+  },
+  "interpretation_limit": "r5/r6 have different trajectory branches, coverage and factor sets. The listed differences are baseline provenance, not a causal attribution of PCD/trajectory changes to one variable."
+}

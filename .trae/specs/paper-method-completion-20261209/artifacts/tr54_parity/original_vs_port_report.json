@@ -1,0 +1,59 @@
+{
+  "original_poses": 83,
+  "port_poses": 109,
+  "common": 83,
+  "original_span": [
+    946685437.899828,
+    946685448.599516
+  ],
+  "port_span": [
+    946685437.799984,
+    946685448.599516
+  ],
+  "position_m": {
+    "n": 83,
+    "mean": 0.011540161987421903,
+    "median": 0.01116036966233646,
+    "p95": 0.013549868855453916,
+    "max": 0.03250009613831934
+  },
+  "rotation_deg": {
+    "n": 83,
+    "mean": 0.18755132491112964,
+    "median": 0.18126387222304213,
+    "p95": 0.2398179746867895,
+    "max": 0.3112515274202056
+  },
+  "first_position_over_1cm": [
+    946685437.899828,
+    0.03250009613831934
+  ],
+  "first_rotation_over_0p1deg": [
+    946685437.899828,
+    0.3112515274202056
+  ],
+  "runs": {
+    "original": {
+      "run_result": "play_rc=124\nnode_rc=139\npcd_files=2\nend_time=2026-12-12T17:22:16+08:00\n",
+      "guard_warn": 26,
+      "imu_jump": 0,
+      "imu_loopback": 0,
+      "map_updates": 83,
+      "vio_no_point": 28,
+      "lio_no_point": 0,
+      "init_gravity_line": "0.1345 0.1232 -9.8083 0.9922; acc covarience: 0.50000000 0.50000000 0.50000000; gry covarience: 0.30000000 0.30000000 0.30000000 ",
+      "raw_feature_records": 446
+    },
+    "port_off": {
+      "run_result": "play_rc=124\nnode_rc=0\npcd_files=2\nend_time=2026-12-12T17:23:21+08:00\n",
+      "guard_warn": 0,
+      "imu_jump": 0,
+      "imu_loopback": 0,
+      "map_updates": 109,
+      "vio_no_point": 2,
+      "lio_no_point": 2,
+      "init_gravity_line": "0.1313 0.1175 -9.8084 0.9929; acc covarience: 0.50000000 0.50000000 0.50000000; gry covarience: 0.30000000 0.30000000 0.30000000 ",
+      "raw_feature_records": 603
+    }
+  }
+}

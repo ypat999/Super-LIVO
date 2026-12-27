@@ -1,0 +1,229 @@
+{
+  "note": "The run_direct.sh kind bug made name suffixes unreliable. Only provenance_kind and binary paths are authoritative.",
+  "runs": [
+    {
+      "run": "fwd8_original",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T02:57:17+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 159
+    },
+    {
+      "run": "fwd8_port",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T02:56:50+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 159
+    },
+    {
+      "run": "inv8_original",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T02:58:48+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 159
+    },
+    {
+      "run": "inv8_port",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T02:58:31+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 159
+    },
+    {
+      "run": "expoff8_original",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T03:11:27+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 159
+    },
+    {
+      "run": "expoff8_port",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T03:11:02+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 159
+    },
+    {
+      "run": "fwd30_original",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T03:05:37+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 597
+    },
+    {
+      "run": "fwd30_port",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T03:04:32+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 597
+    },
+    {
+      "run": "full_original",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T03:18:21+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 2707
+    },
+    {
+      "run": "full_port",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T03:14:55+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 2707
+    },
+    {
+      "run": "boundsfix2_orig8_a",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T04:27:44+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 159
+    },
+    {
+      "run": "boundsfix2_8_a",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T04:00:50+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 159
+    },
+    {
+      "run": "boundsfix2_full_original_a",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T04:32:18+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 2707
+    },
+    {
+      "run": "verified_orig8_a",
+      "provenance_kind": "original",
+      "kind_arg": "original",
+      "binary": "/tmp/paper_ports/tr54_original_direct_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=139",
+        "harness_rc=0",
+        "end=2026-12-13T04:38:09+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 159
+    },
+    {
+      "run": "boundsfix2_full_port_a",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T04:06:08+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 2707
+    },
+    {
+      "run": "boundsfix2_full_port_b",
+      "provenance_kind": "port",
+      "kind_arg": null,
+      "binary": "/tmp/paper_ports/completion_20261209/fl2_build/fastlivo_mapping",
+      "identity_consistent": true,
+      "run_result": [
+        "node_rc=0",
+        "harness_rc=0",
+        "end=2026-12-13T04:09:32+08:00"
+      ],
+      "done_status": "COMPLETE",
+      "done_sequence": 2707
+    }
+  ]
+}

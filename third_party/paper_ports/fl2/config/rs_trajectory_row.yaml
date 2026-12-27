@@ -1,0 +1,23 @@
+/**:
+  ros__parameters:
+    # FL2 paper-port nominal row geometry. This is NOT covariance-coupled
+    # augmented-clone mode. Measure/estimate readout for the actual camera;
+    # zero deliberately keeps every new row consumer inactive.
+    rs_trajectory:
+      enable: true
+      query_enable: true
+      residual_enable: true
+      map_create_enable: true
+      reference_warp_enable: false
+      color_enable: true
+      augmented: false
+      readout_time_sec: 0.0
+      base_row_s: 0.5
+      kmax: 4
+      theta_tol_deg: 2.0
+      d_tol_m: 0.02
+      dt_min_sec: 0.002
+      projection_max_iterations: 5
+      projection_tol_px: 0.05
+      diagnostic_enable: true
+      diagnostic_dir: "Log/rs_trajectory"

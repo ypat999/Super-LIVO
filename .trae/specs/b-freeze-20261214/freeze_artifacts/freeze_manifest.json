@@ -1,0 +1,2215 @@
+{
+  "schema": "b-freeze-baseline-v1",
+  "created_utc": "2026-12-13T17:23:47.339493+00:00",
+  "source_head": "ea5468f91cbd01489b4bc4232d567b0efd30627f",
+  "source_head_note": "HEAD only; dirty worktree is preserved by b_freeze_worktree.patch.",
+  "commit_created": false,
+  "staged_files_before": [],
+  "scope_note": "Source path list includes shared/parallel modifications; not all are B-owned.",
+  "source_files": [
+    {
+      "path": "/home/ywj/git/Super-LIVO/debug-bright-pcd-drift.md",
+      "relative_path": "debug-bright-pcd-drift.md",
+      "available": true,
+      "bytes": 93219,
+      "mtime_ns": 1797178742550084810,
+      "sha256": "2c81c9c297c80f6038e0c65a4008791fcabfe499f0870afa4a29d94fd571d575"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/CMakeLists.txt",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/CMakeLists.txt",
+      "available": true,
+      "bytes": 5327,
+      "mtime_ns": 1797106832669553598,
+      "sha256": "3c7df5ee38f48b47877c0b4e046ee583b9288b3b9e0241698d65a2ed9f38b311"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_move.yaml",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/config/visual_b_move.yaml",
+      "available": true,
+      "bytes": 15640,
+      "mtime_ns": 1796393114631500527,
+      "sha256": "8b180cfa19fa2d6d844faed5e6906fd62527d52d59e5abbc5ea0fcc149c001ef"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_ntu.yaml",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/config/visual_b_ntu.yaml",
+      "available": true,
+      "bytes": 4670,
+      "mtime_ns": 1796448749869466090,
+      "sha256": "dfd9883cdac6693bec67fabdd8c61f5b7c2468df6bce243bf485427e3ae7d6c3"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_params.yaml",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/config/visual_b_params.yaml",
+      "available": true,
+      "bytes": 11652,
+      "mtime_ns": 1796858416673382685,
+      "sha256": "98dc1136741186ea8e056998baec4b99b93d936558a0a406dca605f523cd6efd"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_room.yaml",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/config/visual_b_room.yaml",
+      "available": true,
+      "bytes": 1646,
+      "mtime_ns": 1795056033000000000,
+      "sha256": "b9a93aa77343b359c83b8e273efb4056c82fdb47e351380b6cc9e825a6283a90"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_rtk.yaml",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/config/visual_b_rtk.yaml",
+      "available": true,
+      "bytes": 1400,
+      "mtime_ns": 1795056033000000000,
+      "sha256": "d198020fec8e25e3c8d3dafcad184118eb7351b4a4c849fee62929e4fd73cde6"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/bridge/constraint_bridge.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/bridge/constraint_bridge.hpp",
+      "available": true,
+      "bytes": 2706,
+      "mtime_ns": 1795021381000000000,
+      "sha256": "68aa4dafd5a4fa8e46bc7aa1b8aaa6b056576ab3e790f315160b8a1714194e67"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/bridge/visual_factor_snapshot.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/bridge/visual_factor_snapshot.hpp",
+      "available": true,
+      "bytes": 2338,
+      "mtime_ns": 1796905460387294031,
+      "sha256": "2eead7878f0a20c4fca7229ffdac4f420cd63412b49522503ff5979b125132a9"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/constraint/lidar_visual_constraint.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/constraint/lidar_visual_constraint.hpp",
+      "available": true,
+      "bytes": 7630,
+      "mtime_ns": 1797068781726271865,
+      "sha256": "dd4c8cd7832c4d6a6ee9e0a27e829e09c85794bbb6cc482bab366b2802b72850"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/constraint/msckf_constraint.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/constraint/msckf_constraint.hpp",
+      "available": true,
+      "bytes": 2862,
+      "mtime_ns": 1796449307062227025,
+      "sha256": "d04453b07eeb2e346f188139b48c44e346cffd95212c045120bd32e5375bda8b"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/constraint/photometric_constraint.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/constraint/photometric_constraint.hpp",
+      "available": true,
+      "bytes": 1733,
+      "mtime_ns": 1794597436000000000,
+      "sha256": "f27a611506a2a7fe2399ffff113c94a5640a041f4ddee1bcd6c46fa8fd00f0d0"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/constraint/visual_factor.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/constraint/visual_factor.hpp",
+      "available": true,
+      "bytes": 4952,
+      "mtime_ns": 1796447707997624566,
+      "sha256": "5ac805d620d8b7c40ba38b0d47d442b6d3edf9121970d5972197a380af06e86a"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/estimator/map_commit_scheduler.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/estimator/map_commit_scheduler.hpp",
+      "available": true,
+      "bytes": 1597,
+      "mtime_ns": 1794597436000000000,
+      "sha256": "f06812a1c721f85b72b2cd5c633b7b0c0640d8251cef59f458356f9dc9ce0d25"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/estimator/rotation_estimator.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/estimator/rotation_estimator.hpp",
+      "available": true,
+      "bytes": 3381,
+      "mtime_ns": 1794833727000000000,
+      "sha256": "265e5033704162e2e1098736722c2013d05f69a94166561b3ac7371347b63573"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/estimator/rotation_refiner.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/estimator/rotation_refiner.hpp",
+      "available": true,
+      "bytes": 5046,
+      "mtime_ns": 1794800358000000000,
+      "sha256": "87fef777f744234b9d26f4f856dd34a7f74aaebe65b14bebd122540b2a617505"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/estimator/unified_estimator.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/estimator/unified_estimator.hpp",
+      "available": true,
+      "bytes": 7907,
+      "mtime_ns": 1795004879000000000,
+      "sha256": "792262a8ed1b42405ca52d0dd46898df5f4593bb308a72b4ee3f944adbbdbd60"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/feature_map/feature_track.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/feature_map/feature_track.hpp",
+      "available": true,
+      "bytes": 2522,
+      "mtime_ns": 1796427734686583142,
+      "sha256": "243cc3f87239edff17bae1f45242328689028795e082a727c30d426522cebd0e"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/feature_map/keyframe_manager.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/feature_map/keyframe_manager.hpp",
+      "available": true,
+      "bytes": 2869,
+      "mtime_ns": 1796854361204487269,
+      "sha256": "d48ab12890ec8818fa3330bd343cf4e868c00826e2b8e4b8771f3a8b324b5480"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/frontend/feature_lifecycle.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/frontend/feature_lifecycle.hpp",
+      "available": true,
+      "bytes": 2078,
+      "mtime_ns": 1794597436000000000,
+      "sha256": "171f6af4bc8edb5ce996134eb10880129f30ec5cfa2b26a49631a87b0629c9c6"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/frontend/patch_tracker.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/frontend/patch_tracker.hpp",
+      "available": true,
+      "bytes": 2114,
+      "mtime_ns": 1794810477000000000,
+      "sha256": "9db859cdf114eca72684a8391234039df4621b4c96502669f8428d47be35c4b1"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/online_view_fusion.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/online_view_fusion.hpp",
+      "available": true,
+      "bytes": 3679,
+      "mtime_ns": 1797106734575271160,
+      "sha256": "5482041bee53f6dd8e9f9c402c2833e449a7d2fd8dda874f218288b698a15f69"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/visual_pipeline.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/pipeline/visual_pipeline.hpp",
+      "available": true,
+      "bytes": 21552,
+      "mtime_ns": 1797106891821498704,
+      "sha256": "20929e8b6ffa404150e5363c4daebe02bdd4c8684876bf2f920d2fd837195ec7"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/state/state_layout.hpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/include/super_livo_visual_b/state/state_layout.hpp",
+      "available": true,
+      "bytes": 2620,
+      "mtime_ns": 1794597436000000000,
+      "sha256": "f8bedeb2ddbdff7689cfbc331d9215ef273033f6326bd1382c6945633e5e5d5d"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/launch/run_b.launch.py",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/launch/run_b.launch.py",
+      "available": true,
+      "bytes": 1749,
+      "mtime_ns": 1795031825000000000,
+      "sha256": "533a7aaef712d8da89b3d1cc56c3c645c1f28f54358694c4389bae81b5d54e74"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/package.xml",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/package.xml",
+      "available": true,
+      "bytes": 921,
+      "mtime_ns": 1794598489000000000,
+      "sha256": "cf0104c6a471aff5aee53e332d6bbdcd5440b5c64925ec693ad08074d6840fa3"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/app/visual_b_app.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/app/visual_b_app.cpp",
+      "available": true,
+      "bytes": 38450,
+      "mtime_ns": 1796663831895731459,
+      "sha256": "6db072896372c681bcaea95ecbcedc9c9af1ccbf7834678af8e022247c6f57b9"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/constraint/lidar_visual_constraint.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/constraint/lidar_visual_constraint.cpp",
+      "available": true,
+      "bytes": 23389,
+      "mtime_ns": 1797068833460756245,
+      "sha256": "f219a7e3f084b45ebdc8d74163e49495323ce1fc822c6e77ddf95c9309bed380"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/constraint/msckf_constraint.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/constraint/msckf_constraint.cpp",
+      "available": true,
+      "bytes": 10439,
+      "mtime_ns": 1796927643445496813,
+      "sha256": "65badd657eae8225019370733ddce26ff1562619c0be9533210cdaa65d181bc8"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/constraint/photometric_constraint.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/constraint/photometric_constraint.cpp",
+      "available": true,
+      "bytes": 4492,
+      "mtime_ns": 1794597436000000000,
+      "sha256": "4dc5ec160822e7cc33dc201d4181884a821d64854a16011c541c520bab73be0e"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/estimator/map_commit_scheduler.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/estimator/map_commit_scheduler.cpp",
+      "available": true,
+      "bytes": 1143,
+      "mtime_ns": 1794597436000000000,
+      "sha256": "f3fb82530f0e83759a1779dbefa71887b051f1bfeba83db4263425386f51e5b6"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/estimator/rotation_estimator.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/estimator/rotation_estimator.cpp",
+      "available": true,
+      "bytes": 15468,
+      "mtime_ns": 1794833921000000000,
+      "sha256": "6ef98619cf56448abca11cc3d2e5ddc5e4ce6c193c8d51068582dc0543a71d93"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/estimator/rotation_refiner.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/estimator/rotation_refiner.cpp",
+      "available": true,
+      "bytes": 10426,
+      "mtime_ns": 1794800415000000000,
+      "sha256": "217ffce0d6fd3f5ad1641bdbc48acce3844b149289f10ba2735c5a858f50e00c"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/estimator/unified_estimator.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/estimator/unified_estimator.cpp",
+      "available": true,
+      "bytes": 19512,
+      "mtime_ns": 1795004879000000000,
+      "sha256": "24c1ed123a017799237c010dbc6ec05773f429a9217bb5b6b6c91ea377477e8c"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/feature_map/feature_track.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/feature_map/feature_track.cpp",
+      "available": true,
+      "bytes": 3860,
+      "mtime_ns": 1796427804677315202,
+      "sha256": "0da09d8770d1c6b9f19aeb2b96746a6cb83583fd88c0e0ec1987f0e6d25ea353"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/feature_map/keyframe_manager.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/feature_map/keyframe_manager.cpp",
+      "available": true,
+      "bytes": 6685,
+      "mtime_ns": 1796854372384489244,
+      "sha256": "5231561629fef15e67151f61acf9f7c9f85c0eef23b30a6577669f171a7616bb"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/frontend/feature_lifecycle.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/frontend/feature_lifecycle.cpp",
+      "available": true,
+      "bytes": 2239,
+      "mtime_ns": 1794597437000000000,
+      "sha256": "f0abe39f40fe6c3d3c33572a73f7c533d59f313772d4e46657b7a0e512d6f914"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/frontend/patch_tracker.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/frontend/patch_tracker.cpp",
+      "available": true,
+      "bytes": 5275,
+      "mtime_ns": 1794810477000000000,
+      "sha256": "f474a462de3ec22732d021c9b9aacaa4e2c3b1640446aeb13a754c3269e8daf3"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/src/pipeline/visual_pipeline.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/src/pipeline/visual_pipeline.cpp",
+      "available": true,
+      "bytes": 133973,
+      "mtime_ns": 1797112973628744474,
+      "sha256": "1c941fa49ccfea2ba805e772f93d279f14940dbfdf7a38f6c4898a78583cc413"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/tests/test_anchor_mismatch.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/tests/test_anchor_mismatch.cpp",
+      "available": true,
+      "bytes": 15682,
+      "mtime_ns": 1797068879288281244,
+      "sha256": "d8c25d95e1409f010a64f25a6acae5076cfb250de4028937b3d99ae3f5d77a4e"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/tests/test_feature_geometry.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/tests/test_feature_geometry.cpp",
+      "available": true,
+      "bytes": 6470,
+      "mtime_ns": 1796930699026987494,
+      "sha256": "eaa74ef62303719365be1589127abb0199a4864f5631c66886258a45b0762588"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/tests/test_online_view_fusion.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/tests/test_online_view_fusion.cpp",
+      "available": true,
+      "bytes": 1852,
+      "mtime_ns": 1797106801931610741,
+      "sha256": "3afb88cf1c4b034519e9083fcb78f968c45aede739cc0c75c2417999bfb8f97c"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/tests/test_visual_factor.cpp",
+      "relative_path": "solution_b_tight_coupled/super_livo_visual_b/tests/test_visual_factor.cpp",
+      "available": true,
+      "bytes": 4479,
+      "mtime_ns": 1796447784992325224,
+      "sha256": "d60636b5c0bb708a301edfbbc75b7d359565263bab6f2ff25ab2e409409fb416"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/CMakeLists.txt",
+      "relative_path": "pointcloud_colorizer/CMakeLists.txt",
+      "available": true,
+      "bytes": 1102,
+      "mtime_ns": 1793969142000000000,
+      "sha256": "5faa1e0f21859474fdf6268533d82b31aa111742d5ba2f5bfe908d7f366614c8"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/README.md",
+      "relative_path": "pointcloud_colorizer/README.md",
+      "available": true,
+      "bytes": 3098,
+      "mtime_ns": 1794411509000000000,
+      "sha256": "5675793698fb718989ca46b62d56a9b1882754e246168398ff387f0b8b81a8d1"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/include/pointcloud_colorizer/colorizer_pipeline.hpp",
+      "relative_path": "pointcloud_colorizer/include/pointcloud_colorizer/colorizer_pipeline.hpp",
+      "available": true,
+      "bytes": 4899,
+      "mtime_ns": 1797106569372824850,
+      "sha256": "3feb5952637c5eb222005463af9f7cabaf30871d3205bbcad55558a799ffd05f"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/include/pointcloud_colorizer/image_sync.hpp",
+      "relative_path": "pointcloud_colorizer/include/pointcloud_colorizer/image_sync.hpp",
+      "available": true,
+      "bytes": 1644,
+      "mtime_ns": 1793979118000000000,
+      "sha256": "b9515cfdc2eb428a80807271e9e51b3c4f06562bb25afb145ca2b6d0da9d3983"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/include/pointcloud_colorizer/occlusion_check.hpp",
+      "relative_path": "pointcloud_colorizer/include/pointcloud_colorizer/occlusion_check.hpp",
+      "available": true,
+      "bytes": 2341,
+      "mtime_ns": 1793980641000000000,
+      "sha256": "537723adbc6330d91d77197f21b98feba8eb2ed14ce9ccce7f28afa728dc5b9e"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/include/pointcloud_colorizer/pose_interpolation.hpp",
+      "relative_path": "pointcloud_colorizer/include/pointcloud_colorizer/pose_interpolation.hpp",
+      "available": true,
+      "bytes": 1663,
+      "mtime_ns": 1793980643000000000,
+      "sha256": "b45139b76409653f529aea8617c27f34bd1adf52f19a45dfe9f52d4319dfa564"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/include/pointcloud_colorizer/projection.hpp",
+      "relative_path": "pointcloud_colorizer/include/pointcloud_colorizer/projection.hpp",
+      "available": true,
+      "bytes": 3008,
+      "mtime_ns": 1796393114627226916,
+      "sha256": "8139c3e91581845150d68f6696117f047d8cd129b1e910482fc59230b8b0e0a0"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/include/pointcloud_colorizer/rgb_assignment.hpp",
+      "relative_path": "pointcloud_colorizer/include/pointcloud_colorizer/rgb_assignment.hpp",
+      "available": true,
+      "bytes": 3303,
+      "mtime_ns": 1796150666877285554,
+      "sha256": "644ecdbab5c5dbb8f5017404fd97bf4ae1dc6a9baa43f9c80502dff29803a0d1"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/include/pointcloud_colorizer/voxel_color_median.hpp",
+      "relative_path": "pointcloud_colorizer/include/pointcloud_colorizer/voxel_color_median.hpp",
+      "available": true,
+      "bytes": 10009,
+      "mtime_ns": 1797008940255417172,
+      "sha256": "dabb3cc1a0313922e31d8f164537ce8d397d6dec9ac84c28e4732ab3f5167cc7"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/package.xml",
+      "relative_path": "pointcloud_colorizer/package.xml",
+      "available": true,
+      "bytes": 690,
+      "mtime_ns": 1793969144000000000,
+      "sha256": "e8d2d34375bba58f90035729adc84cdad00875335062e8ebed74009cd750fe19"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/src/colorizer_pipeline.cpp",
+      "relative_path": "pointcloud_colorizer/src/colorizer_pipeline.cpp",
+      "available": true,
+      "bytes": 8139,
+      "mtime_ns": 1797106665669064689,
+      "sha256": "4dad5089a3fc040d6267d9284493f35d99933f0c68b5c059734a32e0d73f49ad"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/src/image_sync.cpp",
+      "relative_path": "pointcloud_colorizer/src/image_sync.cpp",
+      "available": true,
+      "bytes": 1881,
+      "mtime_ns": 1793980649000000000,
+      "sha256": "c3f1cc92a04f4569966c6d66203f87f54e6fae0cf63c2ff1ba626d37fe0166eb"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/src/occlusion_check.cpp",
+      "relative_path": "pointcloud_colorizer/src/occlusion_check.cpp",
+      "available": true,
+      "bytes": 3055,
+      "mtime_ns": 1796467508464640835,
+      "sha256": "e425b9f795b0ce46cb8bb71c728162bc90f75a72ee601e0a75983e05cd4bedf5"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/src/pose_interpolation.cpp",
+      "relative_path": "pointcloud_colorizer/src/pose_interpolation.cpp",
+      "available": true,
+      "bytes": 2869,
+      "mtime_ns": 1793980653000000000,
+      "sha256": "8d8590827190a9581392a7bec2c0d8340df5ef6f2e25dd74a9bc3461004b31ac"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/src/projection.cpp",
+      "relative_path": "pointcloud_colorizer/src/projection.cpp",
+      "available": true,
+      "bytes": 3334,
+      "mtime_ns": 1796393114627226916,
+      "sha256": "1eda06e5b1192d334a51aec3a91a2f3ff4987ec833c0b555b77b457e156c4a37"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/pointcloud_colorizer/src/rgb_assignment.cpp",
+      "relative_path": "pointcloud_colorizer/src/rgb_assignment.cpp",
+      "available": true,
+      "bytes": 6419,
+      "mtime_ns": 1796150674417285580,
+      "sha256": "2faa0bc44171301111e6bb4bf7622144cc35c7c83f5fcd3b05154bc648f67a8d"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/launch/compose.launch.py",
+      "relative_path": "solution_d_fastlivo2/launch/compose.launch.py",
+      "available": true,
+      "bytes": 31882,
+      "mtime_ns": 1797175524368487108,
+      "sha256": "f403491f958ad74a796ddad1d2fbbe3e86c34a0308b39833fa81cc31994965d3"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/scripts/fl2_experiment.py",
+      "relative_path": "solution_d_fastlivo2/scripts/fl2_experiment.py",
+      "available": true,
+      "bytes": 132934,
+      "mtime_ns": 1797153400795648443,
+      "sha256": "7c9779a19ae6cc2af3c19a370bf7230af4bde77cf1f818731f34b0fd178fa2e5"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/scripts/record_lio_points.py",
+      "relative_path": "solution_d_fastlivo2/scripts/record_lio_points.py",
+      "available": true,
+      "bytes": 5435,
+      "mtime_ns": 1797142427501059382,
+      "sha256": "4364280f11438d6e1269fa8745e7124a9e9f55492bcfb781bea1fb34614de83b"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/scripts/recolor_scan_pose_variants.py",
+      "relative_path": "solution_d_fastlivo2/scripts/recolor_scan_pose_variants.py",
+      "available": true,
+      "bytes": 19220,
+      "mtime_ns": 1797147562931306519,
+      "sha256": "0ac4f2ef7af11091426d3a848622f5a7d00ef65197c1c6163b05c39a57d9aa3e"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/scripts/test_fl2_experiment_config.py",
+      "relative_path": "solution_d_fastlivo2/scripts/test_fl2_experiment_config.py",
+      "available": true,
+      "bytes": 9691,
+      "mtime_ns": 1797153413073829775,
+      "sha256": "12b9af3ee26eb8d2993fa06790278b5723924675b1cd610960940ef968177ebd"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/config/bright_visual_b.yaml",
+      "relative_path": "solution_d_fastlivo2/config/bright_visual_b.yaml",
+      "available": true,
+      "bytes": 13028,
+      "mtime_ns": 1797107266405570789,
+      "sha256": "8ab64791bf2189307c9fa38357c059ff1cd3a72914ea88543071a9ac67acc5fa"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/CMakeLists.txt",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/CMakeLists.txt",
+      "available": true,
+      "bytes": 9350,
+      "mtime_ns": 1797081061796700932,
+      "sha256": "51459f35bd3e5637a8327fb820dbb9147e767f36787f98d78fb41d777dad156c"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/depth_service.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/depth_service.hpp",
+      "available": true,
+      "bytes": 25138,
+      "mtime_ns": 1797070466881485336,
+      "sha256": "00fc85d612a8aa071347018e27cbc56ac5f44a47a9caa44d2a979138b8e1583f"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/factor_adapter.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/factor_adapter.hpp",
+      "available": true,
+      "bytes": 18028,
+      "mtime_ns": 1796902570056997123,
+      "sha256": "736809d7a729430f62f6bfdc5266194595b474de697e2c4491ea9223502df324"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/factor_math.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/factor_math.hpp",
+      "available": true,
+      "bytes": 6974,
+      "mtime_ns": 1796902569214717148,
+      "sha256": "e151ebc6e99ec9be1448a5364d1a1fa8451fac0edb17d7de17b60b6f6173097f"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/fl2_frame_bridge.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/fl2_frame_bridge.hpp",
+      "available": true,
+      "bytes": 549,
+      "mtime_ns": 1796473056496009332,
+      "sha256": "721db7ab6307caee57060a435e893d224c261a208a3bb0ac8db164529daea684"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/intra_frame_channel.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/intra_frame_channel.hpp",
+      "available": true,
+      "bytes": 1421,
+      "mtime_ns": 1796479694486413074,
+      "sha256": "f65ded2f20229fda5f5e39c9955349aacf30abbfbd376486022b0b2ea9cd3204"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/message_conversion.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/message_conversion.hpp",
+      "available": true,
+      "bytes": 4213,
+      "mtime_ns": 1796663867069286669,
+      "sha256": "3ab50ecb9c1968d25a2082b800f8f0bc654d642edcb1f8eb594566f064a861bc"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/point_geometry.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/point_geometry.hpp",
+      "available": true,
+      "bytes": 2207,
+      "mtime_ns": 1796690490866387052,
+      "sha256": "9e32a6e9f71bfd7c3150cd6003f95aedd38c32d67c1c9173bc9eea6f0b11be66"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/pose_utils.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/pose_utils.hpp",
+      "available": true,
+      "bytes": 17744,
+      "mtime_ns": 1796697264338968270,
+      "sha256": "9def78fdf215340d34cd8f6490498119f115a3a32e9206886c3bcb2e26b82733"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/rgb_map_accumulator.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/rgb_map_accumulator.hpp",
+      "available": true,
+      "bytes": 10620,
+      "mtime_ns": 1797165011491261635,
+      "sha256": "bfe2b2abb53f017d367c0fb0559a7acd8078dea741d2860d2883d9fe08baa74f"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_match.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_match.hpp",
+      "available": true,
+      "bytes": 5602,
+      "mtime_ns": 1797173706349037429,
+      "sha256": "9b915412cff803ad023517074a7719f93928b09dd8fad19a5ed07e8d5d87ab2e"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_parity_codec.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_parity_codec.hpp",
+      "available": true,
+      "bytes": 12172,
+      "mtime_ns": 1796815751157230993,
+      "sha256": "028e2572b9e31bbab7aa66aca39a932a1b9678ebbb647cbfb32cb7e26cbb1fbf"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/launch/split_fl2.launch.py",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/launch/split_fl2.launch.py",
+      "available": true,
+      "bytes": 3786,
+      "mtime_ns": 1796509100117057567,
+      "sha256": "2a9ef6029587dc8db639493874fbe6fa8440ced02dce8fdd18ad99a9aaca115d"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/package.xml",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/package.xml",
+      "available": true,
+      "bytes": 749,
+      "mtime_ns": 1796472597712780354,
+      "sha256": "a31c7754202d31007a8b6f241ec9c06babf9155bc00713181ff910d0136906a8"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_frame_bridge.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_frame_bridge.cpp",
+      "available": true,
+      "bytes": 4780,
+      "mtime_ns": 1796902610992311750,
+      "sha256": "041dfaa5a28c8e445bda6935c9d7b1117fd1318db103c5c813b0f36c252e4471"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp",
+      "available": true,
+      "bytes": 63892,
+      "mtime_ns": 1797176383538261584,
+      "sha256": "07b5b7384ae13b1573d2043751afe57880450ce376f9e6deb02afdc633c366d6"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_rgb_node.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_rgb_node.cpp",
+      "available": true,
+      "bytes": 33996,
+      "mtime_ns": 1797166367943318489,
+      "sha256": "7af2bb88b08d0b55e774ea062896ec81ce03746e1de868be59bc507ec43a2103"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp",
+      "available": true,
+      "bytes": 67928,
+      "mtime_ns": 1797175505462637021,
+      "sha256": "8ebf0ba31faf6e8a97a7b1490bff0f14225676ed9a35034879ed3a30d741bd7f"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/src/image_time_relay.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/src/image_time_relay.cpp",
+      "available": true,
+      "bytes": 1704,
+      "mtime_ns": 1796508815626686636,
+      "sha256": "19e5f3cb6eb1dea4ceef65939595408232cdc144c2488c6c28e4c4cd707a5366"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/src/message_conversion.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/src/message_conversion.cpp",
+      "available": true,
+      "bytes": 4634,
+      "mtime_ns": 1796653422525649078,
+      "sha256": "bd5299b5a94f6334d23709646c98cfb1e08a6797ea583cfd13601928b10597d7"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/src/ros_lio_frame_adapter.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/src/ros_lio_frame_adapter.cpp",
+      "available": true,
+      "bytes": 8772,
+      "mtime_ns": 1796569097465317850,
+      "sha256": "e8a6646c9a95608e7b35de23c3d91683c42f11bc50dabd058c255b1a5b1e1f72"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_depth_service.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_depth_service.cpp",
+      "available": true,
+      "bytes": 19259,
+      "mtime_ns": 1797070498526400800,
+      "sha256": "ab74fd8091cd6b7aada79656eef4d060a4134aae1d135aef6c21463fe82a6af9"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_rgb_map_accumulator.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_rgb_map_accumulator.cpp",
+      "available": true,
+      "bytes": 10541,
+      "mtime_ns": 1797165167728657860,
+      "sha256": "c0b1ce9fb9459280b23ec8e3c961f211784267ccd8a568f9b1cd1390ca844b7d"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_split_types.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_split_types.cpp",
+      "available": true,
+      "bytes": 51364,
+      "mtime_ns": 1797081061792504116,
+      "sha256": "0e0991b141e76aaed116be26ebcf8cb7634001484bae8f4f062ab6bf09280112"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_match.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_match.cpp",
+      "available": true,
+      "bytes": 5119,
+      "mtime_ns": 1797173840562889221,
+      "sha256": "1e89eda9115fb04a438dd9b09a9ec0dbdc377c1e948dea1f3fe6a546d9094cfe"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_parity_codec.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_parity_codec.cpp",
+      "available": true,
+      "bytes": 6968,
+      "mtime_ns": 1796913324956641604,
+      "sha256": "488999efc5217af12288f07a2f36490689b638ff69c44b5bfe557bfd5e4b4f11"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split_msgs/CMakeLists.txt",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/CMakeLists.txt",
+      "available": true,
+      "bytes": 633,
+      "mtime_ns": 1796800549861304095,
+      "sha256": "c624fce357acfdacd5b1055e296e04b3958d93149978c1a5daeb5d091d6a13e1"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/LioFrame.msg",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/LioFrame.msg",
+      "available": true,
+      "bytes": 1197,
+      "mtime_ns": 1796689115546611331,
+      "sha256": "bd82068dd66eed56df2b66f179df9381b434dbc2c4d1a004db53c00125fb7fe8"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/LioPoint.msg",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/LioPoint.msg",
+      "available": true,
+      "bytes": 685,
+      "mtime_ns": 1796689108205944713,
+      "sha256": "ac031f7a7fc6ab7be1339000a98839456be4d499dc03ea2924ed09a9726dc6fc"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/LioState.msg",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/LioState.msg",
+      "available": true,
+      "bytes": 1078,
+      "mtime_ns": 1796651902455625702,
+      "sha256": "31390a071a6e428a9147119187530fee11e1e8978f320900cd1cb281856ad5de"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VioParityVoxel.msg",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VioParityVoxel.msg",
+      "available": true,
+      "bytes": 479,
+      "mtime_ns": 1796803867322385164,
+      "sha256": "d96a5d45ed87e3c97e30a9cf964f2f825d95bd8929d774ab173f18aabd6f3593"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VisualFactor.msg",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VisualFactor.msg",
+      "available": true,
+      "bytes": 1256,
+      "mtime_ns": 1796567934511933615,
+      "sha256": "86ba4985f412761b568dd9df14265d0434a12a825d5a45ce6949cb835b236b1d"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VisualObservation.msg",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VisualObservation.msg",
+      "available": true,
+      "bytes": 627,
+      "mtime_ns": 1796567948285478569,
+      "sha256": "4086c425285dd9708325a73825e1d4bdd71045a3733a475fc6e6cd1d29f8ec77"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split_msgs/package.xml",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/package.xml",
+      "available": true,
+      "bytes": 715,
+      "mtime_ns": 1796472597002769097,
+      "sha256": "639847bab77382ab5386af6fc367fea5c6ba38b77301b88e0de2dba1a5857779"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/fast_livo_split_msgs/srv/ProcessVioFrame.srv",
+      "relative_path": "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/srv/ProcessVioFrame.srv",
+      "available": true,
+      "bytes": 2045,
+      "mtime_ns": 1796913347025158615,
+      "sha256": "39aa3c84d8a0dc1b97f389dcbb6e45cb10dc583e0a26c6e6399cf6d111849115"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/CMakeLists.txt",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/CMakeLists.txt",
+      "available": true,
+      "bytes": 14463,
+      "mtime_ns": 1797079317972274873,
+      "sha256": "6c52a2b9ceccedd1cc8dad7e020036d223d925ad63e17db02e2eeeb44561e91a"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/adapters.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/adapters.hpp",
+      "available": true,
+      "bytes": 5746,
+      "mtime_ns": 1797049270523005868,
+      "sha256": "c93c5049c3b0b9e2eaba65c9c69e7a331554fe467d61e04470a016893f8406a8"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/adapters_a.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/adapters_a.hpp",
+      "available": true,
+      "bytes": 2394,
+      "mtime_ns": 1796823276634668850,
+      "sha256": "0a48e10bee6e31e2d5a37893e564855cde0a0556514aa7a1e4916803dec78712"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/imu_pose_mapping.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/imu_pose_mapping.hpp",
+      "available": true,
+      "bytes": 591,
+      "mtime_ns": 1796850470292399735,
+      "sha256": "b6099121a079bb10f4ed6ae0ccf7dbe1eb670ebd298c2eadd882a7b708284897"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/snapshot_retry.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/snapshot_retry.hpp",
+      "available": true,
+      "bytes": 7101,
+      "mtime_ns": 1796723384723763033,
+      "sha256": "f3c260ef5d899b7e4da66bb593adf16d2c7f9edb12fb5f4fe8fdf998f06010ea"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/package.xml",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/package.xml",
+      "available": true,
+      "bytes": 809,
+      "mtime_ns": 1796537652578133703,
+      "sha256": "17fbda8387ce7b52a20559451edaaf771b1f199b1b9c44a7e36a180429744916"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/a_odom_factor_exporter.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/a_odom_factor_exporter.cpp",
+      "available": true,
+      "bytes": 6931,
+      "mtime_ns": 1796569380755101450,
+      "sha256": "3345641129cd7558e254cc534cef7637e1e833726c26f577e113c524bad93190"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/a_pipeline_factor_exporter.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/a_pipeline_factor_exporter.cpp",
+      "available": true,
+      "bytes": 53880,
+      "mtime_ns": 1797145772628294742,
+      "sha256": "4b2ac9670fd9cc3a616a55faca8639c39e9141ad17e8c0abd182713e7c5ca6c7"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/adapters.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/adapters.cpp",
+      "available": true,
+      "bytes": 9947,
+      "mtime_ns": 1797040728180060274,
+      "sha256": "cd083482b158bf11c7279351949ba5eec070d26ea10248ad2ab9deba7fa648ee"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/b_factor_exporter.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/b_factor_exporter.cpp",
+      "available": true,
+      "bytes": 28375,
+      "mtime_ns": 1796998497082283889,
+      "sha256": "73cc35164b631036e7830b9409f2ea04d922779161971647fe9901f55a72894d"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp",
+      "available": true,
+      "bytes": 72653,
+      "mtime_ns": 1797096644657813120,
+      "sha256": "64310f818d53e67ae669bb3ab638517894b5da20a35d7a20ebb7fe3732b70bcb"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/factor_injection_probe.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/factor_injection_probe.cpp",
+      "available": true,
+      "bytes": 3052,
+      "mtime_ns": 1796515126933335512,
+      "sha256": "df141b713756f2e18e11768dc040c25dea9fa5ed4ad945d42fc098d1a681132e"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/lio_frame_input.hpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/lio_frame_input.hpp",
+      "available": true,
+      "bytes": 3198,
+      "mtime_ns": 1796536707274145775,
+      "sha256": "7f150313c3b0508b137d197c8dd68d9009f2736d1953c121644f956b34288fcc"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/src/snapshot_retry.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/snapshot_retry.cpp",
+      "available": true,
+      "bytes": 11054,
+      "mtime_ns": 1796723418490934243,
+      "sha256": "ff3bc2f3328f75564913ea46991ab3b310819fac7a84e63322cb2601741114c6"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_adapters.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_adapters.cpp",
+      "available": true,
+      "bytes": 36810,
+      "mtime_ns": 1797089867816170405,
+      "sha256": "e5c0404297e2bf5a5c2fc1515b286f18de46a6f651ad8beb593522b44f0f5895"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_lio_reset_export.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_lio_reset_export.cpp",
+      "available": true,
+      "bytes": 27404,
+      "mtime_ns": 1797098988167470061,
+      "sha256": "3d137c768984e0dc9f8f1920e28e0b0a8f1fcad6a670fca0555549cea5b1c608"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_snapshot_retry.cpp",
+      "relative_path": "solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_snapshot_retry.cpp",
+      "available": true,
+      "bytes": 17614,
+      "mtime_ns": 1796723440500035072,
+      "sha256": "abfc0d14bc4fb4cfa831f3be9f600fe62810b6d9fae4796d53a0e957f4fee915"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-accuracy-cleanup/tasks.md",
+      "relative_path": ".trae/specs/b-accuracy-cleanup/tasks.md",
+      "available": true,
+      "bytes": 49507,
+      "mtime_ns": 1797178201301764530,
+      "sha256": "bbe044fdc1925cffd92eea9966868d8f1c5633ce77ab9fa976c065eb681f1a38"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_artifacts/b_freeze_worktree.patch",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_artifacts/b_freeze_worktree.patch",
+      "available": true,
+      "bytes": 181776,
+      "mtime_ns": 1797182626311597092,
+      "sha256": "5ccd070df7a9f3ec294aa61e485b97866fe54f682666b5e476116cdc66ff9520"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_artifacts/freeze_manifest.json",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_artifacts/freeze_manifest.json",
+      "available": true,
+      "bytes": 108425,
+      "mtime_ns": 1797182462719766937,
+      "sha256": "08d99aa8f0b0757bfe8faae4d13fb3bff39856eae7872a0711c363a17d0e80e3"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_artifacts/git_cached_files_before.txt",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_artifacts/git_cached_files_before.txt",
+      "available": true,
+      "bytes": 0,
+      "mtime_ns": 1797182626285597087,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_artifacts/git_status_before.txt",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_artifacts/git_status_before.txt",
+      "available": true,
+      "bytes": 11007,
+      "mtime_ns": 1797182626285597087,
+      "sha256": "224ae4f8b79f367af110ccbd7652af2e59ade9d55c2e777b767ff595903885e2"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_artifacts/r5_r6_differences.json",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_artifacts/r5_r6_differences.json",
+      "available": true,
+      "bytes": 1400,
+      "mtime_ns": 1797182462686257566,
+      "sha256": "2ad094c25c5988a9af2ddefb20da93a0e6a684b2c5324a67858809b0a17330f6"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_artifacts/r6_source_baseline.patch",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_artifacts/r6_source_baseline.patch",
+      "available": true,
+      "bytes": 181776,
+      "mtime_ns": 1797182626333263762,
+      "sha256": "5ccd070df7a9f3ec294aa61e485b97866fe54f682666b5e476116cdc66ff9520"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_artifacts/r6_source_head.txt",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_artifacts/r6_source_head.txt",
+      "available": true,
+      "bytes": 41,
+      "mtime_ns": 1797182626333263762,
+      "sha256": "08d99914748586469eada77453319d5658e709214eec0e5d59807fffb181d6b5"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_artifacts/source_head.txt",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_artifacts/source_head.txt",
+      "available": true,
+      "bytes": 41,
+      "mtime_ns": 1797182626333263762,
+      "sha256": "6ba161e99d72d7355bcd43e018567ef276ee75364215a1bdadc8ef2a86c97af3"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_artifacts/verification.json",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_artifacts/verification.json",
+      "available": true,
+      "bytes": 531,
+      "mtime_ns": 1797182462728144280,
+      "sha256": "4ca331405a56005aa56f9909b66697dfd1c90d2f64165209349694439dfcf1cb"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/freeze_baseline.py",
+      "relative_path": ".trae/specs/b-freeze-20261214/freeze_baseline.py",
+      "available": true,
+      "bytes": 10728,
+      "mtime_ns": 1797182589054963591,
+      "sha256": "c2d078e9866e8ea7d38aa27ed0d99c0078fb3670d283dfed8c1fd5619537915e"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/spec.md",
+      "relative_path": ".trae/specs/b-freeze-20261214/spec.md",
+      "available": true,
+      "bytes": 14774,
+      "mtime_ns": 1797182149971529488,
+      "sha256": "21a850ffa5e93065dee72e836e14f86f5c7409fec5cf1ec7af6c947dbc2e30f0"
+    },
+    {
+      "path": "/home/ywj/git/Super-LIVO/.trae/specs/b-freeze-20261214/tasks.md",
+      "relative_path": ".trae/specs/b-freeze-20261214/tasks.md",
+      "available": true,
+      "bytes": 10621,
+      "mtime_ns": 1797182260813349866,
+      "sha256": "470727915d42af69784ed3f9a67713abf83f87b0adec614e879f488702468803"
+    }
+  ],
+  "runs": {
+    "r5": {
+      "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag",
+      "exists": true,
+      "validity_status": "VALID",
+      "validity_reasons": [],
+      "source_head": "8ffaad78cc8d0f4f0b92c1ae39c98aec68f13de2",
+      "source_diff_sha256": "b887601d5ce393cbcc81301caa094ebd7ba665401cb56ae9458a541ceeebf520",
+      "launch_sha256": "9657ccff8521aecdf44abcf1dc87cd7d0a281ec8bcf89e26c5e36b2d27aa38bf",
+      "domain": 220,
+      "d_workspace": "/home/ywj/slam_data/output/b_current_20261211/guard_diag/ws",
+      "msg_workspace": "/home/ywj/slam_data/output/b_current_20261211/guard_diag/ws",
+      "adapter_workspace": "/home/ywj/slam_data/output/b_online_knn_20261213",
+      "launch_args": [
+        "enable_body_color:=true",
+        "pcd_save_interval_sec:=0.0",
+        "allow_b_vio:=true",
+        "enable_fl2_vio:=true",
+        "color_cam_pose_topic:=/lio/fl2/visual_post_odom",
+        "color_cam_pose_is_lidar:=false"
+      ],
+      "expected_node_sha256": [],
+      "key_source_sha256": {
+        "solution_d_fastlivo2/scripts/fl2_experiment.py": "4d0be34ddf7675081e57fcae135aed6493cbef788fdaab6dc78692bc52c84b5a",
+        "solution_d_fastlivo2/scripts/record_trajectory.py": "933636b19ae59dd87a041603c8f2cf839cb10e6ea971e381defd5f942c4f0004",
+        "solution_d_fastlivo2/scripts/trajectory_accuracy.py": "1b9fbc35ffa7e7a977ccc659c38b8373c8ee6a60544c36c7800f0ddb266aeff3",
+        "solution_d_fastlivo2/launch/compose.launch.py": "9657ccff8521aecdf44abcf1dc87cd7d0a281ec8bcf89e26c5e36b2d27aa38bf",
+        "solution_d_fastlivo2/config/replay_qos.yaml": "06cc4d5cd150468c3206872d7e0e469a06c10d9a0a87eb7e693c163bbacc84db",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/factor_adapter.hpp": "736809d7a729430f62f6bfdc5266194595b474de697e2c4491ea9223502df324",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp": "650950dddbd4c74c6b0e5f52e7c3c8d7e6fe970d07977ef4fe152e87dfb73303",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp": "dcaba7f0480979f8f422d24af5803c98c7b5571cd74a9d8e72192ffb4bb6bec8",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_parity_codec.hpp": "028e2572b9e31bbab7aa66aca39a932a1b9678ebbb647cbfb32cb7e26cbb1fbf",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_parity_codec.cpp": "488999efc5217af12288f07a2f36490689b638ff69c44b5bfe557bfd5e4b4f11",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/CMakeLists.txt": "51459f35bd3e5637a8327fb820dbb9147e767f36787f98d78fb41d777dad156c",
+        "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/srv/ProcessVioFrame.srv": "39aa3c84d8a0dc1b97f389dcbb6e45cb10dc583e0a26c6e6399cf6d111849115",
+        "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VioParityVoxel.msg": "d96a5d45ed87e3c97e30a9cf964f2f825d95bd8929d774ab173f18aabd6f3593",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/src/image_time_relay.cpp": "19e5f3cb6eb1dea4ceef65939595408232cdc144c2488c6c28e4c4cd707a5366",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_split_types.cpp": "0e0991b141e76aaed116be26ebcf8cb7634001484bae8f4f062ab6bf09280112",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/snapshot_retry.cpp": "ff3bc2f3328f75564913ea46991ab3b310819fac7a84e63322cb2601741114c6",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/snapshot_retry.hpp": "f3c260ef5d899b7e4da66bb593adf16d2c7f9edb12fb5f4fe8fdf998f06010ea",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp": "64310f818d53e67ae669bb3ab638517894b5da20a35d7a20ebb7fe3732b70bcb",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_snapshot_retry.cpp": "abfc0d14bc4fb4cfa831f3be9f600fe62810b6d9fae4796d53a0e957f4fee915"
+      },
+      "trajectories": {
+        "pre.tum": {
+          "rows": 658,
+          "raw_rows": 658,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405851.9953334,
+          "last_s": 1661405918.191444,
+          "duration_s": 66.19611048698425,
+          "max_gap_s": 0.2004692554473877,
+          "path_m": 22.34237307020743,
+          "max_step_m": 0.11459348159030606,
+          "max_step_dt_s": 0.19999361038208008,
+          "max_step_from_s": 1661405903.8924286,
+          "max_step_to_s": 1661405904.0924222,
+          "end_xyz": [
+            -0.0697187296737924,
+            1.5208083700093953,
+            0.03799837507157569
+          ],
+          "end_distance_from_start_m": 1.5228911869076638,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/pre.tum",
+          "topic": "/lio/fl2/pre_visual_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/pre.sorted_dedup.tum",
+          "late_start_s": 0.0,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 0.4853940010070801,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/pre.metadata.json"
+        },
+        "post.tum": {
+          "rows": 658,
+          "raw_rows": 658,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405851.9953334,
+          "last_s": 1661405918.191444,
+          "duration_s": 66.19611048698425,
+          "max_gap_s": 0.2004692554473877,
+          "path_m": 22.343037851107297,
+          "max_step_m": 0.11459348159030606,
+          "max_step_dt_s": 0.19999361038208008,
+          "max_step_from_s": 1661405903.8924286,
+          "max_step_to_s": 1661405904.0924222,
+          "end_xyz": [
+            -0.0697220221490097,
+            1.5207922930071793,
+            0.03799489447492391
+          ],
+          "end_distance_from_start_m": 1.5228751955408286,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/post.tum",
+          "topic": "/lio/fl2/post_visual_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/post.sorted_dedup.tum",
+          "late_start_s": 0.0,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 0.4853940010070801,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/post.metadata.json"
+        },
+        "vio.tum": {
+          "rows": 636,
+          "raw_rows": 636,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405852.095451,
+          "last_s": 1661405918.191444,
+          "duration_s": 66.09599280357361,
+          "max_gap_s": 0.40026211738586426,
+          "path_m": 22.71791949437649,
+          "max_step_m": 0.17599100859581915,
+          "max_step_dt_s": 0.2999911308288574,
+          "max_step_from_s": 1661405903.792431,
+          "max_step_to_s": 1661405904.0924222,
+          "end_xyz": [
+            -0.06942921239339132,
+            1.5199056933652475,
+            0.036291235859046936
+          ],
+          "end_distance_from_start_m": 1.5193024683236596,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/vio.tum",
+          "topic": "/lio/fl2/visual_post_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/vio.sorted_dedup.tum",
+          "late_start_s": 0.10011768341064453,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 0.4853940010070801,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/vio.metadata.json"
+        }
+      },
+      "coverage": {
+        "residual_frames": 412,
+        "accepted_factors": 412,
+        "coverage_ratio": 1.0,
+        "r_mean_abs_px": 3.8399506942374653,
+        "residual_px_median": 3.881661622735999,
+        "huber_median": 0.8147254921961544,
+        "obs_weight_median": 0.2715911337524363,
+        "huber_source": "legacy_quality_x_obs",
+        "huber_source_counts": {
+          "legacy_quality_x_obs": 412
+        },
+        "configured_huber_source": "legacy_quality_x_obs",
+        "coverage_definition": "unique sequence/factor_stamp rows with obs_in>0; numerator=same identities whose last row result=accepted",
+        "min_coverage": 0.0,
+        "low_coverage": false,
+        "coverage_unavailable": false,
+        "coverage_gate_applied": false
+      },
+      "pcd_audit": {
+        "required": true,
+        "found_current_run": true,
+        "valid_xyz_rgb": true,
+        "wait_timed_out": false,
+        "stable_paths": [
+          "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/super_livo_visual_b_colored.pcd"
+        ]
+      },
+      "lio_npz_count": 250,
+      "files": [
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/manifest.json",
+          "relative_path": "manifest.json",
+          "available": true,
+          "bytes": 23598,
+          "mtime_ns": 1797152407479246764,
+          "sha256": "df015ad756eb6febf4d0ac499aa6690312ae92803bf9f9cf82317b3834846121"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/validity.json",
+          "relative_path": "validity.json",
+          "available": true,
+          "bytes": 12870,
+          "mtime_ns": 1797152407479246764,
+          "sha256": "9617700592689c660c848a53488f8b48dddbdf211b3e862950c1ef29618078ab"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/final_overrides.yaml",
+          "relative_path": "final_overrides.yaml",
+          "available": true,
+          "bytes": 483,
+          "mtime_ns": 1797152291746917702,
+          "sha256": "43abe6ee24c4e6c64c6cded379b969d4947118dba2273bb00e4f83877eb2fd5b"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/nodes.log",
+          "relative_path": "nodes.log",
+          "available": true,
+          "bytes": 4596170,
+          "mtime_ns": 1797152401758157566,
+          "sha256": "55ca7b0cb75b17dfca53a2743efbcd8a25143aa5fc8a63206895a06c19491781"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/play.log",
+          "relative_path": "play.log",
+          "available": true,
+          "bytes": 819,
+          "mtime_ns": 1797152319555169708,
+          "sha256": "b4904333cff2c1d313ee3d76f23cd1ed2e552148b7685dad55134ad1d1d576ff"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/pre.tum",
+          "relative_path": "pre.tum",
+          "available": true,
+          "bytes": 108185,
+          "mtime_ns": 1797152384663850366,
+          "sha256": "b5fb19b4c355a96a6d364da4fd5ef3532133e60604f62b80954f0ad61a92ae16"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/post.tum",
+          "relative_path": "post.tum",
+          "available": true,
+          "bytes": 108134,
+          "mtime_ns": 1797152384688439462,
+          "sha256": "023645b4721435f8b3a9b8dd9e27a90a6cc92722643c090ae9d2073f26a08bb3"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/vio.tum",
+          "relative_path": "vio.tum",
+          "available": true,
+          "bytes": 104595,
+          "mtime_ns": 1797152384717126740,
+          "sha256": "5d655bd4057946d8861a0283d0b71353f23ff7d8284d7409235deea5ceb343a0"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/image_state.tum",
+          "relative_path": "image_state.tum",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/pre.metadata.json",
+          "relative_path": "pre.metadata.json",
+          "available": true,
+          "bytes": 389,
+          "mtime_ns": 1797152400442653038,
+          "sha256": "1c13a5118c9e114e4bbbb9d82ca8750537a93090a2094309fd7f0fe6fd56bd91"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/post.metadata.json",
+          "relative_path": "post.metadata.json",
+          "available": true,
+          "bytes": 391,
+          "mtime_ns": 1797152400442653038,
+          "sha256": "585af63f018b42ae186ba0d59efac7fb045e2c5983d66d96a96188c673877674"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/vio.metadata.json",
+          "relative_path": "vio.metadata.json",
+          "available": true,
+          "bytes": 390,
+          "mtime_ns": 1797152400446751183,
+          "sha256": "30a6467ff32ce4d8256f9f8719f7ea11f997d6cabf813ce7db3cafef7e9777a1"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/image_state.metadata.json",
+          "relative_path": "image_state.metadata.json",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/factor_information_debug.csv",
+          "relative_path": "factor_information_debug.csv",
+          "available": true,
+          "bytes": 587295,
+          "mtime_ns": 1797152384663850366,
+          "sha256": "b8de6773a740a8b394686c41fa683fa8955e89c25cc848b2973c9ffdfde23b19"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/factor_trace.csv",
+          "relative_path": "factor_trace.csv",
+          "available": true,
+          "bytes": 59683,
+          "mtime_ns": 1797152384663850366,
+          "sha256": "d67161178b65282883c2df52b1f9678c67de92152b3495dd48d4885dcc35b3de"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/export_trace.csv",
+          "relative_path": "export_trace.csv",
+          "available": true,
+          "bytes": 79655,
+          "mtime_ns": 1797152384725323106,
+          "sha256": "0f263a735c312f3f2e7744f84e5009bad3af906b320f9dcc6319187f82ba07a1"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/vio_match_trace.csv",
+          "relative_path": "vio_match_trace.csv",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/time_semantics_summary.json",
+          "relative_path": "time_semantics_summary.json",
+          "available": true,
+          "bytes": 5029,
+          "mtime_ns": 1797178022640877216,
+          "sha256": "59cb36bebcad830b362abb1b76289cccdecb0b56f9d017ce1de8148de691376b"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/observability_summary.json",
+          "relative_path": "observability_summary.json",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/generalized_information_summary.json",
+          "relative_path": "generalized_information_summary.json",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/pcd_full_audit.json",
+          "relative_path": "pcd_full_audit.json",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/super_livo_visual_b_colored.pcd",
+          "relative_path": "super_livo_visual_b_colored.pcd",
+          "available": true,
+          "bytes": 137645594,
+          "mtime_ns": 1797152400684443590,
+          "sha256": "50539031e6d10e51831fd7d047fd5689bc9f271494c9e862a605bf77348aee01"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/runtime_elf_hashes.json",
+          "relative_path": "runtime_elf_hashes.json",
+          "available": true,
+          "bytes": 1792,
+          "mtime_ns": 1797152400442653038,
+          "sha256": "96057a73271898b83914e222713792cacbfa0315efe7abb64fbd14a0de15dc10"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/startup_runtime_elf_hashes.json",
+          "relative_path": "startup_runtime_elf_hashes.json",
+          "available": true,
+          "bytes": 1792,
+          "mtime_ns": 1797152319153571670,
+          "sha256": "96057a73271898b83914e222713792cacbfa0315efe7abb64fbd14a0de15dc10"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/topology.json",
+          "relative_path": "topology.json",
+          "available": true,
+          "bytes": 11895,
+          "mtime_ns": 1797152319038829373,
+          "sha256": "9e420f31315f109d1643750c73f24af1ff7c506883f4a9a62bc5461910a8cfba"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/lio_points.record.log",
+          "relative_path": "lio_points.record.log",
+          "available": true,
+          "bytes": 1617,
+          "mtime_ns": 1797152400442653038,
+          "sha256": "547447c46410bdd06ce3bf8b8b5b00de33cff1cefeaddedf1b513996d738646d"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/INVALID_FOR_ACCURACY.txt",
+          "relative_path": "INVALID_FOR_ACCURACY.txt",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r5_diag/pcd_views/views.json",
+          "relative_path": "pcd_views/views.json",
+          "available": false
+        }
+      ]
+    },
+    "r6": {
+      "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict",
+      "exists": true,
+      "validity_status": "VALID",
+      "validity_reasons": [],
+      "source_head": "8ffaad78cc8d0f4f0b92c1ae39c98aec68f13de2",
+      "source_diff_sha256": "e903ae39b93137e571ef52873eb876f763fd4e70987c18866ae79f2124554d8b",
+      "launch_sha256": "f403491f958ad74a796ddad1d2fbbe3e86c34a0308b39833fa81cc31994965d3",
+      "domain": 202,
+      "d_workspace": "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws",
+      "msg_workspace": "/home/ywj/slam_data/output/b_current_20261211/guard_diag/ws",
+      "adapter_workspace": "/home/ywj/slam_data/output/b_online_knn_20261213",
+      "launch_args": [
+        "vio_frame_topic:=/lio/fl2/vio_frame",
+        "vio_preserve_scan_geometry:=true",
+        "enable_body_color:=true",
+        "pcd_save_interval_sec:=0.0",
+        "allow_b_vio:=true",
+        "enable_fl2_vio:=true",
+        "color_cam_pose_topic:=/lio/fl2/visual_post_odom",
+        "color_cam_pose_is_lidar:=false"
+      ],
+      "expected_node_sha256": [
+        "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws/install/fast_livo_split/lib/fast_livo_split/fl2_lio_node=4d880d5875f1d92989649c08b9ca8a869abd29e31bd51024d26e0312baf391d9",
+        "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws/install/fast_livo_split/lib/fast_livo_split/fl2_vio_node=edcff7c6a192e72f6ca750d202016be396d1a15775fe48dba1d4dd030c20c190"
+      ],
+      "key_source_sha256": {
+        "solution_d_fastlivo2/scripts/fl2_experiment.py": "7c9779a19ae6cc2af3c19a370bf7230af4bde77cf1f818731f34b0fd178fa2e5",
+        "solution_d_fastlivo2/scripts/record_trajectory.py": "933636b19ae59dd87a041603c8f2cf839cb10e6ea971e381defd5f942c4f0004",
+        "solution_d_fastlivo2/scripts/trajectory_accuracy.py": "1b9fbc35ffa7e7a977ccc659c38b8373c8ee6a60544c36c7800f0ddb266aeff3",
+        "solution_d_fastlivo2/launch/compose.launch.py": "f403491f958ad74a796ddad1d2fbbe3e86c34a0308b39833fa81cc31994965d3",
+        "solution_d_fastlivo2/config/replay_qos.yaml": "06cc4d5cd150468c3206872d7e0e469a06c10d9a0a87eb7e693c163bbacc84db",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/factor_adapter.hpp": "736809d7a729430f62f6bfdc5266194595b474de697e2c4491ea9223502df324",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp": "07b5b7384ae13b1573d2043751afe57880450ce376f9e6deb02afdc633c366d6",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp": "8ebf0ba31faf6e8a97a7b1490bff0f14225676ed9a35034879ed3a30d741bd7f",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_parity_codec.hpp": "028e2572b9e31bbab7aa66aca39a932a1b9678ebbb647cbfb32cb7e26cbb1fbf",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_parity_codec.cpp": "488999efc5217af12288f07a2f36490689b638ff69c44b5bfe557bfd5e4b4f11",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/CMakeLists.txt": "51459f35bd3e5637a8327fb820dbb9147e767f36787f98d78fb41d777dad156c",
+        "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/srv/ProcessVioFrame.srv": "39aa3c84d8a0dc1b97f389dcbb6e45cb10dc583e0a26c6e6399cf6d111849115",
+        "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VioParityVoxel.msg": "d96a5d45ed87e3c97e30a9cf964f2f825d95bd8929d774ab173f18aabd6f3593",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/src/image_time_relay.cpp": "19e5f3cb6eb1dea4ceef65939595408232cdc144c2488c6c28e4c4cd707a5366",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_split_types.cpp": "0e0991b141e76aaed116be26ebcf8cb7634001484bae8f4f062ab6bf09280112",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/snapshot_retry.cpp": "ff3bc2f3328f75564913ea46991ab3b310819fac7a84e63322cb2601741114c6",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/snapshot_retry.hpp": "f3c260ef5d899b7e4da66bb593adf16d2c7f9edb12fb5f4fe8fdf998f06010ea",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp": "64310f818d53e67ae669bb3ab638517894b5da20a35d7a20ebb7fe3732b70bcb",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_snapshot_retry.cpp": "abfc0d14bc4fb4cfa831f3be9f600fe62810b6d9fae4796d53a0e957f4fee915"
+      },
+      "trajectories": {
+        "pre.tum": {
+          "rows": 614,
+          "raw_rows": 614,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405851.9953334,
+          "last_s": 1661405918.191444,
+          "duration_s": 66.19611048698425,
+          "max_gap_s": 0.39995765686035156,
+          "path_m": 27.14994816953687,
+          "max_step_m": 0.2991244703000179,
+          "max_step_dt_s": 0.20026493072509766,
+          "max_step_from_s": 1661405873.4939568,
+          "max_step_to_s": 1661405873.6942217,
+          "end_xyz": [
+            0.12877626959733562,
+            -2.857244759468833,
+            -0.06616497961507982
+          ],
+          "end_distance_from_start_m": 2.860901889441248,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/pre.tum",
+          "topic": "/lio/fl2/pre_visual_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/pre.sorted_dedup.tum",
+          "late_start_s": 0.0,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 0.4853940010070801,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/pre.metadata.json"
+        },
+        "post.tum": {
+          "rows": 614,
+          "raw_rows": 614,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405851.9953334,
+          "last_s": 1661405918.191444,
+          "duration_s": 66.19611048698425,
+          "max_gap_s": 0.39995765686035156,
+          "path_m": 27.14969617241921,
+          "max_step_m": 0.2991244703000179,
+          "max_step_dt_s": 0.20026493072509766,
+          "max_step_from_s": 1661405873.4939568,
+          "max_step_to_s": 1661405873.6942217,
+          "end_xyz": [
+            0.12877626959733562,
+            -2.857244759468833,
+            -0.06616497961507982
+          ],
+          "end_distance_from_start_m": 2.860901889441248,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/post.tum",
+          "topic": "/lio/fl2/post_visual_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/post.sorted_dedup.tum",
+          "late_start_s": 0.0,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 0.4853940010070801,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/post.metadata.json"
+        },
+        "vio.tum": {
+          "rows": 561,
+          "raw_rows": 561,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405852.195454,
+          "last_s": 1661405918.191444,
+          "duration_s": 65.99599003791809,
+          "max_gap_s": 0.5999717712402344,
+          "path_m": 27.374171384318053,
+          "max_step_m": 0.7290579110839379,
+          "max_step_dt_s": 0.5005898475646973,
+          "max_step_from_s": 1661405873.193632,
+          "max_step_to_s": 1661405873.6942217,
+          "end_xyz": [
+            0.12934115486830908,
+            -2.853153717993271,
+            -0.06697588133500137
+          ],
+          "end_distance_from_start_m": 2.8523352657797156,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/vio.tum",
+          "topic": "/lio/fl2/visual_post_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/vio.sorted_dedup.tum",
+          "late_start_s": 0.2001204490661621,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 0.4853940010070801,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/vio.metadata.json"
+        }
+      },
+      "coverage": {
+        "residual_frames": 187,
+        "accepted_factors": 187,
+        "coverage_ratio": 1.0,
+        "r_mean_abs_px": 3.801265375038518,
+        "residual_px_median": 3.867482107431971,
+        "huber_median": 0.8802630658957614,
+        "obs_weight_median": 0.3057468463552358,
+        "huber_source": "legacy_quality_x_obs",
+        "huber_source_counts": {
+          "legacy_quality_x_obs": 187
+        },
+        "configured_huber_source": "legacy_quality_x_obs",
+        "coverage_definition": "unique sequence/factor_stamp rows with obs_in>0; numerator=same identities whose last row result=accepted",
+        "min_coverage": 0.0,
+        "low_coverage": false,
+        "coverage_unavailable": false,
+        "coverage_gate_applied": false
+      },
+      "pcd_audit": {
+        "required": true,
+        "found_current_run": true,
+        "valid_xyz_rgb": true,
+        "wait_timed_out": false,
+        "stable_paths": [
+          "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/super_livo_visual_b_colored.pcd"
+        ]
+      },
+      "lio_npz_count": 195,
+      "files": [
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/manifest.json",
+          "relative_path": "manifest.json",
+          "available": true,
+          "bytes": 25843,
+          "mtime_ns": 1797177480991509731,
+          "sha256": "f70de96b3db5e48012afbd51b867cb611a5874a1c86fa790e31c976f6428343e"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/validity.json",
+          "relative_path": "validity.json",
+          "available": true,
+          "bytes": 14166,
+          "mtime_ns": 1797177480987234257,
+          "sha256": "88e1a995f41db2e598704106fcb6dc069020c7e2122c78866e82a172c0934ce4"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/final_overrides.yaml",
+          "relative_path": "final_overrides.yaml",
+          "available": true,
+          "bytes": 515,
+          "mtime_ns": 1797177368128345397,
+          "sha256": "18d32ef2f8f1f2806027133d116223d39778d8cca455fdc8b00b751f6394a554"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/nodes.log",
+          "relative_path": "nodes.log",
+          "available": true,
+          "bytes": 4385505,
+          "mtime_ns": 1797177475310592045,
+          "sha256": "61976d0dad242a51c75889f5986e0396d0c29003441dbf57e803164695bd3830"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/play.log",
+          "relative_path": "play.log",
+          "available": true,
+          "bytes": 819,
+          "mtime_ns": 1797177396217402305,
+          "sha256": "b657fb358f2159cc506b304ad8e637fd7500b28bafaf4b3f9fc9e27ff5a649ee"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/pre.tum",
+          "relative_path": "pre.tum",
+          "available": true,
+          "bytes": 101042,
+          "mtime_ns": 1797177459195123989,
+          "sha256": "4ada6833e4b01a4806418df093299e4f7cb652e19af44ec4f330ecd6d4886c61"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/post.tum",
+          "relative_path": "post.tum",
+          "available": true,
+          "bytes": 101053,
+          "mtime_ns": 1797177459221123991,
+          "sha256": "176db2969d6897a341a1bb52299e7b1d2834ff5a06e2689fc5f839748e9d5d7f"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/vio.tum",
+          "relative_path": "vio.tum",
+          "available": true,
+          "bytes": 92279,
+          "mtime_ns": 1797177459255790661,
+          "sha256": "73c7a15f144388cd714af4e8f1bab4da1d78290a1619dc4f1d2bce5b1bff09fc"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/image_state.tum",
+          "relative_path": "image_state.tum",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/pre.metadata.json",
+          "relative_path": "pre.metadata.json",
+          "available": true,
+          "bytes": 397,
+          "mtime_ns": 1797177473865366212,
+          "sha256": "abdeaaf997b73ee3deabc25b3f5300cea1ebabae1777a639c056d659c52d0995"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/post.metadata.json",
+          "relative_path": "post.metadata.json",
+          "available": true,
+          "bytes": 399,
+          "mtime_ns": 1797177473865366212,
+          "sha256": "082864681c0f86411c917d651ac8c3064cd298548c8196df2f69cbcb02f7f98b"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/vio.metadata.json",
+          "relative_path": "vio.metadata.json",
+          "available": true,
+          "bytes": 398,
+          "mtime_ns": 1797177473865366212,
+          "sha256": "d60a8ac494c4fea60d00b547cb70fa1355a8807b50bca20f22b8ad04bf6c5bdc"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/image_state.metadata.json",
+          "relative_path": "image_state.metadata.json",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/factor_information_debug.csv",
+          "relative_path": "factor_information_debug.csv",
+          "available": true,
+          "bytes": 685781,
+          "mtime_ns": 1797177459104123980,
+          "sha256": "851b260c58e7378b09423bb6c23ce707dbd6a099b198de6133a1815d17e07cb2"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/factor_trace.csv",
+          "relative_path": "factor_trace.csv",
+          "available": true,
+          "bytes": 30616,
+          "mtime_ns": 1797177459104123980,
+          "sha256": "5f84ecbfed1af577c9456ad437da401d7dee9e159b777aaf1862170acf74b454"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/export_trace.csv",
+          "relative_path": "export_trace.csv",
+          "available": true,
+          "bytes": 64158,
+          "mtime_ns": 1797177459277457330,
+          "sha256": "6f23b582b7adbebd3551832798b8970d0f78a7f530f8460876aa78cc6bdc75b5"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/vio_match_trace.csv",
+          "relative_path": "vio_match_trace.csv",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/time_semantics_summary.json",
+          "relative_path": "time_semantics_summary.json",
+          "available": true,
+          "bytes": 5021,
+          "mtime_ns": 1797177978952807202,
+          "sha256": "1688265dbc6ca2c2dffac2d55180062a87655eb1a29a0d977a29c3dcfd8aae32"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/observability_summary.json",
+          "relative_path": "observability_summary.json",
+          "available": true,
+          "bytes": 30498,
+          "mtime_ns": 1797177619957527694,
+          "sha256": "446594511509b3f7ec17d85cce654e1ef5a5a2d03646ab9333a2851e60c7c79e"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/generalized_information_summary.json",
+          "relative_path": "generalized_information_summary.json",
+          "available": true,
+          "bytes": 20967,
+          "mtime_ns": 1797177901985815444,
+          "sha256": "d2b3b681214a7689585c5ac436c515bebdde6e776fcbf4e46a55116e91fe6cb7"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/pcd_full_audit.json",
+          "relative_path": "pcd_full_audit.json",
+          "available": true,
+          "bytes": 810,
+          "mtime_ns": 1797178140556112207,
+          "sha256": "ef46da329658b00a9373cfded5e22e8dfd8d8aead8c575c17c739a4cfb3fb0f1"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/super_livo_visual_b_colored.pcd",
+          "relative_path": "super_livo_visual_b_colored.pcd",
+          "available": true,
+          "bytes": 120002650,
+          "mtime_ns": 1797177474228761147,
+          "sha256": "696e4f6e3b599800defbaf2124a03ef69465306c127890878413a688db1b982d"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/runtime_elf_hashes.json",
+          "relative_path": "runtime_elf_hashes.json",
+          "available": true,
+          "bytes": 1839,
+          "mtime_ns": 1797177473861189258,
+          "sha256": "6725baeda9aef35aae06b84bc2783bdcac432304ed2f15b515a580930fb2eb5b"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/startup_runtime_elf_hashes.json",
+          "relative_path": "startup_runtime_elf_hashes.json",
+          "available": true,
+          "bytes": 1839,
+          "mtime_ns": 1797177395771068929,
+          "sha256": "6725baeda9aef35aae06b84bc2783bdcac432304ed2f15b515a580930fb2eb5b"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/topology.json",
+          "relative_path": "topology.json",
+          "available": true,
+          "bytes": 11595,
+          "mtime_ns": 1797177395641068917,
+          "sha256": "7d7853b41ddb658d54184bc8505f599308c8bfb5c8f23f1ed7f9f08f3d5f1775"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/lio_points.record.log",
+          "relative_path": "lio_points.record.log",
+          "available": true,
+          "bytes": 1354,
+          "mtime_ns": 1797177473865366212,
+          "sha256": "7165db496575a8c023f9bce728c9525e3e26d634c42fa42219ec98ac3b56d383"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/INVALID_FOR_ACCURACY.txt",
+          "relative_path": "INVALID_FOR_ACCURACY.txt",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_vio_color_full_r6_light_strict/pcd_views/views.json",
+          "relative_path": "pcd_views/views.json",
+          "available": true,
+          "bytes": 3291,
+          "mtime_ns": 1797177680334020039,
+          "sha256": "f220f2170ee0c95fb6c5b8a1e063be756e1943452390eda1574bb6f865395f86"
+        }
+      ]
+    },
+    "r7_invalid": {
+      "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu",
+      "exists": true,
+      "validity_status": "RECORDING_FAILED",
+      "validity_reasons": [
+        "recorder_lio_points_EXIT_1",
+        "recorder_lio_points_STOP_RC_1",
+        "recorder_pre.tum_STOP_RC_1",
+        "recorder_post.tum_STOP_RC_1",
+        "recorder_vio.tum_STOP_RC_1",
+        "recorder_image_state.tum_STOP_RC_1",
+        "POST_SIGINT_SEGV_SEE_LOG",
+        "TRAJECTORY_COVERAGE_BELOW_0.50:pre.tum,post.tum,vio.tum,image_state.tum"
+      ],
+      "source_head": "8ffaad78cc8d0f4f0b92c1ae39c98aec68f13de2",
+      "source_diff_sha256": "e903ae39b93137e571ef52873eb876f763fd4e70987c18866ae79f2124554d8b",
+      "launch_sha256": "f403491f958ad74a796ddad1d2fbbe3e86c34a0308b39833fa81cc31994965d3",
+      "domain": 202,
+      "d_workspace": "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws",
+      "msg_workspace": "/home/ywj/slam_data/output/b_current_20261211/guard_diag/ws",
+      "adapter_workspace": "/home/ywj/slam_data/output/b_online_knn_20261213",
+      "launch_args": [
+        "vio_frame_topic:=/lio/fl2/vio_frame",
+        "vio_preserve_scan_geometry:=true",
+        "enable_body_color:=true",
+        "pcd_save_interval_sec:=0.0",
+        "allow_b_vio:=true",
+        "enable_fl2_vio:=true",
+        "color_cam_pose_topic:=/lio/fl2/visual_post_odom",
+        "color_cam_pose_is_lidar:=false"
+      ],
+      "expected_node_sha256": [
+        "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws/install/fast_livo_split/lib/fast_livo_split/fl2_lio_node=4d880d5875f1d92989649c08b9ca8a869abd29e31bd51024d26e0312baf391d9",
+        "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws/install/fast_livo_split/lib/fast_livo_split/fl2_vio_node=edcff7c6a192e72f6ca750d202016be396d1a15775fe48dba1d4dd030c20c190"
+      ],
+      "key_source_sha256": {
+        "solution_d_fastlivo2/scripts/fl2_experiment.py": "7c9779a19ae6cc2af3c19a370bf7230af4bde77cf1f818731f34b0fd178fa2e5",
+        "solution_d_fastlivo2/scripts/record_trajectory.py": "933636b19ae59dd87a041603c8f2cf839cb10e6ea971e381defd5f942c4f0004",
+        "solution_d_fastlivo2/scripts/trajectory_accuracy.py": "1b9fbc35ffa7e7a977ccc659c38b8373c8ee6a60544c36c7800f0ddb266aeff3",
+        "solution_d_fastlivo2/launch/compose.launch.py": "f403491f958ad74a796ddad1d2fbbe3e86c34a0308b39833fa81cc31994965d3",
+        "solution_d_fastlivo2/config/replay_qos.yaml": "06cc4d5cd150468c3206872d7e0e469a06c10d9a0a87eb7e693c163bbacc84db",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/factor_adapter.hpp": "736809d7a729430f62f6bfdc5266194595b474de697e2c4491ea9223502df324",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_lio_node.cpp": "07b5b7384ae13b1573d2043751afe57880450ce376f9e6deb02afdc633c366d6",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/src/fl2_vio_node.cpp": "8ebf0ba31faf6e8a97a7b1490bff0f14225676ed9a35034879ed3a30d741bd7f",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/include/fast_livo_split/vio_parity_codec.hpp": "028e2572b9e31bbab7aa66aca39a932a1b9678ebbb647cbfb32cb7e26cbb1fbf",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_vio_parity_codec.cpp": "488999efc5217af12288f07a2f36490689b638ff69c44b5bfe557bfd5e4b4f11",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/CMakeLists.txt": "51459f35bd3e5637a8327fb820dbb9147e767f36787f98d78fb41d777dad156c",
+        "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/srv/ProcessVioFrame.srv": "39aa3c84d8a0dc1b97f389dcbb6e45cb10dc583e0a26c6e6399cf6d111849115",
+        "solution_d_fastlivo2/ws_src/fast_livo_split_msgs/msg/VioParityVoxel.msg": "d96a5d45ed87e3c97e30a9cf964f2f825d95bd8929d774ab173f18aabd6f3593",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/src/image_time_relay.cpp": "19e5f3cb6eb1dea4ceef65939595408232cdc144c2488c6c28e4c4cd707a5366",
+        "solution_d_fastlivo2/ws_src/fast_livo_split/tests/test_split_types.cpp": "0e0991b141e76aaed116be26ebcf8cb7634001484bae8f4f062ab6bf09280112",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/snapshot_retry.cpp": "ff3bc2f3328f75564913ea46991ab3b310819fac7a84e63322cb2601741114c6",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/include/visual_factor_adapters/snapshot_retry.hpp": "f3c260ef5d899b7e4da66bb593adf16d2c7f9edb12fb5f4fe8fdf998f06010ea",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/src/c_factor_exporter.cpp": "64310f818d53e67ae669bb3ab638517894b5da20a35d7a20ebb7fe3732b70bcb",
+        "solution_d_fastlivo2/ws_src/visual_factor_adapters/tests/test_snapshot_retry.cpp": "abfc0d14bc4fb4cfa831f3be9f600fe62810b6d9fae4796d53a0e957f4fee915"
+      },
+      "trajectories": {
+        "pre.tum": {
+          "rows": 230,
+          "raw_rows": 230,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405852.095451,
+          "last_s": 1661405876.1935046,
+          "duration_s": 24.098053455352783,
+          "max_gap_s": 0.40042781829833984,
+          "path_m": 7.415403861518241,
+          "max_step_m": 0.20856644852423772,
+          "max_step_dt_s": 0.40042781829833984,
+          "max_step_from_s": 1661405859.9944098,
+          "max_step_to_s": 1661405860.3948376,
+          "end_xyz": [
+            -0.2842252832768541,
+            -2.572702762526618,
+            1.1401738794526033
+          ],
+          "end_distance_from_start_m": 2.8284957680827434,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/pre.tum",
+          "topic": "/lio/fl2/pre_visual_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/pre.sorted_dedup.tum",
+          "late_start_s": 0.10011768341064453,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 42.483333349227905,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/pre.metadata.json"
+        },
+        "post.tum": {
+          "rows": 230,
+          "raw_rows": 230,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405852.095451,
+          "last_s": 1661405876.1935046,
+          "duration_s": 24.098053455352783,
+          "max_gap_s": 0.40042781829833984,
+          "path_m": 7.415159876172604,
+          "max_step_m": 0.20859562538716236,
+          "max_step_dt_s": 0.40042781829833984,
+          "max_step_from_s": 1661405859.9944098,
+          "max_step_to_s": 1661405860.3948376,
+          "end_xyz": [
+            -0.2842284123769358,
+            -2.572818656892496,
+            1.1401734842184534
+          ],
+          "end_distance_from_start_m": 2.8286013425081458,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/post.tum",
+          "topic": "/lio/fl2/post_visual_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/post.sorted_dedup.tum",
+          "late_start_s": 0.10011768341064453,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 42.483333349227905,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/post.metadata.json"
+        },
+        "vio.tum": {
+          "rows": 226,
+          "raw_rows": 226,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405852.2955918,
+          "last_s": 1661405876.0939174,
+          "duration_s": 23.798325538635254,
+          "max_gap_s": 0.40042781829833984,
+          "path_m": 7.363412297057546,
+          "max_step_m": 0.20692147545223666,
+          "max_step_dt_s": 0.40042781829833984,
+          "max_step_from_s": 1661405859.9944098,
+          "max_step_to_s": 1661405860.3948376,
+          "end_xyz": [
+            -0.2851084079287205,
+            -2.5129339862488207,
+            1.1367095736533566
+          ],
+          "end_distance_from_start_m": 2.777659323483717,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/vio.tum",
+          "topic": "/lio/fl2/visual_post_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/vio.sorted_dedup.tum",
+          "late_start_s": 0.3002583980560303,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 42.58292055130005,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/vio.metadata.json"
+        },
+        "image_state.tum": {
+          "rows": 230,
+          "raw_rows": 230,
+          "duplicate_or_reversed_dt": 0,
+          "first_s": 1661405851.9953334,
+          "last_s": 1661405876.0939174,
+          "duration_s": 24.098583936691284,
+          "max_gap_s": 0.40042781829833984,
+          "path_m": 7.363564955785789,
+          "max_step_m": 0.20859562538716236,
+          "max_step_dt_s": 0.40042781829833984,
+          "max_step_from_s": 1661405859.9944098,
+          "max_step_to_s": 1661405860.3948376,
+          "end_xyz": [
+            -0.2833697795351966,
+            -2.5212335664785726,
+            1.1459547302417321
+          ],
+          "end_distance_from_start_m": 2.783905417296983,
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/image_state.tum",
+          "topic": "/lio/fl2/image_state_odom",
+          "sorted_dedup_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/image_state.sorted_dedup.tum",
+          "late_start_s": 0.0,
+          "expected_header_end_s": 1661405918.676838,
+          "end_missing_s": 42.58292055130005,
+          "metadata_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/image_state.metadata.json"
+        }
+      },
+      "coverage": {
+        "residual_frames": 123,
+        "accepted_factors": 123,
+        "coverage_ratio": 1.0,
+        "r_mean_abs_px": 3.9002140449498564,
+        "residual_px_median": 3.9684409583345333,
+        "huber_median": 0.8024082762493688,
+        "obs_weight_median": 0.2674834261573431,
+        "huber_source": "legacy_quality_x_obs",
+        "huber_source_counts": {
+          "legacy_quality_x_obs": 123
+        },
+        "configured_huber_source": "legacy_quality_x_obs",
+        "coverage_definition": "unique sequence/factor_stamp rows with obs_in>0; numerator=same identities whose last row result=accepted",
+        "min_coverage": 0.0,
+        "low_coverage": false,
+        "coverage_unavailable": false,
+        "coverage_gate_applied": false
+      },
+      "pcd_audit": {
+        "required": true,
+        "found_current_run": true,
+        "valid_xyz_rgb": true,
+        "wait_timed_out": false,
+        "stable_paths": [
+          "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/super_livo_visual_b_colored.pcd"
+        ]
+      },
+      "lio_npz_count": 0,
+      "files": [
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/manifest.json",
+          "relative_path": "manifest.json",
+          "available": true,
+          "bytes": 26143,
+          "mtime_ns": 1797178483707331655,
+          "sha256": "835ec84439c4af670e1795eedad119dc75c66e2cd2bf97920833b30fabdefdec"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/validity.json",
+          "relative_path": "validity.json",
+          "available": true,
+          "bytes": 16482,
+          "mtime_ns": 1797178483707331655,
+          "sha256": "a124b0df5cc796b988d5a5edfacbbf04bf25ad6a8c70bac8747127ec588cf868"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/final_overrides.yaml",
+          "relative_path": "final_overrides.yaml",
+          "available": true,
+          "bytes": 606,
+          "mtime_ns": 1797178421096196731,
+          "sha256": "969563317f7ec0727b8efe7c7c202b64336ed88c450c4dcb038d2f36de0e7937"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/nodes.log",
+          "relative_path": "nodes.log",
+          "available": true,
+          "bytes": 1661248,
+          "mtime_ns": 1797178478021554469,
+          "sha256": "79f2001edf904dae0ebbbbdfca282d15ecd8e4af97875ae652be0febd08e06a4"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/play.log",
+          "relative_path": "play.log",
+          "available": true,
+          "bytes": 949,
+          "mtime_ns": 1797178476240554269,
+          "sha256": "c36450c6f0a16efa9fef1ccefbf94715c30f1b142b4ce3fd59ba978fab943bf7"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/pre.tum",
+          "relative_path": "pre.tum",
+          "available": true,
+          "bytes": 38163,
+          "mtime_ns": 1797178476205887598,
+          "sha256": "dcdcde7bd1fe5030102dc94bea0d0e9f7c6d99b093b9fad649746dbcd6a4aac6"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/post.tum",
+          "relative_path": "post.tum",
+          "available": true,
+          "bytes": 38189,
+          "mtime_ns": 1797178476223220934,
+          "sha256": "87ab1b56bcdb1363e0a0fbd87203f0121b9be57899570e6254f34152619a0b68"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/vio.tum",
+          "relative_path": "vio.tum",
+          "available": true,
+          "bytes": 37553,
+          "mtime_ns": 1797178476158220926,
+          "sha256": "485e70045f5972baf979657581acee5dfba563f82406fae0f49af224f069fb17"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/image_state.tum",
+          "relative_path": "image_state.tum",
+          "available": true,
+          "bytes": 38059,
+          "mtime_ns": 1797178476140887591,
+          "sha256": "ee876252d5624f915b165ccd469c84c7b6d67f3bdeaa48685190978df4937723"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/pre.metadata.json",
+          "relative_path": "pre.metadata.json",
+          "available": true,
+          "bytes": 387,
+          "mtime_ns": 1797178476244887603,
+          "sha256": "b2d225b16792f85ae800be763279ab510dbb7cb6c0c470438ce4dc63cb1260e2"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/post.metadata.json",
+          "relative_path": "post.metadata.json",
+          "available": true,
+          "bytes": 389,
+          "mtime_ns": 1797178476244887603,
+          "sha256": "fe986f49c348ccb5c6b98a762d6f44a7c2f955cc14f56129d33a91f388d13979"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/vio.metadata.json",
+          "relative_path": "vio.metadata.json",
+          "available": true,
+          "bytes": 388,
+          "mtime_ns": 1797178476244887603,
+          "sha256": "08349b173df83a58c35ee05f1b07aa27a0ef6863115f26859577286d739e137b"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/image_state.metadata.json",
+          "relative_path": "image_state.metadata.json",
+          "available": true,
+          "bytes": 396,
+          "mtime_ns": 1797178476244887603,
+          "sha256": "619ad8825eec9acaa5f4410fb0b3863ccac42658d658b4ced42cba8c8c020adb"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/factor_information_debug.csv",
+          "relative_path": "factor_information_debug.csv",
+          "available": true,
+          "bytes": 451534,
+          "mtime_ns": 1797178476205887598,
+          "sha256": "2bb14cac7eb24bfeae6a5362d514a844aa148ff3bb77e88996ae4cea00081d18"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/factor_trace.csv",
+          "relative_path": "factor_trace.csv",
+          "available": true,
+          "bytes": 17771,
+          "mtime_ns": 1797178476205887598,
+          "sha256": "7a75186ea302e93c9cdc230d39ac3b986bf772ca620161f6a7e26789e2098b6b"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/export_trace.csv",
+          "relative_path": "export_trace.csv",
+          "available": true,
+          "bytes": 26577,
+          "mtime_ns": 1797178476166887594,
+          "sha256": "ff4d1294bd22beacbce49da6d554344f85dc25ad3041ba41d1c1465c9498704e"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/vio_match_trace.csv",
+          "relative_path": "vio_match_trace.csv",
+          "available": true,
+          "bytes": 238606,
+          "mtime_ns": 1797178476223220934,
+          "sha256": "ded0237fa076d82b78194722ba6bfa4c8dbfc608fc19b892502a4d785d5f9ec4"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/time_semantics_summary.json",
+          "relative_path": "time_semantics_summary.json",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/observability_summary.json",
+          "relative_path": "observability_summary.json",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/generalized_information_summary.json",
+          "relative_path": "generalized_information_summary.json",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/pcd_full_audit.json",
+          "relative_path": "pcd_full_audit.json",
+          "available": false
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/super_livo_visual_b_colored.pcd",
+          "relative_path": "super_livo_visual_b_colored.pcd",
+          "available": true,
+          "bytes": 46272058,
+          "mtime_ns": 1797178476348887614,
+          "sha256": "eceda3d166560f181aa0834079627dda22a076e3e63344c1954cc8fd4d71c08b"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/runtime_elf_hashes.json",
+          "relative_path": "runtime_elf_hashes.json",
+          "available": true,
+          "bytes": 2104,
+          "mtime_ns": 1797178476240554269,
+          "sha256": "82fa381d4614445a9f56b2ffefc36c6b6cebb6e7bdca586c50b47e93073f4151"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/startup_runtime_elf_hashes.json",
+          "relative_path": "startup_runtime_elf_hashes.json",
+          "available": true,
+          "bytes": 1973,
+          "mtime_ns": 1797178453015007500,
+          "sha256": "178c9f0fb3f2e9d587b4ddb8f328373a82e467db91975db81aa6d866b2fc0532"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/topology.json",
+          "relative_path": "topology.json",
+          "available": true,
+          "bytes": 12700,
+          "mtime_ns": 1797178452859007482,
+          "sha256": "b8934d275267ce0ed177e3568aeb5e46c0301db148899fdb5a0cdafe54f0fc2a"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/lio_points.record.log",
+          "relative_path": "lio_points.record.log",
+          "available": true,
+          "bytes": 1612,
+          "mtime_ns": 1797178454765674364,
+          "sha256": "b4370e29a00ba241638e1630581c18b586c19fb14d18b30aaf976fdb34d6c519"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/INVALID_FOR_ACCURACY.txt",
+          "relative_path": "INVALID_FOR_ACCURACY.txt",
+          "available": true,
+          "bytes": 828,
+          "mtime_ns": 1797178714573286067,
+          "sha256": "0779b79a7d5c04c947538eadc2ee3e8b967c193487c3df7d4e9a73bb5d58713b"
+        },
+        {
+          "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/online/bright_b_full_r7_perturb_imu/pcd_views/views.json",
+          "relative_path": "pcd_views/views.json",
+          "available": false
+        }
+      ]
+    }
+  },
+  "current_diagnostic_elves": [
+    {
+      "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws/install/fast_livo_split/lib/fast_livo_split/fl2_lio_node",
+      "relative_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws/install/fast_livo_split/lib/fast_livo_split/fl2_lio_node",
+      "available": true,
+      "bytes": 4943960,
+      "mtime_ns": 1797176592844387854,
+      "sha256": "4d880d5875f1d92989649c08b9ca8a869abd29e31bd51024d26e0312baf391d9"
+    },
+    {
+      "path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws/install/fast_livo_split/lib/fast_livo_split/fl2_vio_node",
+      "relative_path": "/home/ywj/slam_data/output/b_pose_recolor_20261213/diagnostics/vio_reliable_ws/install/fast_livo_split/lib/fast_livo_split/fl2_vio_node",
+      "available": true,
+      "bytes": 4622360,
+      "mtime_ns": 1797176592866054525,
+      "sha256": "edcff7c6a192e72f6ca750d202016be396d1a15775fe48dba1d4dd030c20c190"
+    }
+  ],
+  "valid_run_selection": {
+    "r5": true,
+    "r6": true,
+    "r7_invalid": false,
+    "rule": "Only VALID complete runs enter accuracy/quality summaries. Short windows and offline fixed-observation tests are separate categories."
+  }
+}

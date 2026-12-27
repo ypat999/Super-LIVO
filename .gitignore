@@ -232,3 +232,57 @@ wsl.txt
 solution_c_high_precision_vio/build/
 solution_c_high_precision_vio/install/
 solution_c_high_precision_vio/log/
+
+# 本地 colcon/符号链接工作区与安装清单（源码仍在 ws_src/）
+/solution_d_fastlivo2/ws/
+/solution_a_lightweight/super_livo_visual_a/log/
+/symlink_install_manifest.txt
+
+
+
+# 本地传感器数据与临时验证产物
+/recordings/
+
+# Python 缓存、虚拟环境与打包产物
+__pycache__/
+*.py[codz]
+*$py.class
+*.so
+*.egg-info/
+*.egg
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.log
+
+# ROS 2 / colcon 构建产物
+/build/
+/install/
+/log/
+/Log/
+**/build/
+**/install/
+**/log/
+solution_d_fastlivo2/ws/
+symlink_install_manifest.txt
+
+# 编辑器 / 本地工具状态
+.vscode/
+.idea/
+.trae-html-share-packages/
+
+# 其他本地文件
+wsl.txt
+*.bak_*
+tempCodeRunnerFile.py
+.tools/
+
+# 本地工作树与分析产物（体积大，不入库）
+.worktrees/
+solution_d_fastlivo2/analysis/

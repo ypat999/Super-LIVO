@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <cinttypes>
 #include <string>
 #include <vector>
 
@@ -47,22 +46,14 @@ class HikCameraPublisher : public rclcpp::Node {
     // 触发输入线：相机实测仅 Line2 / Line5 可作外部触发源（见 SDK 枚举探针）。
     // 默认 Line2 = 当前接线（触发板 10 Hz 接 Line2），保持原有行为不变。
     trigger_source_ = declare_parameter<std::string>("trigger_source", "Line2");
-    binning_ = declare_parameter<int>("binning", 1);  // 1=full, 2=2x2 same-color sum
-    if (binning_ != 1 && binning_ != 2 && binning_ != 4) {
-      RCLCPP_WARN(get_logger(), "不支持的 binning=%d，回退 1", binning_);
-      binning_ = 1;
-    }
     exposure_us_ = declare_parameter<double>("exposure_us", 12000.0);
     exposure_min_us_ = declare_parameter<double>("exposure_min_us", 100.0);
     exposure_max_us_ = declare_parameter<double>("exposure_max_us", 3000.0);
     ae_mode_ = declare_parameter<std::string>("ae_mode", "software");
-    ae_target_ = declare_parameter<double>("ae_target_mean", 128.0);
-    ae_shutter_min_ = declare_parameter<double>("ae_shutter_min_us", 30.0);
+    ae_target_ = declare_parameter<double>("ae_target_mean", 88.0);
+    ae_shutter_min_ = declare_parameter<double>("ae_shutter_min_us", 100.0);
     ae_shutter_max_ = declare_parameter<double>("ae_shutter_max_us", 9900.0);
     ae_gain_max_ = declare_parameter<double>("ae_gain_max_db", 16.0);
-    ae_baseline_sec_ = declare_parameter<double>("ae_baseline_sec", 5.0);
-    ae_damp_k_ = declare_parameter<double>("ae_damp_k", 0.6);
-    ae_batch_frames_ = declare_parameter<int>("ae_batch_frames", 3);
     gamma_ = declare_parameter<double>("gamma", 1.5);
     wb_trim_ = declare_parameter<std::string>("wb_trim", "1.038,1.0,0.971");
     saturation_gain_ = declare_parameter<double>("saturation_gain", 1.6);
@@ -89,7 +80,7 @@ class HikCameraPublisher : public rclcpp::Node {
     const uint64_t mh = static_cast<uint64_t>(shm_max_h < 1 ? 1 : shm_max_h);
     shm_max_image_bytes_ = mw * mh * 3ull;
 
-    rclcpp::QoS qos(rclcpp::KeepLast(100));
+    rclcpp::QoS qos(rclcpp::KeepLast(5));
     qos.reliability(rclcpp::ReliabilityPolicy::Reliable);
     pub_ = create_publisher<sensor_msgs::msg::Image>(topic_, qos);
 
@@ -139,35 +130,6 @@ class HikCameraPublisher : public rclcpp::Node {
     }
     checkRet(MV_CC_SetEnumValue(cam_, "PixelFormat", kPixelTypeBayerGB8), "SetPixelFormat",
              get_logger());
-    // 先清除上一次 ROI/binning 的几何约束，再设置目标模式；否则从 720 行 ROI
-    // 直接切到 binning=2 时，旧 Height 可能超过新模式的上限。
-    MV_CC_SetIntValue(cam_, "OffsetX", 0);
-    MV_CC_SetIntValue(cam_, "OffsetY", 0);
-    MV_CC_SetEnumValue(cam_, "BinningHorizontal", 1);
-    MV_CC_SetEnumValue(cam_, "BinningVertical", 1);
-    MV_CC_SetIntValue(cam_, "Width", 1280);
-    MV_CC_SetIntValue(cam_, "Height", 1024);
-    if (!checkRet(MV_CC_SetEnumValue(cam_, "BinningHorizontal",
-                                     static_cast<unsigned>(binning_)),
-                  "SetBinningHorizontal", get_logger()) ||
-        !checkRet(MV_CC_SetEnumValue(cam_, "BinningVertical",
-                                     static_cast<unsigned>(binning_)),
-                  "SetBinningVertical", get_logger())) {
-      return false;
-    }
-    const unsigned expected_w = 1280U / static_cast<unsigned>(binning_);
-    const unsigned expected_h = 1024U / static_cast<unsigned>(binning_);
-    checkRet(MV_CC_SetIntValue(cam_, "Width", expected_w), "SetWidth", get_logger());
-    checkRet(MV_CC_SetIntValue(cam_, "Height", expected_h), "SetHeight", get_logger());
-    MVCC_INTVALUE actual_w{}, actual_h{};
-    MV_CC_GetIntValue(cam_, "Width", &actual_w);
-    MV_CC_GetIntValue(cam_, "Height", &actual_h);
-    RCLCPP_INFO(get_logger(), "Binning=%d，实际图像 %ux%u", binning_,
-                actual_w.nCurValue, actual_h.nCurValue);
-    if (actual_w.nCurValue != expected_w || actual_h.nCurValue != expected_h) {
-      RCLCPP_ERROR(get_logger(), "图像几何不符合预期 %ux%u，拒绝继续", expected_w, expected_h);
-      return false;
-    }
     if (auto_white_balance_) {
       MV_CC_SetEnumValue(cam_, "BalanceWhiteAuto", MV_BALANCEWHITE_AUTO_CONTINUOUS);
     } else {
@@ -177,17 +139,8 @@ class HikCameraPublisher : public rclcpp::Node {
     MV_CC_SetEnumValue(cam_, "ExposureAuto", MV_EXPOSURE_AUTO_MODE_OFF);
     MV_CC_SetEnumValue(cam_, "GainAuto", MV_GAIN_MODE_OFF);
 
-    // 快门初值：software 模式沿用相机当前值作为闭环起点；其它模式把 exposure_us
-    // 真正写入设备（此前只读不写，参数形同虚设，户外会沿用上次的长曝光而过曝）。
     MVCC_FLOATVALUE fv;
     std::memset(&fv, 0, sizeof(fv));
-    if (ae_mode_ != "software") {
-      if (checkRet(MV_CC_SetFloatValue(cam_, "ExposureTime",
-                                       static_cast<float>(exposure_us_)),
-                   "SetExposureTime", get_logger())) {
-        RCLCPP_INFO(get_logger(), "固定曝光写入 %.0fus", exposure_us_);
-      }
-    }
     if (MV_CC_GetFloatValue(cam_, "ExposureTime", &fv) == MV_OK && fv.fCurValue > 0.0F) {
       shutter_us_ = static_cast<double>(fv.fCurValue);
     }
@@ -196,18 +149,6 @@ class HikCameraPublisher : public rclcpp::Node {
 
     if (!createShm()) {
       return false;
-    }
-
-    // SDK 内部图像节点数默认 10：实测海康 U3V 在 10Hz 硬触发下，节点池不足会让相机
-    // 按整触发周期丢弃（40s 丢 22%，缺口恒为 700/1300ms 的整数倍；USB 错误帧数≈缺口数）。
-    // 提到 100 后同样的紧取帧循环 40s 收到 401/400 帧，0 缺口、0 USB 错误帧。
-    // 注意 100 节点需约 131 MB（每帧 payload 1,310,720 B）USB 相干内存，内核默认
-    // usbfs_memory_mb=16 会让本调用直接失败、静默退回 10 节点 —— 需先把它提到 ≥140
-    // （本机由 mvs-tune.service 置 2000）。
-    if (MV_CC_SetImageNodeNum(cam_, 100) != MV_OK) {
-      RCLCPP_WARN(get_logger(),
-                  "SetImageNodeNum(100) 失败，沿用 SDK 默认节点数"
-                  "（先查 /sys/module/usbcore/parameters/usbfs_memory_mb 是否 >=140）");
     }
 
     if (!checkRet(MV_CC_StartGrabbing(cam_), "StartGrabbing", get_logger())) {
@@ -231,7 +172,6 @@ class HikCameraPublisher : public rclcpp::Node {
     uint64_t last_dev_ts = 0;
     double ae_sum = 0.0;
     int ae_n = 0;
-    spin_start_ = clock::now();
     auto t_last_frame = clock::now();
     auto t_last_pub = clock::time_point{};
 
@@ -275,12 +215,12 @@ class HikCameraPublisher : public rclcpp::Node {
       cv::cvtColor(raw, bgr, cv::COLOR_BayerGR2BGR);
       MV_CC_FreeImageBuffer(cam_, &frame);
 
-      // 软件 AE：用 LUT 前的灰度均值反馈，每 ae_batch_frames_ 帧调一次
+      // 软件 AE：用 LUT 前的灰度均值反馈，每 10 帧调一次
       if (ae_mode_ == "software") {
         cv::Mat gray;
         cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
         ae_sum += cv::mean(gray)[0];
-        if (++ae_n >= ae_batch_frames_) {
+        if (++ae_n >= 10) {
           tuneExposure(ae_sum / ae_n);
           ae_sum = 0.0;
           ae_n = 0;
@@ -428,35 +368,16 @@ class HikCameraPublisher : public rclcpp::Node {
   /// CPU 负载抖动的延迟，着色按它取位姿就会拖影。这里改用相机自己打的硬件
   /// 时间戳 dev_ts（100 MHz 计数，触发沿附近），只把"相机时钟 → 宿主钟"的固定差值补上：
   /// 启动阶段采样 (宿主到达 - dev)，取 10% 分位（≈最小传输延迟，延迟恒为正，
-  /// 最小值最接近真实偏移）作为固定偏移，之后保持到设备时间戳复位，保证正常帧间隔恒定
-  /// （10 Hz 触发下严格 100 ms）。SDK 流恢复导致时间戳回退时重新标定。
-  /// 量级仍是宿主墙钟（>1e8），下游 max_age/文件命名口径不变。
+  /// 最小值最接近真实偏移）作为固定偏移，之后**不再更新**，保证帧间隔恒定
+  /// （10 Hz 触发下严格 100 ms）。量级仍是宿主墙钟（>1e8），下游 max_age/文件命名口径不变。
   rclcpp::Time makeStamp(uint64_t dev_ts) {
-    if (!use_dev_stamp_) {
+    if (!use_dev_stamp_ || dev_ts == 0) {
       return now();
     }
-    // SDK 流恢复后设备时间戳会与帧号一起从 0 重新计数。若继续使用恢复前的
-    // 固定偏移，新图像会被映射到很久以前，随后被下游 max_age 当成过期帧丢弃。
-    // 该检测必须先于 dev_ts==0 的早退，因为恢复后的首帧可能正好为 0。
-    if (last_stamp_dev_ts_ != 0 && dev_ts < last_stamp_dev_ts_) {
-      ++stamp_reset_count_;
-      RCLCPP_WARN(get_logger(),
-                  "检测到设备时间戳回退（%" PRIu64 " -> %" PRIu64
-                  "），视为流恢复复位；重新标定时钟偏移，期间使用宿主时间",
-                  last_stamp_dev_ts_, dev_ts);
-      stamp_ready_ = false;
-      stamp_calib_buf_.clear();
-    }
-    last_stamp_dev_ts_ = dev_ts;
-    if (dev_ts == 0) {
-      return now();
-    }
-
     // nDevTimeStampHigh/Low 拼出来的设备戳是 100 MHz 计数（1 tick = 10 ns）：
     // 实测 10 Hz 触发下相邻帧差 ≈1e7 tick（=100 ms），不是 µs/ns
     const double dev_sec = static_cast<double>(dev_ts) * 1e-8;
-    const rclcpp::Time host_now = now();
-    const double host_off = host_now.seconds() - dev_sec;  // 含曝光+读出+USB 延迟
+    const double host_off = now().seconds() - dev_sec;  // 含曝光+读出+USB 延迟
     if (!stamp_ready_) {
       stamp_calib_buf_.push_back(host_off);
       if (static_cast<int>(stamp_calib_buf_.size()) >= stamp_calib_frames_) {
@@ -466,11 +387,11 @@ class HikCameraPublisher : public rclcpp::Node {
         stamp_host_offset_ = stamp_calib_buf_[k];
         stamp_ready_ = true;
         RCLCPP_INFO(get_logger(),
-                    "图像时间戳改用设备硬件曝光戳：宿主偏移=%.6f s（%zu 帧 10%% 分位，"
-                    "累计复位 %" PRIu64 " 次），此后固定到下次设备钟复位",
-                    stamp_host_offset_, stamp_calib_buf_.size(), stamp_reset_count_);
+                    "图像时间戳改用设备硬件曝光戳：宿主偏移=%.6f s（%zu 帧 10%% 分位），"
+                    "此后固定不再更新",
+                    stamp_host_offset_, stamp_calib_buf_.size());
       }
-      return host_now;
+      return now();
     }
     const double t = dev_sec + stamp_host_offset_;
     const int64_t sec = static_cast<int64_t>(std::floor(t));
@@ -553,30 +474,13 @@ class HikCameraPublisher : public rclcpp::Node {
   }
 
   /// 软件闭环：raw mean 反馈，先调快门、快门到限再调增益。
-  /// 前 ae_baseline_sec 秒自由收敛，之后把当时的快门/增益锁为基准；
-  /// 后续偏离基准越远，调节量按 1/(1+k*|log2(ratio)|) 阻尼，避免暗处提亮过头。
   void tuneExposure(double mean) {
     if (mean <= 1.0) return;
-    if (!baseline_set_) {
-      const double t = std::chrono::duration<double>(
-          std::chrono::steady_clock::now() - spin_start_).count();
-      if (t >= ae_baseline_sec_) {
-        baseline_set_ = true;
-        base_shutter_ = shutter_us_;
-        base_gain_ = gain_db_;
-        RCLCPP_INFO(get_logger(), "AE 基准锁定(%.1fs): 快门=%.1fus 增益=%.1fdB",
-                    t, base_shutter_, base_gain_);
-      }
-    }
     const double err = std::clamp(ae_target_ / mean, 0.4, 2.5);
     double s = shutter_us_ * std::pow(err, 0.7);
     s = std::clamp(s, ae_shutter_min_, ae_shutter_max_);
-    s = dampShutter(s);
     if (std::abs(s - shutter_us_) > shutter_us_ * 0.05) {
-      const int ret = MV_CC_SetFloatValue(cam_, "ExposureTime", static_cast<float>(s));
-      RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000,
-                           "AE mean=%.1f target=%.1f 快门 %.0f->%.0fus ret=0x%x",
-                           mean, ae_target_, shutter_us_, s, ret);
+      MV_CC_SetFloatValue(cam_, "ExposureTime", static_cast<float>(s));
       shutter_us_ = s;
       return;
     }
@@ -586,30 +490,10 @@ class HikCameraPublisher : public rclcpp::Node {
     } else if (shutter_us_ <= ae_shutter_min_ * 1.05 && err < 0.87) {
       g = std::max(0.0, gain_db_ - 2.0);
     }
-    g = dampGain(g);
     if (std::abs(g - gain_db_) > 0.1) {
       MV_CC_SetFloatValue(cam_, "Gain", static_cast<float>(g));
       gain_db_ = g;
     }
-    RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000,
-                         "AE 稳定 mean=%.1f target=%.1f 快门=%.0fus 增益=%.1fdB",
-                         mean, ae_target_, shutter_us_, gain_db_);
-  }
-
-  /// 偏离基准越大阻尼越强：ratio -> ratio^(1/(1+k*|log2 ratio|))
-  double dampShutter(double s) const {
-    if (!baseline_set_ || base_shutter_ <= 0.0 || s <= 0.0) return s;
-    const double r = s / base_shutter_;
-    const double d = 1.0 / (1.0 + ae_damp_k_ * std::fabs(std::log2(r)));
-    return base_shutter_ * std::pow(r, d);
-  }
-
-  /// 增益同理：以 6 dB = 1 档换算偏离量后阻尼
-  double dampGain(double g) const {
-    if (!baseline_set_) return g;
-    const double stops = (g - base_gain_) / 6.0;
-    const double d = 1.0 / (1.0 + ae_damp_k_ * std::fabs(stops));
-    return base_gain_ + (g - base_gain_) * d;
   }
 
   std::string topic_;
@@ -621,23 +505,14 @@ class HikCameraPublisher : public rclcpp::Node {
   int log_every_{50};
   bool use_trigger_{false};
   std::string trigger_source_{"Line2"};
-  int binning_{1};
   bool auto_white_balance_{true};
   double exposure_us_{12000.0};
   double exposure_min_us_{100.0};
   double exposure_max_us_{3000.0};
-  double ae_target_{128.0};
-  double ae_shutter_min_{30.0};
+  double ae_target_{88.0};
+  double ae_shutter_min_{100.0};
   double ae_shutter_max_{9900.0};
   double ae_gain_max_{16.0};
-  double ae_baseline_sec_{5.0};
-  double ae_damp_k_{0.6};
-  int ae_batch_frames_{3};
-  // 基准曝光：spin 开始后 ae_baseline_sec 秒锁定一次
-  bool baseline_set_{false};
-  double base_shutter_{0.0};
-  double base_gain_{0.0};
-  std::chrono::steady_clock::time_point spin_start_{};
   double gamma_{1.5};
   double saturation_gain_{1.6};
   double max_fps_{0.0};
@@ -649,8 +524,6 @@ class HikCameraPublisher : public rclcpp::Node {
   int stamp_calib_frames_{40};
   bool stamp_ready_{false};
   double stamp_host_offset_{0.0};
-  uint64_t last_stamp_dev_ts_{0};
-  uint64_t stamp_reset_count_{0};
   std::vector<double> stamp_calib_buf_;
 
   void* cam_{nullptr};

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 官方 FAST-LIVO2（ROS2 移植）在 move_ros2 上的对照跑批，产物归档到 slam_data/<area>/results/<tag>/。
 # 用法: bash 20c_run_move_fl2.sh [tag]      默认 tag=move_hf_fl2，倍速 RATE=0.1
-# 主参数文件就是 $REPO/config/move_fastcalib.yaml（FL2 参数 schema，Rcl/Pcl 与 A/B 三臂逐字一致），
-# 相机内参走 $FL2_WS/cfg/camera_pinhole_s3.yaml（parameter_blackboard）。
+# 主参数文件就是 $REPO/config/move_fl2.yaml（FL2 参数 schema，Rcl/Pcl 与 A/B 三臂逐字一致），
+# 相机内参走 $REPO/config/move_camera_1280.yaml（parameter_blackboard）。
 # 实测（2026-11-17，RATE=0.1）：raw_points.pcd 4.12 M 点、736 位姿、span 76.6 s、
 # path 10.089 m、闭环 0.020 m（11-16 轮为 0.344 m），maxstep 0.462 m —— 唯一一次 >0.3 m
 # 跳变落在 bag 自身的图像空洞窗口，本轮没有 not synced 告警。
@@ -11,8 +11,8 @@ set -m   # 后台任务独立进程组 ⇒ kill -- -PID 能把 ros2 launch 及�
 REPO="${REPO:-$HOME/git/Super-LIVO}"
 FL2_WS="${FL2_WS:-$HOME/fastlivo2_ws}"
 TAG="${1:-move_hf_fl2}"
-CFG="${CFG:-$REPO/config/move_fastcalib.yaml}"
-CAM="${CAM:-$FL2_WS/cfg/camera_pinhole_s3.yaml}"
+CFG="${CFG:-$REPO/config/move_fl2.yaml}"
+CAM="${CAM:-$REPO/config/move_camera_1280.yaml}"
 BAG="${BAG:-/mnt/dataset/slam_data/calib/move_ros2}"
 DATA_ROOT="${DATA_ROOT:-/mnt/dataset/slam_data}"
 # 节点写盘位置由可执行文件的相对路径决定：src/fast_livo -> third_party/FAST-LIVO2-ROS2（软链），

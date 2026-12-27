@@ -1,0 +1,72 @@
+project:
+  name: f35_surface_uv
+  units: m
+  seed: 20261216
+  threads: 4
+
+inputs:
+  source_pcd: /home/ywj/F35.pcd
+  existing_poisson_ply: /home/ywj/git/Super-LIVO/output/f35_reconstruction/f35_poisson_v1.ply
+  existing_smooth_ply: /home/ywj/git/Super-LIVO/output/f35_reconstruction/f35_blender_smooth_v1.ply
+  source_sha256: 3ee6197f44783f4ad8aaf46a0f8d30817191e06e70872d7009381fa380f93d98
+
+output:
+  root: /home/ywj/git/Super-LIVO/output/f35_surface_uv
+  run_id: stage0_20261216
+  overwrite: false
+
+stage0:
+  nn_sample_points: 20000
+  nn_k: 2
+  voxel_occupancy_sizes_m: [0.003, 0.005, 0.008]
+  preview_width_px: 1800
+
+stage_a:
+  enabled: false
+  a1:
+    # Deliberately broad provisional ROI; requires visual confirmation before A1 is accepted.
+    roi_min_m: [2.80, -2.50, -0.50]
+    roi_max_m: [5.20, 2.85, 1.20]
+    sor_nb_neighbors: 30
+    sor_std_ratio: 2.0
+    voxel_sizes_m: [0.003, 0.004, 0.005, 0.008, 0.010]
+    baseline_voxel_m: 0.004
+    mls_voxel_m: 0.010
+  a2:
+    enabled: false
+    timeout_seconds: 600
+    radii_m: [0.011, 0.015, 0.019]
+    polynomial_order: 2
+  a3:
+    normal_radius_m: 0.018
+    max_nn: 36
+  a4:
+    depths: [10, 11, 12]
+    density_quantile_crop: [0.01, 0.02, 0.03]
+
+stage_b:
+  enabled: false
+  degenerate_double_area_threshold_m2: 1.0e-10
+  taubin_iterations: [0, 3, 5, 8]
+  lambda_filter: 0.5
+  mu_filter: -0.53
+
+stage_c:
+  enabled: false
+  first_panel: front_door_xplus
+  xplus_meaning: UNCONFIRMED_LEFT_OR_RIGHT
+
+stage_d:
+  enabled: false
+  methods: [ANGLE_BASED, CONFORMAL, MINIMUM_STRETCH]
+
+stage_e:
+  enabled: false
+  measured_dimensions_file: config/measured_dimensions.yaml
+
+stage_f:
+  enabled: false
+  bleed_mm: null
+  wrapping_mm: null
+  overlap_mm: null
+  status: DESIGN_REFERENCE_NOT_FINAL_CUT

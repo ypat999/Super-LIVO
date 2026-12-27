@@ -1,0 +1,25 @@
+{
+  "rows": 107,
+  "active_frames": 0,
+  "max_clones": 0.0,
+  "vio_joint_updates_accumulated": 0,
+  "lio_joint_updates_accumulated": 0,
+  "photometric_residuals": 440550464,
+  "nonzero_knot_rows": 0,
+  "outer_iterations": 386,
+  "accepted_iterations": 302,
+  "pose_correction_norm": 0.3750460659999998,
+  "run_result": "play_rc=124\nnode_rc=0\npcd_files=2\nend_time=2026-12-12T17:58:47+08:00\n",
+  "activation_check": {
+    "run": "/tmp/paper_ports/tr54_20261212/row19_short/port_row19",
+    "csv_files": [
+      "/tmp/paper_ports/tr54_20261212/row19_short/port_row19/fl2_rs_frame_1797069466808206_389087.csv"
+    ],
+    "diagnostic_rows": 107,
+    "active_frames": 0,
+    "vio_joint_updates_accumulated_over_rows": 0,
+    "lio_joint_updates_accumulated_over_rows": 0,
+    "image_span_s": 10.599853157997131
+  },
+  "status": "PASS"
+}

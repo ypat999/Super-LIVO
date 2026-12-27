@@ -27,6 +27,10 @@ class OcclusionChecker {
     double depth_tolerance{0.1};   ///< 相对深度容差：point_depth > buffer*(1+tol) 判为被遮挡
     bool check_depth_edges{true};  ///< 是否做深度不连续边缘检查
     double edge_threshold{0.5};    ///< 3x3 邻域深度极差超过该值（米）判为边缘
+    /// true: retain near-side foreground points and reject only points whose
+    /// depth exceeds the 3x3 minimum by edge_threshold. false: old both-sides
+    /// rejection whenever the local range exceeds edge_threshold.
+    bool edge_reject_far_only{false};
   };
 
   explicit OcclusionChecker(const Options& options);

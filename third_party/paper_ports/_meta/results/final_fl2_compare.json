@@ -1,0 +1,369 @@
+{
+  "schema": "paper-port-comparison-v1",
+  "runs": [
+    {
+      "path": "/tmp/paper_ports/runs/fl2_base_053322",
+      "errors": {
+        "dalio": "missing",
+        "batches": "missing",
+        "map": "missing"
+      },
+      "node_health": {
+        "node_rc": null,
+        "abnormal_deaths": [],
+        "abnormal_death_count": 0
+      },
+      "fl2_rs": null,
+      "frames": 0,
+      "time_window": null,
+      "valid_frames": 0,
+      "early_stop_frames": 0,
+      "suppression_frames": 0,
+      "shadow_ok_frames": 0,
+      "prior_rejected": 0,
+      "lambda_min": {
+        "n": 0
+      },
+      "processed_points": {
+        "n": 0
+      },
+      "selected_points": {
+        "n": 0
+      },
+      "observe_ms": {
+        "n": 0
+      },
+      "dx_raw_6d": {
+        "n": 0
+      },
+      "dx_project_6d": {
+        "n": 0
+      },
+      "dx_statistical_6d": {
+        "n": 0
+      },
+      "weak_var_statistical_6d": {
+        "n": 0
+      },
+      "shadow_nonfinite_or_huge": 0,
+      "cov_trace6": {
+        "n": 0
+      },
+      "batch_rows": 0,
+      "batch_threshold_reached": 0,
+      "map_rows": 0,
+      "map_nonempty_rows": 0,
+      "map_empty_rows": 0,
+      "map_input_points": {
+        "n": 0
+      },
+      "map_update_ms": {
+        "n": 0
+      },
+      "params_seen_in_csv": {}
+    },
+    {
+      "path": "/tmp/paper_ports/runs/fl2_row_20261209_072541",
+      "errors": {},
+      "node_health": {
+        "node_rc": null,
+        "abnormal_deaths": [],
+        "abnormal_death_count": 0
+      },
+      "fl2_rs": {
+        "files": 1,
+        "frames": 320,
+        "errors": {},
+        "knots": {
+          "n": 320,
+          "mean": 2.0,
+          "p50": 2.0,
+          "p95": 2.0,
+          "max": 2.0
+        },
+        "projection_calls": 5338114.0,
+        "projection_converged": 1621533.0,
+        "rejected_outside": 1687462.0,
+        "rejected_behind": 2028589.0,
+        "rejected_nonconverged": 1508.0,
+        "residual_calls": 333891.0,
+        "mean_photo_residual": {
+          "n": 319,
+          "mean": 105.2011031581536,
+          "p50": 91.070610046,
+          "p95": 226.35578613279995,
+          "max": 350.652648926
+        },
+        "pose_correction_norm": {
+          "n": 320,
+          "mean": 0.006494741609375,
+          "p50": 0.0052826365,
+          "p95": 0.017358172900000003,
+          "max": 0.023371639
+        },
+        "map_created": 31007.0,
+        "map_candidates": 27013.0,
+        "map_reused": 0,
+        "features_created": 31007.0,
+        "query_ms": {
+          "n": 320,
+          "mean": 9.081302353062501,
+          "p50": 8.7403079995,
+          "p95": 13.349530648900002,
+          "max": 23.379131999
+        },
+        "update_ms": {
+          "n": 320,
+          "mean": 0.701818856171875,
+          "p50": 0.5990404970000001,
+          "p95": 1.4243137036,
+          "max": 3.275665003
+        },
+        "map_ms": {
+          "n": 320,
+          "mean": 4.323606915559375,
+          "p50": 4.304275004,
+          "p95": 5.55082310065,
+          "max": 7.609798005
+        },
+        "color_projected": 0.0,
+        "augmented_active_frames": 0,
+        "trajectory_models": [
+          "local_constant_motion_nominal"
+        ],
+        "statuses": [
+          "no_cross_covariance"
+        ]
+      },
+      "frames": 0,
+      "time_window": null,
+      "valid_frames": 0,
+      "early_stop_frames": 0,
+      "suppression_frames": 0,
+      "shadow_ok_frames": 0,
+      "prior_rejected": 0,
+      "lambda_min": {
+        "n": 0
+      },
+      "processed_points": {
+        "n": 0
+      },
+      "selected_points": {
+        "n": 0
+      },
+      "observe_ms": {
+        "n": 0
+      },
+      "dx_raw_6d": {
+        "n": 0
+      },
+      "dx_project_6d": {
+        "n": 0
+      },
+      "dx_statistical_6d": {
+        "n": 0
+      },
+      "weak_var_statistical_6d": {
+        "n": 0
+      },
+      "shadow_nonfinite_or_huge": 0,
+      "cov_trace6": {
+        "n": 0
+      },
+      "batch_rows": 0,
+      "batch_threshold_reached": 0,
+      "map_rows": 0,
+      "map_nonempty_rows": 0,
+      "map_empty_rows": 0,
+      "map_input_points": {
+        "n": 0
+      },
+      "map_update_ms": {
+        "n": 0
+      },
+      "params_seen_in_csv": {}
+    },
+    {
+      "path": "/tmp/paper_ports/runs/fl2_augmented_20261209_072712",
+      "errors": {},
+      "node_health": {
+        "node_rc": null,
+        "abnormal_deaths": [],
+        "abnormal_death_count": 0
+      },
+      "fl2_rs": {
+        "files": 1,
+        "frames": 124,
+        "errors": {},
+        "knots": {
+          "n": 124,
+          "mean": 2.0,
+          "p50": 2.0,
+          "p95": 2.0,
+          "max": 2.0
+        },
+        "projection_calls": 2048687.0,
+        "projection_converged": 532467.0,
+        "rejected_outside": 570857.0,
+        "rejected_behind": 945701.0,
+        "rejected_nonconverged": 57.0,
+        "residual_calls": 118755.0,
+        "mean_photo_residual": {
+          "n": 123,
+          "mean": 71.83187125761789,
+          "p50": 62.851448059,
+          "p95": 165.2669845581,
+          "max": 258.737670898
+        },
+        "pose_correction_norm": {
+          "n": 124,
+          "mean": 0.004494514806451613,
+          "p50": 0.0036815965000000003,
+          "p95": 0.00991059645,
+          "max": 0.020992333
+        },
+        "map_created": 10028.0,
+        "map_candidates": 11218.0,
+        "map_reused": 0,
+        "features_created": 10028.0,
+        "query_ms": {
+          "n": 124,
+          "mean": 7.64291129851613,
+          "p50": 7.3261610015,
+          "p95": 9.5500005017,
+          "max": 11.740675996
+        },
+        "update_ms": {
+          "n": 124,
+          "mean": 0.6166672822822581,
+          "p50": 0.4464585,
+          "p95": 1.276980755,
+          "max": 2.039390005
+        },
+        "map_ms": {
+          "n": 124,
+          "mean": 3.687508064185484,
+          "p50": 3.5879829995,
+          "p95": 4.6179426534,
+          "max": 7.264482003
+        },
+        "color_projected": 0.0,
+        "augmented_active_frames": 0,
+        "trajectory_models": [
+          "local_constant_motion_nominal"
+        ],
+        "statuses": [
+          "no_cross_covariance"
+        ]
+      },
+      "frames": 0,
+      "time_window": null,
+      "valid_frames": 0,
+      "early_stop_frames": 0,
+      "suppression_frames": 0,
+      "shadow_ok_frames": 0,
+      "prior_rejected": 0,
+      "lambda_min": {
+        "n": 0
+      },
+      "processed_points": {
+        "n": 0
+      },
+      "selected_points": {
+        "n": 0
+      },
+      "observe_ms": {
+        "n": 0
+      },
+      "dx_raw_6d": {
+        "n": 0
+      },
+      "dx_project_6d": {
+        "n": 0
+      },
+      "dx_statistical_6d": {
+        "n": 0
+      },
+      "weak_var_statistical_6d": {
+        "n": 0
+      },
+      "shadow_nonfinite_or_huge": 0,
+      "cov_trace6": {
+        "n": 0
+      },
+      "batch_rows": 0,
+      "batch_threshold_reached": 0,
+      "map_rows": 0,
+      "map_nonempty_rows": 0,
+      "map_empty_rows": 0,
+      "map_input_points": {
+        "n": 0
+      },
+      "map_update_ms": {
+        "n": 0
+      },
+      "params_seen_in_csv": {}
+    }
+  ],
+  "comparisons": [
+    {
+      "baseline": "/tmp/paper_ports/runs/fl2_base_053322",
+      "variant": "/tmp/paper_ports/runs/fl2_row_20261209_072541",
+      "time_overlap": null,
+      "same_timestamp_pose_delta": {
+        "matched_frames": 0,
+        "translation_m": {
+          "n": 0
+        },
+        "rotation_deg": {
+          "n": 0
+        }
+      },
+      "warnings": [
+        "cross-run comparison; Super-LIO replay nondeterminism may exceed effect size",
+        "no ground truth: no absolute ATE or accuracy ranking is computed",
+        "6D shadow dx excludes bias/gravity/external factors and is not full-state ATE"
+      ],
+      "delta": {
+        "observe_ms": null,
+        "map_update_ms": null,
+        "processed_points": null,
+        "selected_points": null,
+        "lambda_min": null,
+        "dx_statistical_6d": null
+      }
+    },
+    {
+      "baseline": "/tmp/paper_ports/runs/fl2_base_053322",
+      "variant": "/tmp/paper_ports/runs/fl2_augmented_20261209_072712",
+      "time_overlap": null,
+      "same_timestamp_pose_delta": {
+        "matched_frames": 0,
+        "translation_m": {
+          "n": 0
+        },
+        "rotation_deg": {
+          "n": 0
+        }
+      },
+      "warnings": [
+        "cross-run comparison; Super-LIO replay nondeterminism may exceed effect size",
+        "no ground truth: no absolute ATE or accuracy ranking is computed",
+        "6D shadow dx excludes bias/gravity/external factors and is not full-state ATE"
+      ],
+      "delta": {
+        "observe_ms": null,
+        "map_update_ms": null,
+        "processed_points": null,
+        "selected_points": null,
+        "lambda_min": null,
+        "dx_statistical_6d": null
+      }
+    }
+  ],
+  "evidence_limits": [
+    "Unit/synthetic tests are reported separately from bag smoke tests.",
+    "A global-shutter bag cannot establish rolling-shutter accuracy gains.",
+    "Missing/truncated trajectories must not be compared as complete runs."
+  ]
+}

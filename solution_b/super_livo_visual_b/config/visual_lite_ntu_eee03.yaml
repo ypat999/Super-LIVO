@@ -1,0 +1,128 @@
+super_lio:
+  ros__parameters:
+    # NTU VIRAL eee_03 / OS1-16 + VN100 + left grayscale camera.
+    # Sources: third_party/FAST-LIVO2-ROS2/config/NTU_VIRAL.yaml and
+    # camera_NTU_VIRAL.yaml; visual_a_ntu.yaml documents the same Rcl/Pcl.
+    cam_model: Pinhole
+    cam_width: 752
+    cam_height: 480
+    scale: 1.0
+    cam_fx: 425.0258563372763
+    cam_fy: 426.7976260903337
+    cam_cx: 386.0151866550880
+    cam_cy: 241.9130336743440
+    cam_d0: -0.288105327549552
+    cam_d1: 0.074578284234601
+    cam_d2: 0.0007784489598138802
+    cam_d3: -0.0002277853975035461
+
+    visual_lite.mode: "enabled"
+    visual_lite.image_topic: /left/image_raw
+    visual_lite.img_time_offset: 0.0
+    visual_lite.Rcl: [0.0218308, 0.99976, -0.00201407,
+                      -0.0131205, 0.00230088, 0.999911,
+                      0.999676, -0.0218025, 0.0131676]
+    visual_lite.Pcl: [0.122993, 0.0398643, -0.0577101]
+    visual_lite.offline_lidar_type: pointcloud2
+
+    # 方案 B 统一配置：默认值取 2026-12-19 Bright/Retail 4 mm 精度网格最优组合
+    # （cubic remap + KLT 150/md11/LSSD 0.55 + voxel patch + factor pose + map_sigma 0.06）。
+    # NTU VIRAL eee_03 全 bag 回归：ATE 0.127 m / RPE10 0.183 m / RPE30 0.176 m
+    # （优于原 geom_minobs4 的 0.130 / 0.185 / 0.180 m）；Bright/Retail 同配置逐项超过
+    # 方案 A §62 生产基线。默认关闭 photometric（默认权重会把 ATE 拉到 0.147 m；
+    # 降权后恢复到 0.1297 m，但仍无净收益且耗时约 3 倍，因此只保留几何视觉更新）。
+    visual_lite.photometric_enabled: false
+    visual_lite.min_observations: 4
+    visual_lite.observation_point_stride: 1
+    visual_lite.klt_max_features: 150
+    visual_lite.klt_min_distance_px: 11
+    visual_lite.klt_refill_to_max_features: true
+    visual_lite.voxel_patch_enabled: true
+    # E19 基线：新插入的 voxel patch 世界坐标使用当帧精修后位姿锚定
+    # （p_insert = R_delta * p_w + t_delta，仅 refinement.valid 时生效）。
+    visual_lite.voxel_patch_insert_use_refined_world: true
+    visual_lite.factor_pose_enabled: true
+    visual_lite.factor_pose_min_matches: 8
+    visual_lite.factor_pose_max_pos_m: 0.03
+    visual_lite.factor_pose_max_rot_rad: 0.00872664626
+    visual_lite.voxel_patch_max_entries: 20000
+    visual_lite.color_bilinear: false
+    visual_lite.map_sigma_m: 0.06
+    visual_lite.rgb_remap_interp: 2
+    lio.observe.delta_correction_en: false
+    lio.observe.deskew_slerp_en: true
+    # 1) 持久 2D-3D 锚点与失配状态机（吸收自旧 B）。
+    visual_lite.persistent_anchor_enabled: false
+    visual_lite.persistent_anchor_sigma_m: 0.05
+    visual_lite.persistent_anchor_keep_sec: 20.0
+    visual_lite.persistent_anchor_max_count: 20000
+    visual_lite.persistent_anchor_max_pixel_error: 60.0
+    visual_lite.persistent_anchor_mismatch_pixel_error: 12.0
+    visual_lite.persistent_anchor_mismatch_streak: 3
+    visual_lite.persistent_anchor_mismatch_variance_scale: 4.0
+    visual_lite.persistent_anchor_mismatch_global_fraction: 0.6
+    visual_lite.persistent_anchor_recover_isolated: false
+    visual_lite.persistent_anchor_recovery_max_px: 5.0
+    visual_lite.persistent_anchor_recovery_variance_scale: 4.0
+    # 2) 旋转估计 + 滑窗细化（吸收自旧 B，默认关闭，旧 B 亦默认关闭）。
+    visual_lite.rot_refine.enable: false
+    visual_lite.rot_refine.window: 15
+    visual_lite.rot_refine.min_inliers: 25
+    visual_lite.rot_refine.sigma_prior_deg: 0.30
+    visual_lite.rot_refine.sigma_accel_deg: 0.50
+    visual_lite.rot_refine.clip_deg: 0.30
+    visual_lite.rot_refine.slew_factor: 2.0
+    visual_lite.rot_refine.noise_sigma_deg: 0.05
+    # 3) 在线多视角着色（吸收自旧 B OnlineViewFusion，默认单视角）。
+    visual_lite.color_multi_view: false
+    visual_lite.color_max_views: 3
+    visual_lite.color_view_max_age_s: 0.5
+    # 3b) 离线 dense 颜色补全：未着色点在半径内取多个已着色近邻做高斯加权插值
+    # （sigma=radius/2），仅改颜色不改几何/点数/顺序。
+    # 默认关闭：确保输出颜色为原图逐点采样，不做补色/跨点均值改写。
+    visual_lite.color_fill_uncolored: false
+    visual_lite.color_fill_radius_m: 0.03
+    visual_lite.color_fill_neighbors: 4
+    visual_lite.color_fill_grid_m: 0.005
+    # 3c) 离线仅颜色 texel 一致性优化：按全局 PCA 最小方差方向建立局部
+    # 各向异性 texel（切向 18 mm、法向层 160 mm），组内已着色点 RGB 逐通道取
+    # 对称截尾均值（trim=0.16，trim<=0 退化为中值）并写回组内所有点
+    # （含未着色点置 alpha=255）。仅改颜色通道，不删点/不合并/不降采样/
+    # 不空间去重/不改点序；与 LIO 内部 voxel/feature 滤波无关。
+    # 默认关闭：确保输出颜色为原图逐点采样，不做跨点均值改写。
+    visual_lite.color_texel_consensus: false
+    visual_lite.color_texel_size_m: 0.018
+    visual_lite.color_texel_normal_bin_m: 0.16
+    visual_lite.color_texel_trim_fraction: 0.16
+    # 密度自适应门控：有效源观测上限 = clamp(round(600 / 平均每 texel 点数), 16, 64)，
+    # 超过上限的致密 texel 跳过覆盖以保护细文字；max 为硬上限，min 为硬下限。
+    visual_lite.color_texel_adaptive_cap: true
+    visual_lite.color_texel_adaptive_target: 600.0
+    visual_lite.color_texel_min_source_points: 16
+    visual_lite.color_texel_max_source_points: 64
+    # 3d) 离线 3D 颜色场重建 + 局部对比/饱和度增强（仅颜色）：6 mm 轴对齐
+    # 网格仅用于估计局部颜色场（不输出/不合并/不降采样/不空间去重任何点），
+    # 3D 高斯模糊（sigma=6 mm，半径=2*sigma）后做非锐化掩膜（1.5）与按亮度
+    # 饱和度放大（1.4），结果写回该单元全部原始点 RGB（a=255），点数/xyz/点序不变。
+    # 默认关闭：增益会让输出颜色偏离原图（墙面橙点 R 被抬亮并截断），
+    # 若开启则 sharpen/saturation 默认均为恒等值（0.0 / 1.0）。
+    visual_lite.color_surfel_enhance: false
+    visual_lite.color_surfel_cell_m: 0.006
+    visual_lite.color_surfel_blur_sigma_m: 0.006
+    visual_lite.color_surfel_blur_radius_mult: 2.0
+    visual_lite.color_surfel_sharpen_amount: 0.0
+    visual_lite.color_surfel_saturation: 1.0
+    # 4) KLT 可选 LSSD 门限与每帧补满（吸收自旧 B PatchTracker）。
+    visual_lite.klt_lssd_enabled: true
+    visual_lite.klt_lssd_patch_radius: 3
+    visual_lite.klt_lssd_threshold: 0.55
+    # 5) B 独立运行层：退化自适应提交闸门与异步 dense 着色。
+    visual_lite.async_color: false
+    visual_lite.async_color_queue_capacity: 64
+    visual_lite.commit_policy.enabled: false
+    visual_lite.commit_policy.degenerate_min_eigen_ratio: 0.001
+    visual_lite.commit_policy.degenerate_max_condition_number: 1000.0
+    visual_lite.commit_policy.healthy_max_pose_translation_m: 0.10
+    visual_lite.commit_policy.healthy_max_pose_rotation_deg: 2.0
+    visual_lite.commit_policy.degraded_max_pose_translation_m: 0.50
+    visual_lite.commit_policy.degraded_max_pose_rotation_deg: 10.0

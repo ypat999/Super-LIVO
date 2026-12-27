@@ -1,0 +1,21 @@
+# Retail_Street official FAST-LIVO2 calibration, FAST-Calib text format.
+# Source: Retail_Street/avia.yaml (HKU FAST-LIVO2 config/avia.yaml).
+# Rcl/Pcl mean p_camera = Rcl * p_lidar + Pcl, i.e. T_cl.
+# Intrinsics duplicate retail_camera_intrinsic.yaml as a fallback only.
+cam_model: Pinhole
+cam_width: 1280
+cam_height: 1024
+scale: 0.5
+cam_fx: 1293.56944
+cam_fy: 1293.3155
+cam_cx: 626.91359
+cam_cy: 522.799224
+cam_d0: -0.076160
+cam_d1: 0.123001
+cam_d2: -0.00113
+cam_d3: 0.000251
+
+Rcl: [0.00610193, -0.999863, -0.0154172,
+      -0.00615449, 0.0153796, -0.999863,
+      0.999962, 0.00619598, -0.0060598]
+Pcl: [0.0194384, 0.104689, -0.0251952]

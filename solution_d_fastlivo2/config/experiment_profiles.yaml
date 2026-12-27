@@ -1,0 +1,16 @@
+default_sequence: retail
+sequences:
+  retail:
+    bag: /home/ywj/slam_data/livo_bag/Retail_Street
+    img_time_offset: 0.1
+    camera_intrinsic_yaml: /home/ywj/git/Super-LIVO/solution_d_fastlivo2/config/retail_camera_intrinsic.yaml
+    visual_b_params_file: /home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_params.yaml
+    fl2_params_file: /home/ywj/git/Super-LIVO/config/retail_fl2.yaml
+    fl2_camera_params_file: /home/ywj/slam_data/livo_bag/Retail_Street/camera_pinhole.yaml
+  bright:
+    bag: /home/ywj/slam_data/livo_bag/Bright_Screen_Wall
+    img_time_offset: 0.1
+    camera_intrinsic_yaml: /home/ywj/git/Super-LIVO/solution_d_fastlivo2/config/bright_camera_intrinsic.yaml
+    visual_b_params_file: /home/ywj/git/Super-LIVO/solution_d_fastlivo2/config/bright_visual_b.yaml
+    fl2_params_file: /home/ywj/git/Super-LIVO/config/retail_fl2.yaml
+    fl2_camera_params_file: /home/ywj/git/Super-LIVO/config/camera_bright.yaml

@@ -1,0 +1,1059 @@
+{
+  "schema": "paper-port-home3-retail-comparison-20261209-v1",
+  "generated_at": "2026-12-09T10:48:44+08:00",
+  "remote_branch": "paper-method-ports-20261209",
+  "base_remote_commit": "28b948f3615c50dd8220b4049526072ed06aa952",
+  "temporary_run_roots": [
+    "/tmp/paper_ports/runs/home3_ab_20261209_092546",
+    "/tmp/paper_ports/runs/home3_port_repeat_20261209",
+    "/tmp/paper_ports/runs/home3_multimap_full_20261209",
+    "/tmp/paper_ports/runs/retail_ab_20261209_100157"
+  ],
+  "home3": {
+    "bag": "/home/ywj/slam_data/lio_bag/home/build_map_record_home_3",
+    "bag_duration_s": 941.34,
+    "ground_truth_available": false,
+    "comparison_boundary": "No SE3/Sim3 alignment; nearest-timestamp raw position differences in the estimator frame; not ATE and not an accuracy ranking.",
+    "common_config": "/home/ywj/git/Super-LIVO/third_party/Super-LIO/src/super_lio/config/livox_360_drone.yaml",
+    "common_config_sha256": "a76c114a346927b5316d92c75ad530d8cd68b6f714e78fed9b92f0c9b34f29f4",
+    "original_source_head": "0a325085a4809d7addebeed44d93ffee6e1ece87",
+    "original_note": "Current isolated original build includes the pre-existing home3/Trust fixes; it is not a claim about pristine upstream.",
+    "port_binary_sha256": "b5511d71f14d933cd28f560bdd6dd1b99cbfebd37a314edd3ae9fe0f43fa02a9",
+    "original_binary_sha256": "1f6c4773d23d96e5e4f94ec7ef1dffe62674430de0d0f15c2b5840a942e81f58",
+    "debug_csv_sha256": {
+      "original": "2722aa6edf8fff90b1599b259834a0c9d5ef19c0de8d3c15343de660c4f36eb1",
+      "port_first": "878338a33091627084e9aa5f393442489281352129616386d6cb3da25e2e6e0a",
+      "port_repeat": "2722aa6edf8fff90b1599b259834a0c9d5ef19c0de8d3c15343de660c4f36eb1",
+      "multimap": "d225e59701752c187b968fc8f3bed86a3666b135d99f0be9265d939ed57519c0"
+    },
+    "runs": {
+      "original": {
+        "bag_rc": "0",
+        "node_rc": "0",
+        "play_wall_s": "868",
+        "end_time": "2026-12-09T09:43:40+08:00",
+        "debug_frames": 9406,
+        "odom_records": 9400,
+        "first_bag_t": 1795338917.73,
+        "last_bag_t": 1795339858.23,
+        "duration_s": 940.5,
+        "start_xyz": [
+          -0.00102323945612,
+          0.00488750264049,
+          -0.00177294563036
+        ],
+        "end_xyz": [
+          -3.73622822762,
+          -6.18816280365,
+          0.626392543316
+        ],
+        "endpoint_distance_from_start_m": 7.2594917371226675,
+        "max_speed_mps": 1.4879476642907121,
+        "zmin_m": -0.523259699345,
+        "zmax_m": 6.26913118362,
+        "first_speed_gt2_relative_s": null,
+        "first_z_lt_minus5_relative_s": null,
+        "mean_iters": 2.9828832660004254,
+        "mean_effective_points": 675.8861365086116,
+        "mean_fit_residual_m": 0.031006001493120754,
+        "max_map_novelty_ratio": 0.618577075099,
+        "timers": {
+          "[DeltaCorrect]": {
+            "calls": 9406,
+            "sum_ms": 148.7762272,
+            "max_ms": 0.26004
+          },
+          "[DownSample]": {
+            "calls": 9406,
+            "sum_ms": 691.0641477999999,
+            "max_ms": 0.24255
+          },
+          "[MapInsert]": {
+            "calls": 9406,
+            "sum_ms": 775.1079474000001,
+            "max_ms": 0.87505
+          },
+          "[MapTransform]": {
+            "calls": 9406,
+            "sum_ms": 10.827519116000003,
+            "max_ms": 0.05819
+          },
+          "[Observe]": {
+            "calls": 9406,
+            "sum_ms": 27525.473120000006,
+            "max_ms": 222.991
+          },
+          "[PublishBody]": {
+            "calls": 9406,
+            "sum_ms": 3.3420206999999995,
+            "max_ms": 0.0165
+          },
+          "[Undistort]": {
+            "calls": 9406,
+            "sum_ms": 1894.1208820000002,
+            "max_ms": 0.95502
+          },
+          "[UpdateMap]": {
+            "calls": 9406,
+            "sum_ms": 1063.4938232,
+            "max_ms": 1.65693
+          },
+          "[Anchor]Update": {
+            "calls": 9406,
+            "sum_ms": 18.205336000000003,
+            "max_ms": 6.44699
+          },
+          "[Dense]AnchorBody": {
+            "calls": 9406,
+            "sum_ms": 16510.214451999997,
+            "max_ms": 16.0344
+          },
+          "[IMU->TF]": {
+            "calls": 188125,
+            "sum_ms": 14036.84858,
+            "max_ms": 18.888
+          },
+          "[Lidar->BodyCloud]": {
+            "calls": 9406,
+            "sum_ms": 49226.06588,
+            "max_ms": 225.609
+          },
+          "[Lidar->CloudWorld]": {
+            "calls": 9406,
+            "sum_ms": 49233.301600000006,
+            "max_ms": 225.61
+          },
+          "[Lidar->Odom]": {
+            "calls": 9406,
+            "sum_ms": 49210.83758,
+            "max_ms": 225.608
+          }
+        },
+        "trust_events": {
+          "early_precursor": 0,
+          "translation_oscillation": 0,
+          "suppression_release_3s": 0,
+          "speed_clamped": 0,
+          "hard_reanchor": 0,
+          "gicp_rejected": 0
+        }
+      },
+      "port_first": {
+        "bag_rc": "0",
+        "node_rc": "0",
+        "play_wall_s": "867",
+        "end_time": "2026-12-09T09:59:47+08:00",
+        "debug_frames": 9405,
+        "odom_records": 9400,
+        "first_bag_t": 1795338917.73,
+        "last_bag_t": 1795339858.23,
+        "duration_s": 940.5,
+        "start_xyz": [
+          -0.00102323945612,
+          0.00488750264049,
+          -0.00177294563036
+        ],
+        "end_xyz": [
+          12.8820905685,
+          -31.6442489624,
+          -48.7988243103
+        ],
+        "endpoint_distance_from_start_m": 59.57176077855776,
+        "max_speed_mps": 6.414805676676004,
+        "zmin_m": -48.8083457947,
+        "zmax_m": 6.28333425522,
+        "first_speed_gt2_relative_s": 892.0999999046326,
+        "first_z_lt_minus5_relative_s": 904.2999999523163,
+        "mean_iters": 3.0665603402445507,
+        "mean_effective_points": 669.7020733652313,
+        "mean_fit_residual_m": 0.032452974263980014,
+        "max_map_novelty_ratio": 1.0,
+        "timers": {
+          "[DeltaCorrect]": {
+            "calls": 9405,
+            "sum_ms": 137.5946354,
+            "max_ms": 0.0858
+          },
+          "[DownSample]": {
+            "calls": 9405,
+            "sum_ms": 697.6201090000001,
+            "max_ms": 0.30228
+          },
+          "[MapInsert]": {
+            "calls": 9273,
+            "sum_ms": 773.4676383,
+            "max_ms": 10.3291
+          },
+          "[MapTransform]": {
+            "calls": 9405,
+            "sum_ms": 10.803540604000002,
+            "max_ms": 0.04851
+          },
+          "[Observe]": {
+            "calls": 9405,
+            "sum_ms": 27270.417029999997,
+            "max_ms": 331.447
+          },
+          "[PublishBody]": {
+            "calls": 9405,
+            "sum_ms": 2.935349509,
+            "max_ms": 0.02893
+          },
+          "[Undistort]": {
+            "calls": 9405,
+            "sum_ms": 1883.728352,
+            "max_ms": 0.92345
+          },
+          "[UpdateMap]": {
+            "calls": 9273,
+            "sum_ms": 1065.6376662,
+            "max_ms": 10.5872
+          },
+          "[Anchor]Update": {
+            "calls": 9073,
+            "sum_ms": 15.177570264000002,
+            "max_ms": 5.1139
+          },
+          "[Dense]AnchorBody": {
+            "calls": 9405,
+            "sum_ms": 16224.606904999999,
+            "max_ms": 9.47023
+          },
+          "[IMU->TF]": {
+            "calls": 188125,
+            "sum_ms": 13843.507327099998,
+            "max_ms": 21.3816
+          },
+          "[Lidar->BodyCloud]": {
+            "calls": 9405,
+            "sum_ms": 50055.375239999994,
+            "max_ms": 332.966
+          },
+          "[Lidar->CloudWorld]": {
+            "calls": 9405,
+            "sum_ms": 50062.9974,
+            "max_ms": 332.967
+          },
+          "[Lidar->Odom]": {
+            "calls": 9405,
+            "sum_ms": 50041.481790000005,
+            "max_ms": 332.964
+          }
+        },
+        "trust_events": {
+          "early_precursor": 1,
+          "translation_oscillation": 4,
+          "suppression_release_3s": 3,
+          "speed_clamped": 25,
+          "hard_reanchor": 1,
+          "gicp_rejected": 14
+        }
+      },
+      "port_repeat": {
+        "bag_rc": "0",
+        "node_rc": "0",
+        "play_wall_s": "867",
+        "end_time": "2026-12-09T10:42:16+08:00",
+        "debug_frames": 9406,
+        "odom_records": 9400,
+        "first_bag_t": 1795338917.73,
+        "last_bag_t": 1795339858.23,
+        "duration_s": 940.5,
+        "start_xyz": [
+          -0.00102323945612,
+          0.00488750264049,
+          -0.00177294563036
+        ],
+        "end_xyz": [
+          -3.73622822762,
+          -6.18816280365,
+          0.626392543316
+        ],
+        "endpoint_distance_from_start_m": 7.2594917371226675,
+        "max_speed_mps": 1.4879476642907121,
+        "zmin_m": -0.523259699345,
+        "zmax_m": 6.26913118362,
+        "first_speed_gt2_relative_s": null,
+        "first_z_lt_minus5_relative_s": null,
+        "mean_iters": 2.9828832660004254,
+        "mean_effective_points": 675.8861365086116,
+        "mean_fit_residual_m": 0.031006001493120754,
+        "max_map_novelty_ratio": 0.618577075099,
+        "timers": {
+          "[DeltaCorrect]": {
+            "calls": 9406,
+            "sum_ms": 144.4110072,
+            "max_ms": 0.12738
+          },
+          "[DownSample]": {
+            "calls": 9406,
+            "sum_ms": 705.5432471999999,
+            "max_ms": 0.2211
+          },
+          "[MapInsert]": {
+            "calls": 9406,
+            "sum_ms": 766.3904024000001,
+            "max_ms": 11.0844
+          },
+          "[MapTransform]": {
+            "calls": 9406,
+            "sum_ms": 10.757781867999999,
+            "max_ms": 0.06677
+          },
+          "[Observe]": {
+            "calls": 9406,
+            "sum_ms": 26829.615080000003,
+            "max_ms": 27.4881
+          },
+          "[PublishBody]": {
+            "calls": 9406,
+            "sum_ms": 2.7437300740000006,
+            "max_ms": 0.00165
+          },
+          "[Undistort]": {
+            "calls": 9406,
+            "sum_ms": 1876.7974520000002,
+            "max_ms": 0.78034
+          },
+          "[UpdateMap]": {
+            "calls": 9406,
+            "sum_ms": 1055.5629100000003,
+            "max_ms": 11.3309
+          },
+          "[Anchor]Update": {
+            "calls": 9406,
+            "sum_ms": 15.39889908,
+            "max_ms": 5.17583
+          },
+          "[Dense]AnchorBody": {
+            "calls": 9406,
+            "sum_ms": 19311.411470000003,
+            "max_ms": 7.6186
+          },
+          "[IMU->TF]": {
+            "calls": 188125,
+            "sum_ms": 13767.597502300001,
+            "max_ms": 25.0023
+          },
+          "[Lidar->BodyCloud]": {
+            "calls": 9406,
+            "sum_ms": 47948.80054,
+            "max_ms": 32.2955
+          },
+          "[Lidar->CloudWorld]": {
+            "calls": 9406,
+            "sum_ms": 47956.732359999995,
+            "max_ms": 32.2969
+          },
+          "[Lidar->Odom]": {
+            "calls": 9406,
+            "sum_ms": 47934.936760000004,
+            "max_ms": 32.2938
+          }
+        },
+        "trust_events": {
+          "early_precursor": 0,
+          "translation_oscillation": 0,
+          "suppression_release_3s": 0,
+          "speed_clamped": 0,
+          "hard_reanchor": 0,
+          "gicp_rejected": 0
+        }
+      },
+      "multimap": {
+        "bag_rc": "0",
+        "node_rc": "0",
+        "play_wall_s": "868",
+        "end_time": "2026-12-09T10:27:09+08:00",
+        "debug_frames": 9183,
+        "odom_records": 9150,
+        "first_bag_t": 1795338917.73,
+        "last_bag_t": 1795339858.23,
+        "duration_s": 940.5,
+        "start_xyz": [
+          -0.00306329666637,
+          -0.000620564853307,
+          -0.00352569064125
+        ],
+        "end_xyz": [
+          -8.13656234741,
+          -21.5760421753,
+          -76.7355651855
+        ],
+        "endpoint_distance_from_start_m": 80.12152338490289,
+        "max_speed_mps": 6.313502865793338,
+        "zmin_m": -76.7355651855,
+        "zmax_m": 3.8400323391,
+        "first_speed_gt2_relative_s": 594.0999999046326,
+        "first_z_lt_minus5_relative_s": 660.5999999046326,
+        "mean_iters": 3.3062180115430686,
+        "mean_effective_points": 622.9224654252423,
+        "mean_fit_residual_m": 0.0382089025811917,
+        "max_map_novelty_ratio": 1.0,
+        "timers": {
+          "[DeltaCorrect]": {
+            "calls": 9183,
+            "sum_ms": 158.4284195,
+            "max_ms": 0.4224
+          },
+          "[DownSample]": {
+            "calls": 9244,
+            "sum_ms": 702.6882065000001,
+            "max_ms": 0.27599
+          },
+          "[MapInsert]": {
+            "calls": 8815,
+            "sum_ms": 6260.44245,
+            "max_ms": 113.321
+          },
+          "[MapTransform]": {
+            "calls": 9183,
+            "sum_ms": 11.189413931000002,
+            "max_ms": 0.11891
+          },
+          "[Observe]": {
+            "calls": 9183,
+            "sum_ms": 183855.83038000003,
+            "max_ms": 155.615
+          },
+          "[PublishBody]": {
+            "calls": 9244,
+            "sum_ms": 2.728110742,
+            "max_ms": 0.01716
+          },
+          "[Undistort]": {
+            "calls": 9244,
+            "sum_ms": 1909.17444,
+            "max_ms": 1.46509
+          },
+          "[UpdateMap]": {
+            "calls": 8815,
+            "sum_ms": 292682.07756,
+            "max_ms": 176.672
+          },
+          "[Anchor]Update": {
+            "calls": 6266,
+            "sum_ms": 20.52581695,
+            "max_ms": 5.28099
+          },
+          "[Dense]AnchorBody": {
+            "calls": 9183,
+            "sum_ms": 15947.804431999999,
+            "max_ms": 19.496
+          },
+          "[IMU->TF]": {
+            "calls": 188004,
+            "sum_ms": 163238.00525299998,
+            "max_ms": 149.68
+          },
+          "[Lidar->BodyCloud]": {
+            "calls": 9183,
+            "sum_ms": 658525.115881,
+            "max_ms": 706.771
+          },
+          "[Lidar->CloudWorld]": {
+            "calls": 9183,
+            "sum_ms": 658532.7182750001,
+            "max_ms": 706.772
+          },
+          "[Lidar->Odom]": {
+            "calls": 9183,
+            "sum_ms": 658509.8040209999,
+            "max_ms": 706.769
+          }
+        },
+        "paper_map": {
+          "rows": 9183,
+          "adaptive_nodes": {
+            "last": 58334.0,
+            "max": 816545.0,
+            "mean": 309042.4868779266,
+            "sum": null
+          },
+          "adaptive_roots": {
+            "last": 57311.0,
+            "max": 470643.0,
+            "mean": 172050.54513775455,
+            "sum": null
+          },
+          "adaptive_anchors": {
+            "last": 58334.0,
+            "max": 816545.0,
+            "mean": 309042.4868779266,
+            "sum": null
+          },
+          "adaptive_planar": {
+            "last": 137.0,
+            "max": 30402.0,
+            "mean": 16483.06958510291,
+            "sum": null
+          },
+          "adaptive_nonplanar": {
+            "last": 471.0,
+            "max": 83153.0,
+            "mean": 33655.46030708919,
+            "sum": null
+          },
+          "adaptive_subdivided": {
+            "last": 477.0,
+            "max": 75643.0,
+            "mean": 29111.087117499726,
+            "sum": null
+          },
+          "adaptive_split_requests": {
+            "last": 477.0,
+            "max": 75643.0,
+            "mean": 29111.087117499726,
+            "sum": null
+          },
+          "adaptive_depth_blocked": {
+            "last": 0.0,
+            "max": 10734.0,
+            "mean": 6156.519111401502,
+            "sum": null
+          },
+          "adaptive_capacity_blocked": {
+            "last": 0.0,
+            "max": 0.0,
+            "mean": 0.0,
+            "sum": null
+          },
+          "adaptive_evictions": {
+            "last": 0.0,
+            "max": 0.0,
+            "mean": 0.0,
+            "sum": null
+          },
+          "map_update_ms": {
+            "last": 0.02915,
+            "max": 113.42925,
+            "mean": 0.7497538549493606,
+            "sum": 6884.989649999979
+          },
+          "map_cells_total": {
+            "last": 57311.0,
+            "max": 470643.0,
+            "mean": 172050.54513775455,
+            "sum": null
+          }
+        },
+        "trust_events": {
+          "early_precursor": 3,
+          "translation_oscillation": 9,
+          "suppression_release_3s": 11,
+          "speed_clamped": 36,
+          "hard_reanchor": 1,
+          "gicp_rejected": 40
+        }
+      }
+    },
+    "trajectory_comparisons": {
+      "port_first_vs_original": {
+        "matched_poses": 9406,
+        "mean_m": 1.5687085218163328,
+        "median_m": 0.00395348347805865,
+        "p95_m": 1.602818762096672,
+        "max_m": 58.03777324291479,
+        "method": "nearest timestamp, same estimator frame, no alignment; not ATE"
+      },
+      "port_repeat_vs_original": {
+        "matched_poses": 9406,
+        "mean_m": 0.0,
+        "median_m": 0.0,
+        "p95_m": 0.0,
+        "max_m": 0.0,
+        "method": "nearest timestamp, same estimator frame, no alignment; not ATE"
+      },
+      "multimap_vs_original": {
+        "matched_poses": 9404,
+        "mean_m": 12.00418325611741,
+        "median_m": 0.08015351640557591,
+        "p95_m": 36.97516806041335,
+        "max_m": 79.0001409844144,
+        "method": "nearest timestamp, same estimator frame, no alignment; not ATE"
+      }
+    },
+    "timing_note": "Observe/UpdateMap totals come from disjoint glog timing windows as accumulated by the analyzer. MapInsert is the pure insertion stage. In MultiMap, UpdateMap also includes novelty queries, adaptive statistics and per-frame flush of paper_map.csv; its paper_map.map_update_ms is a separately instrumented scope and must not be equated with pure ivox insertion.",
+    "repeat_note": "The first port run diverged after ~892 s. A second exclusive full-bag port run did not reproduce it; its debug.csv is byte-identical to original. Root cause remains undetermined.",
+    "multimap_note": "MultiMap completed and exited normally but became unstable earlier than the first port baseline. Adaptive map statistics prove the path was active; augmented covariance clones were not connected."
+  },
+  "retail": {
+    "bag": "/home/ywj/slam_data/livo_bag/Retail_Street",
+    "ground_truth_available": false,
+    "comparison_boundary": "No SE3/Sim3 alignment; nearest-timestamp raw position differences in the estimator frame; not ATE. Historical official v2 is another estimated trajectory, not ground truth.",
+    "base_config": "/home/ywj/git/Super-LIVO/config/retail_fl2.yaml",
+    "camera_config": "/home/ywj/slam_data/livo_bag/Retail_Street/camera_pinhole.yaml",
+    "original_source_head": "248c35c4ecae7dd6f97f07080232daf007f2fa9c",
+    "original_note": "The isolated original copy includes pre-existing HIK/parity adaptations from the current working tree, not pristine upstream.",
+    "original_binary_sha256": "f1a3a5b74a8ef8f5c754b4da43bf27583e2c1d39644809c534c308896f543fbb",
+    "port_binary_sha256": "7a03398d654c542c39b40fba035ecfdf5a6a0f168575b357fcdb83978513ba35",
+    "runs": {
+      "original": {
+        "run_result.txt": "bag_rc=0\nnode_rc=139\nplay_wall_s=150\nend_time=2026-12-09T10:04:39+08:00\n",
+        "provenance.txt": "variant=original\nbag=/home/ywj/slam_data/livo_bag/Retail_Street\nrate=1.0 full_bag=true qos=/tmp/paper_ports/retail_qos.yaml\nbase=/home/ywj/git/Super-LIVO/config/retail_fl2.yaml sha256=04ebcb4e11a315f4cc97556cc4b77e76661efd4e18ee5e33c858831120687400\ncamera=/home/ywj/slam_data/livo_bag/Retail_Street/camera_pinhole.yaml sha256=99291d66be52dad95f8293234832d5ce33d1bf9ed2317648de979fcd053676d0\nbinary=/tmp/paper_ports/original_fl2_build/fastlivo_mapping\nf1a3a5b74a8ef8f5c754b4da43bf27583e2c1d39644809c534c308896f543fbb  /tmp/paper_ports/original_fl2_build/fastlivo_mapping\nsource=/home/ywj/git/Super-LIVO/third_party/FAST-LIVO2-ROS2\nhead=248c35c4ecae7dd6f97f07080232daf007f2fa9c\nstatus_begin\n M CMakeLists.txt\n M include/LIVMapper.h\n M src/LIVMapper.cpp\n?? config/camera_hik_pinhole.yaml\n?? config/fastlivo2_mid360_hik.yaml\n?? include/parity_trace.hpp\n?? launch/mapping_mid360_hik.launch.py\n?? patches/\n?? scripts/build_d.sh\n?? scripts/calib_time_offset.py\n?? scripts/run_d_live.sh\nstatus_end\nsource_sha256\nefae9e702c71c770b19002b6e19d4e1b6f46c67df3727e984981d932258f0b4a  /tmp/paper_ports/original_fl2_src/config/HILTI22.yaml\n4af37118e7f650a8e278d8c6c4344bebc2cbc3efbd0f9a4d97bed9fb038d7acd  /tmp/paper_ports/original_fl2_src/config/MARS_LVIG.yaml\n15ccc1b5392a7e01108491683be9323cc4cdb383f204310c225d9a9fb17046df  /tmp/paper_ports/original_fl2_src/config/NTU_VIRAL.yaml\nfcf4b6a2e6a0dcdc780469e9f793148c7b84ef2f1b3828b65db406f639ecdeda  /tmp/paper_ports/original_fl2_src/config/avia_lvi.yaml\nefbad9e14f43b9eb578db9b588aa64584bf793aff247a30ba6fe75eb462fa80f  /tmp/paper_ports/original_fl2_src/config/avia_only.yaml\n2da373aa977c728aa542b1084a4aa28094090436759adc06517f9dc26f1b9e2b  /tmp/paper_ports/original_fl2_src/config/camera_MARS_LVIG.yaml\n0870a3a506d294b2bc076e5e8594794a4f9baedbb20ed8f1b7daff418b3829cd  /tmp/paper_ports/original_fl2_src/config/camera_NTU_VIRAL.yaml\na7c6e530912b47f75b618f8e9be4560a2264957a22164659a0031691f869eb62  /tmp/paper_ports/original_fl2_src/config/camera_fisheye_HILTI22.yaml\nc4b82fbc04757b01ddceadb78b2b8ee26d8590a25d1904484b78eb589fc90dbd  /tmp/paper_ports/original_fl2_src/config/camera_hik_pinhole.yaml\n3adc03b7e3773f8f60a6cee15e23c27a2428aaabfb8eb9683d86de78aa65a503  /tmp/paper_ports/original_fl2_src/config/camera_pinhole.yaml\n75a7971181c4e6584586d1ef248d68326ed0a150fdf152f97703770955c230f2  /tmp/paper_ports/original_fl2_src/config/camera_rational.yaml\ndb8bd6765c2c54fad89fcbe6c38315147a9479b86e76b499fef4e486c52b7b08  /tmp/paper_ports/original_fl2_src/config/fastlivo2_mid360_hik.yaml\n9a290540cbb79f44209a022f8c03adba671a942f876e489be6d91e46fb8d6aad  /tmp/paper_ports/original_fl2_src/config/mid360_lvi.yaml\n09123c29ac3a04cd57592dfc8e1c9609dec9c7c188f305e8d5e9716265432c29  /tmp/paper_ports/original_fl2_src/config/mid360_only.yaml\nebce437f848c0a41cc1d94a3bbaaa67084a2a9894ba76f6ac64e0db19c50901d  /tmp/paper_ports/original_fl2_src/include/IMU_Processing.h\na193f642068f2049dc45dfaed33d5bc555a5abf075098ea193074df3e7c594c3  /tmp/paper_ports/original_fl2_src/include/LIVMapper.h\n54e4269e11358254b1e386f66ad5822d2f60ac62e5620a03893507632f7b4c6d  /tmp/paper_ports/original_fl2_src/include/common_lib.h\n27eaea6a52e4d0edc9aa04a770a5f436eb129b4c4fbfc7bf9812c5fd3f644799  /tmp/paper_ports/original_fl2_src/include/feature.h\n91a7ff427c0fb1e12220d4e60ac0ea9ed0785c1ae73c8da98c14ebe2f9782fa6  /tmp/paper_ports/original_fl2_src/include/frame.h\n7972e0b97bb2bbec04571ba15900bdd291a351b28a110836471052ce98f009a6  /tmp/paper_ports/original_fl2_src/include/livox_msg_compat.h\n47ae77c64f4d05f7f471d0c2032f52f985926b2eb1c8c2a71f8e78b08c33157d  /tmp/paper_ports/original_fl2_src/include/livox_ros_driver/CustomMsg.h\n36b6f7f0a2545dd425779124429a17703b7f73a237f3f59777fcda68175aae78  /tmp/paper_ports/original_fl2_src/include/livox_ros_driver/CustomPoint.h\n5a69240487784cf10394cb69fab9ab4de3469497e12b41964089c3d799e56199  /tmp/paper_ports/original_fl2_src/include/parity_trace.hpp\n9b95ca188c80767d73e75654134cda80c5b9b0665ced3d5cd3a70a22b8498e31  /tmp/paper_ports/original_fl2_src/include/preprocess.h\na8dca85646b18e26432f453993cf2da8de8e6b6e3184228b9fb92651c4a8f2ef  /tmp/paper_ports/original_fl2_src/include/utils/color.h\nfa815b3bc8dc157a2ab8d692b0dd604b369680a7e711fef666f4e12d4ab33c37  /tmp/paper_ports/original_fl2_src/include/utils/so3_math.h\nade63d344d8d4cdec2dd8ec0fd6ea7930cb007c9c41ba83500bc7ea79d874d45  /tmp/paper_ports/original_fl2_src/include/utils/types.h\n53e212cc56c9f7627bc9a58cae906b9fe9bb334184b28a1b6f8a2821e2ebf3e8  /tmp/paper_ports/original_fl2_src/include/utils/utils.h\n2419cda7f0c0e5355f7dbc69164689a6054c60a00695ed231f57a44f5d505792  /tmp/paper_ports/original_fl2_src/include/vio.h\n17d8372f0c16eb41fed484bd4b6ed46d63fd97793f78a55de9a9647e1f8625d1  /tmp/paper_ports/original_fl2_src/include/visual_point.h\n4efc48967c10a8a9ecdb46d2f2a4ce6bda193847a6f2f037705352512b56d130  /tmp/paper_ports/original_fl2_src/include/voxel_map.h\n2558005b624e44df9b98fc9b43ed6d02dd25db1fea8499076c7dafa04d816291  /tmp/paper_ports/original_fl2_src/src/IMU_Processing.cpp\nca47a18405c9de79052e0dcb4d7fffae463d8fa312fb1ce26b2d647788340922  /tmp/paper_ports/original_fl2_src/src/LIVMapper.cpp\nd45bb8ab1edf065089515940d0c7d6ff2c08fe460143778f62f09547e63f489a  /tmp/paper_ports/original_fl2_src/src/frame.cpp\n53cc1e6d528181a963de09d4bd36ed2c06f45e7bf5bbae84f5a3bbd48f6014ba  /tmp/paper_ports/original_fl2_src/src/main.cpp\nb7a99cd99097c9a0d6420e413f295c89beff5ef0f5b4a9d16deca9fca556fecf  /tmp/paper_ports/original_fl2_src/src/preprocess.cpp\n3e0aeaccaf94d7a5e44af952027ddda88f8e3787580b942af5b2db66ff0705d3  /tmp/paper_ports/original_fl2_src/src/utils.cpp\nc0c86b7eef19561e65c75c8bf8f9785f875ec9a24f9a57b83ade70a24af124b1  /tmp/paper_ports/original_fl2_src/src/vio.cpp\nd067e2b05445835cbbb4c8a159519bf4a01a271b96d06cc3a32419092b3fcc6e  /tmp/paper_ports/original_fl2_src/src/visual_point.cpp\n98e1b52fa3f4f1f25a4b4cae1430569689e821b1c7c867b51135daee7cb56146  /tmp/paper_ports/original_fl2_src/src/voxel_map.cpp\n",
+        "evo_trajectory": {
+          "poses": 1023,
+          "first_t": 946685437.899828,
+          "last_t": 946685572.899796,
+          "duration_s": 134.9999680519104,
+          "start_xyz": [
+            -0.000275,
+            -0.001975,
+            -0.00031
+          ],
+          "end_xyz": [
+            -0.033879,
+            0.0144,
+            0.005452
+          ],
+          "endpoint_distance_m": 0.03782287779902529,
+          "path_length_m": 67.26971032946994,
+          "zmin_m": -0.001172,
+          "zmax_m": 1.07678,
+          "max_segment_speed_mps": 1.2288502201304814
+        },
+        "recorded_odom_trajectory": {
+          "poses": 1000,
+          "first_t": 946685437.8998281,
+          "last_t": 946685569.799369,
+          "duration_s": 131.89954090118408,
+          "start_xyz": [
+            -0.0002751802341105936,
+            -0.001975016792913442,
+            -0.0003101429502002103
+          ],
+          "end_xyz": [
+            -0.029780909118069562,
+            0.016846584511125466,
+            0.001550643185821608
+          ],
+          "endpoint_distance_m": 0.03504715734073023,
+          "path_length_m": 67.19833474385828,
+          "zmin_m": -0.0011717264967572073,
+          "zmax_m": 1.0767795576410297,
+          "max_segment_speed_mps": 1.2288462201884987
+        },
+        "trajectory": {
+          "poses": 1023,
+          "first_t": 946685437.899828,
+          "last_t": 946685572.899796,
+          "duration_s": 134.9999680519104,
+          "start_xyz": [
+            -0.000275,
+            -0.001975,
+            -0.00031
+          ],
+          "end_xyz": [
+            -0.033879,
+            0.0144,
+            0.005452
+          ],
+          "endpoint_distance_m": 0.03782287779902529,
+          "path_length_m": 67.26971032946994,
+          "zmin_m": -0.001172,
+          "zmax_m": 1.07678,
+          "max_segment_speed_mps": 1.2288502201304814
+        },
+        "log_counts": {
+          "image_received": 1355,
+          "lio_map_updates": 1023,
+          "lio_no_point": 0,
+          "vio_raw_feature_blocks": 1022,
+          "vio_no_point": 331,
+          "vio_append": 1022,
+          "guard_skip_untrusted": 329,
+          "segfault_or_abort": 0
+        },
+        "lio_timing_s": {
+          "DownSample": {
+            "samples": 1023,
+            "mean": 0.0014367634408602177,
+            "p50": 0.001393,
+            "p95": 0.001685,
+            "max": 0.011338
+          },
+          "ICP": {
+            "samples": 1023,
+            "mean": 0.03109863343108505,
+            "p50": 0.030482,
+            "p95": 0.037131,
+            "max": 0.074562
+          },
+          "updateVoxelMap": {
+            "samples": 1023,
+            "mean": 0.003214365591397851,
+            "p50": 0.002996,
+            "p95": 0.004572,
+            "max": 0.015316
+          },
+          "Current Total Time": {
+            "samples": 2045,
+            "mean": 0.023241010757946247,
+            "p50": 0.027973,
+            "p95": 0.041976,
+            "max": 0.087138
+          },
+          "Average Total Time": {
+            "samples": 2045,
+            "mean": 0.022926965770171108,
+            "p50": 0.037301,
+            "p95": 0.038223,
+            "max": 0.06077
+          }
+        }
+      },
+      "port": {
+        "run_result.txt": "bag_rc=0\nnode_rc=139\nplay_wall_s=149\nend_time=2026-12-09T10:07:19+08:00\n",
+        "provenance.txt": "variant=port\nbag=/home/ywj/slam_data/livo_bag/Retail_Street\nrate=1.0 full_bag=true qos=/tmp/paper_ports/retail_qos.yaml\nbase=/home/ywj/git/Super-LIVO/config/retail_fl2.yaml sha256=04ebcb4e11a315f4cc97556cc4b77e76661efd4e18ee5e33c858831120687400\ncamera=/home/ywj/slam_data/livo_bag/Retail_Street/camera_pinhole.yaml sha256=99291d66be52dad95f8293234832d5ce33d1bf9ed2317648de979fcd053676d0\nbinary=/home/ywj/git/Super-LIVO/third_party/paper_ports/fl2/port_build/fastlivo_mapping\n7a03398d654c542c39b40fba035ecfdf5a6a0f168575b357fcdb83978513ba35  /home/ywj/git/Super-LIVO/third_party/paper_ports/fl2/port_build/fastlivo_mapping\n",
+        "evo_trajectory": {
+          "poses": 1023,
+          "first_t": 946685437.899828,
+          "last_t": 946685572.899796,
+          "duration_s": 134.9999680519104,
+          "start_xyz": [
+            -0.000256,
+            -0.001994,
+            -0.000315
+          ],
+          "end_xyz": [
+            -0.033301,
+            0.014858,
+            0.004346
+          ],
+          "endpoint_distance_m": 0.03738565032201526,
+          "path_length_m": 67.26860000800595,
+          "zmin_m": -0.001409,
+          "zmax_m": 1.075971,
+          "max_segment_speed_mps": 1.2361801389727398
+        },
+        "recorded_odom_trajectory": {
+          "poses": 1000,
+          "first_t": 946685437.8998281,
+          "last_t": 946685569.799369,
+          "duration_s": 131.89954090118408,
+          "start_xyz": [
+            -0.0002557346108220536,
+            -0.001994171812497521,
+            -0.0003145993738553557
+          ],
+          "end_xyz": [
+            -0.02983250137086097,
+            0.018528660851995126,
+            0.0011800636143264106
+          ],
+          "endpoint_distance_m": 0.03603062322526145,
+          "path_length_m": 67.17663997679884,
+          "zmin_m": -0.0012666588915973688,
+          "zmax_m": 1.0759714948702643,
+          "max_segment_speed_mps": 1.2361752859960877
+        },
+        "trajectory": {
+          "poses": 1023,
+          "first_t": 946685437.899828,
+          "last_t": 946685572.899796,
+          "duration_s": 134.9999680519104,
+          "start_xyz": [
+            -0.000256,
+            -0.001994,
+            -0.000315
+          ],
+          "end_xyz": [
+            -0.033301,
+            0.014858,
+            0.004346
+          ],
+          "endpoint_distance_m": 0.03738565032201526,
+          "path_length_m": 67.26860000800595,
+          "zmin_m": -0.001409,
+          "zmax_m": 1.075971,
+          "max_segment_speed_mps": 1.2361801389727398
+        },
+        "log_counts": {
+          "image_received": 1355,
+          "lio_map_updates": 1023,
+          "lio_no_point": 0,
+          "vio_raw_feature_blocks": 1022,
+          "vio_no_point": 331,
+          "vio_append": 1022,
+          "guard_skip_untrusted": 329,
+          "segfault_or_abort": 0
+        },
+        "lio_timing_s": {
+          "DownSample": {
+            "samples": 1023,
+            "mean": 0.0014463264907135878,
+            "p50": 0.001389,
+            "p95": 0.001688,
+            "max": 0.01219
+          },
+          "ICP": {
+            "samples": 1023,
+            "mean": 0.030956015640273712,
+            "p50": 0.030355,
+            "p95": 0.037557,
+            "max": 0.071928
+          },
+          "updateVoxelMap": {
+            "samples": 1023,
+            "mean": 0.003255407624633434,
+            "p50": 0.003004,
+            "p95": 0.004713,
+            "max": 0.01622
+          },
+          "Current Total Time": {
+            "samples": 2045,
+            "mean": 0.02348051344743278,
+            "p50": 0.028266,
+            "p95": 0.042352,
+            "max": 0.082472
+          },
+          "Average Total Time": {
+            "samples": 2045,
+            "mean": 0.022934648410757943,
+            "p50": 0.034641,
+            "p95": 0.037722,
+            "max": 0.047675
+          }
+        }
+      },
+      "row": {
+        "run_result.txt": "bag_rc=0\nnode_rc=139\nplay_wall_s=150\nend_time=2026-12-09T10:10:34+08:00\n",
+        "provenance.txt": "variant=row\nbag=/home/ywj/slam_data/livo_bag/Retail_Street\nrate=1.0 full_bag=true qos=/tmp/paper_ports/retail_qos.yaml\nbase=/home/ywj/git/Super-LIVO/config/retail_fl2.yaml sha256=04ebcb4e11a315f4cc97556cc4b77e76661efd4e18ee5e33c858831120687400\ncamera=/home/ywj/slam_data/livo_bag/Retail_Street/camera_pinhole.yaml sha256=99291d66be52dad95f8293234832d5ce33d1bf9ed2317648de979fcd053676d0\nbinary=/home/ywj/git/Super-LIVO/third_party/paper_ports/fl2/port_build/fastlivo_mapping\n7a03398d654c542c39b40fba035ecfdf5a6a0f168575b357fcdb83978513ba35  /home/ywj/git/Super-LIVO/third_party/paper_ports/fl2/port_build/fastlivo_mapping\n",
+        "evo_trajectory": {
+          "poses": 1022,
+          "first_t": 946685437.899828,
+          "last_t": 946685572.899796,
+          "duration_s": 134.9999680519104,
+          "start_xyz": [
+            -0.000472,
+            -0.000962,
+            -0.000102
+          ],
+          "end_xyz": [
+            -0.035016,
+            0.016835,
+            0.002773
+          ],
+          "endpoint_distance_m": 0.03896519947337624,
+          "path_length_m": 67.70804428975683,
+          "zmin_m": -0.002223,
+          "zmax_m": 1.111191,
+          "max_segment_speed_mps": 1.2141275344584688
+        },
+        "recorded_odom_trajectory": {
+          "poses": 1000,
+          "first_t": 946685437.8998281,
+          "last_t": 946685569.999434,
+          "duration_s": 132.0996059179306,
+          "start_xyz": [
+            -0.0004716996919039934,
+            -0.0009619566548872034,
+            -0.00010196494368209053
+          ],
+          "end_xyz": [
+            -0.03556141755665583,
+            0.016128241971073553,
+            0.0063973163808217675
+          ],
+          "endpoint_distance_m": 0.039567712173408764,
+          "path_length_m": 67.6220506479554,
+          "zmin_m": -0.0022233828622992636,
+          "zmax_m": 1.1111914399262193,
+          "max_segment_speed_mps": 1.2141294858749323
+        },
+        "trajectory": {
+          "poses": 1022,
+          "first_t": 946685437.899828,
+          "last_t": 946685572.899796,
+          "duration_s": 134.9999680519104,
+          "start_xyz": [
+            -0.000472,
+            -0.000962,
+            -0.000102
+          ],
+          "end_xyz": [
+            -0.035016,
+            0.016835,
+            0.002773
+          ],
+          "endpoint_distance_m": 0.03896519947337624,
+          "path_length_m": 67.70804428975683,
+          "zmin_m": -0.002223,
+          "zmax_m": 1.111191,
+          "max_segment_speed_mps": 1.2141275344584688
+        },
+        "log_counts": {
+          "image_received": 1355,
+          "lio_map_updates": 1022,
+          "lio_no_point": 0,
+          "vio_raw_feature_blocks": 1021,
+          "vio_no_point": 332,
+          "vio_append": 1021,
+          "guard_skip_untrusted": 330,
+          "segfault_or_abort": 0
+        },
+        "lio_timing_s": {
+          "DownSample": {
+            "samples": 1022,
+            "mean": 0.0015072103718199632,
+            "p50": 0.00141,
+            "p95": 0.002141,
+            "max": 0.011868
+          },
+          "ICP": {
+            "samples": 1022,
+            "mean": 0.03271961252446187,
+            "p50": 0.031245,
+            "p95": 0.044179,
+            "max": 0.106792
+          },
+          "updateVoxelMap": {
+            "samples": 1022,
+            "mean": 0.0034758228962818013,
+            "p50": 0.00322,
+            "p95": 0.00517,
+            "max": 0.011521
+          },
+          "Current Total Time": {
+            "samples": 2043,
+            "mean": 0.029176045521292198,
+            "p50": 0.029603,
+            "p95": 0.048652,
+            "max": 0.116698
+          },
+          "Average Total Time": {
+            "samples": 2043,
+            "mean": 0.026732797356828233,
+            "p50": 0.035984,
+            "p95": 0.03839,
+            "max": 0.068375
+          }
+        },
+        "rs_diagnostics": {
+          "files": [
+            "/tmp/paper_ports/runs/retail_ab_20261209_100157/row/fl2_rs_frame_1796782073241269_1001116.csv"
+          ],
+          "frames": 1021,
+          "sums": {
+            "frame_id": 520710.0,
+            "image_time": 966565901021.4243,
+            "t_start": 966565901016.3188,
+            "t_end": 966565901026.5295,
+            "knots": 2042.0,
+            "intervals": 1021.0,
+            "kmax": 4084.0,
+            "requested_intervals": 1021.0,
+            "budget_capped": 0.0,
+            "dt_limit_s": 137.5221078019999,
+            "outer_iterations": 4277.0,
+            "accepted_iterations": 3703.0,
+            "projection_calls": 12466886.0,
+            "projection_iterations": 33573005.0,
+            "projection_max_iter": 2973.0,
+            "projection_converged": 5446901.0,
+            "rejected_outside": 7019985.0,
+            "rejected_behind": 0.0,
+            "rejected_nonfinite": 0.0,
+            "rejected_nonconverged": 0.0,
+            "rejected_invalid": 0.0,
+            "residual_calls": 2049743.0,
+            "residual_iterations": 5937607.0,
+            "residual_converged": 2038903.0,
+            "residual_rejected_outside": 10840.0,
+            "residual_rejected_behind": 0.0,
+            "residual_rejected_nonconverged": 0.0,
+            "segment_counts": 7485804.0,
+            "mean_photo_residual": 126404.85777157205,
+            "pose_correction_norm": 5.757678084999998,
+            "map_created": 44799.0,
+            "map_candidates": 128494.0,
+            "features_created": 44799.0,
+            "color_projected": 10519540.0,
+            "color_rejected": 3918021.0,
+            "query_ms": 11487.533530015999,
+            "update_ms": 1564.5785099530012,
+            "map_ms": 979.8959500019998,
+            "color_ms": 6352.933070009003,
+            "augmented_requested": 0.0,
+            "augmented_active": 0.0
+          }
+        }
+      }
+    },
+    "exit_status": {
+      "original": {
+        "bag_rc": "0",
+        "node_rc": "139",
+        "play_wall_s": "150",
+        "end_time": "2026-12-09T10:04:39+08:00"
+      },
+      "port": {
+        "bag_rc": "0",
+        "node_rc": "139",
+        "play_wall_s": "149",
+        "end_time": "2026-12-09T10:07:19+08:00"
+      },
+      "row": {
+        "bag_rc": "0",
+        "node_rc": "139",
+        "play_wall_s": "150",
+        "end_time": "2026-12-09T10:10:34+08:00"
+      }
+    },
+    "trajectory_comparisons": {
+      "port_vs_original": {
+        "overlap_s": 134.9999680519104,
+        "matched_poses": 1023,
+        "mean_m": 0.005345071437751007,
+        "median_m": 0.004460687951426389,
+        "p95_m": 0.011910767985315526,
+        "max_m": 0.03250891739200208,
+        "method": "nearest-time raw position difference in each estimator frame; no SE3/Sim3 alignment; not ATE"
+      },
+      "row_vs_original": {
+        "overlap_s": 134.9999680519104,
+        "matched_poses": 1022,
+        "mean_m": 0.021150948447009658,
+        "median_m": 0.017062375010530817,
+        "p95_m": 0.04941874755596235,
+        "max_m": 0.08925655432515872,
+        "method": "nearest-time raw position difference in each estimator frame; no SE3/Sim3 alignment; not ATE"
+      },
+      "original_vs_historical_official_v2": {
+        "overlap_s": 134.9999680519104,
+        "matched_poses": 1023,
+        "mean_m": 0.020825820106633086,
+        "median_m": 0.020526949822124264,
+        "p95_m": 0.041945446141385574,
+        "max_m": 0.06674947188555216,
+        "method": "nearest-time raw position difference in each estimator frame; no SE3/Sim3 alignment; not ATE",
+        "reference": "/home/ywj/slam_data/pcd/retail_street_livo_official/retail_street_livo_poses_v2.txt",
+        "reference_is_not_ground_truth": true
+      },
+      "port_vs_historical_official_v2": {
+        "overlap_s": 134.9999680519104,
+        "matched_poses": 1023,
+        "mean_m": 0.022712963255923497,
+        "median_m": 0.024292918186171193,
+        "p95_m": 0.042454730030939386,
+        "max_m": 0.060981303970973066,
+        "method": "nearest-time raw position difference in each estimator frame; no SE3/Sim3 alignment; not ATE",
+        "reference": "/home/ywj/slam_data/pcd/retail_street_livo_official/retail_street_livo_poses_v2.txt",
+        "reference_is_not_ground_truth": true
+      },
+      "row_vs_historical_official_v2": {
+        "overlap_s": 134.9999680519104,
+        "matched_poses": 1022,
+        "mean_m": 0.03461767297629009,
+        "median_m": 0.03535706929314108,
+        "p95_m": 0.06793462536880625,
+        "max_m": 0.09798450941858183,
+        "method": "nearest-time raw position difference in each estimator frame; no SE3/Sim3 alignment; not ATE",
+        "reference": "/home/ywj/slam_data/pcd/retail_street_livo_official/retail_street_livo_poses_v2.txt",
+        "reference_is_not_ground_truth": true
+      }
+    },
+    "exit_note": "All three FL2 nodes returned 139 (128+SIGSEGV 11) after full playback. This exit defect also exists in original and is not newly introduced by the paper row, but none is a clean exit.",
+    "row_note": "row enabled query/residual/color and diagnostics with readout_time_sec=0.01; map create and reference warp were off. augmented_requested=0 and augmented_active=0."
+  }
+}

@@ -1,0 +1,192 @@
+{
+  "run_root": "/tmp/paper_ports/runs/home3_multimap_full_20261209",
+  "datasets": {
+    "multimap": {
+      "bag_rc": "0",
+      "node_rc": "0",
+      "play_wall_s": "868",
+      "end_time": "2026-12-09T10:27:09+08:00",
+      "debug_frames": 9183,
+      "odom_records": 9150,
+      "first_bag_t": 1795338917.73,
+      "last_bag_t": 1795339858.23,
+      "duration_s": 940.5,
+      "start_xyz": [
+        -0.00306329666637,
+        -0.000620564853307,
+        -0.00352569064125
+      ],
+      "end_xyz": [
+        -8.13656234741,
+        -21.5760421753,
+        -76.7355651855
+      ],
+      "endpoint_distance_from_start_m": 80.12152338490289,
+      "max_speed_mps": 6.313502865793338,
+      "zmin_m": -76.7355651855,
+      "zmax_m": 3.8400323391,
+      "first_speed_gt2_relative_s": 594.0999999046326,
+      "first_z_lt_minus5_relative_s": 660.5999999046326,
+      "mean_iters": 3.3062180115430686,
+      "mean_effective_points": 622.9224654252423,
+      "mean_fit_residual_m": 0.0382089025811917,
+      "max_map_novelty_ratio": 1.0,
+      "timers": {
+        "[DeltaCorrect]": {
+          "calls": 9183,
+          "sum_ms": 158.4284195,
+          "max_ms": 0.4224
+        },
+        "[DownSample]": {
+          "calls": 9244,
+          "sum_ms": 702.6882065000001,
+          "max_ms": 0.27599
+        },
+        "[MapInsert]": {
+          "calls": 8815,
+          "sum_ms": 6260.44245,
+          "max_ms": 113.321
+        },
+        "[MapTransform]": {
+          "calls": 9183,
+          "sum_ms": 11.189413931000002,
+          "max_ms": 0.11891
+        },
+        "[Observe]": {
+          "calls": 9183,
+          "sum_ms": 183855.83038000003,
+          "max_ms": 155.615
+        },
+        "[PublishBody]": {
+          "calls": 9244,
+          "sum_ms": 2.728110742,
+          "max_ms": 0.01716
+        },
+        "[Undistort]": {
+          "calls": 9244,
+          "sum_ms": 1909.17444,
+          "max_ms": 1.46509
+        },
+        "[UpdateMap]": {
+          "calls": 8815,
+          "sum_ms": 292682.07756,
+          "max_ms": 176.672
+        },
+        "[Anchor]Update": {
+          "calls": 6266,
+          "sum_ms": 20.52581695,
+          "max_ms": 5.28099
+        },
+        "[Dense]AnchorBody": {
+          "calls": 9183,
+          "sum_ms": 15947.804431999999,
+          "max_ms": 19.496
+        },
+        "[IMU->TF]": {
+          "calls": 188004,
+          "sum_ms": 163238.00525299998,
+          "max_ms": 149.68
+        },
+        "[Lidar->BodyCloud]": {
+          "calls": 9183,
+          "sum_ms": 658525.115881,
+          "max_ms": 706.771
+        },
+        "[Lidar->CloudWorld]": {
+          "calls": 9183,
+          "sum_ms": 658532.7182750001,
+          "max_ms": 706.772
+        },
+        "[Lidar->Odom]": {
+          "calls": 9183,
+          "sum_ms": 658509.8040209999,
+          "max_ms": 706.769
+        }
+      },
+      "paper_map": {
+        "rows": 9183,
+        "adaptive_nodes": {
+          "last": 58334.0,
+          "max": 816545.0,
+          "mean": 309042.4868779266,
+          "sum": null
+        },
+        "adaptive_roots": {
+          "last": 57311.0,
+          "max": 470643.0,
+          "mean": 172050.54513775455,
+          "sum": null
+        },
+        "adaptive_anchors": {
+          "last": 58334.0,
+          "max": 816545.0,
+          "mean": 309042.4868779266,
+          "sum": null
+        },
+        "adaptive_planar": {
+          "last": 137.0,
+          "max": 30402.0,
+          "mean": 16483.06958510291,
+          "sum": null
+        },
+        "adaptive_nonplanar": {
+          "last": 471.0,
+          "max": 83153.0,
+          "mean": 33655.46030708919,
+          "sum": null
+        },
+        "adaptive_subdivided": {
+          "last": 477.0,
+          "max": 75643.0,
+          "mean": 29111.087117499726,
+          "sum": null
+        },
+        "adaptive_split_requests": {
+          "last": 477.0,
+          "max": 75643.0,
+          "mean": 29111.087117499726,
+          "sum": null
+        },
+        "adaptive_depth_blocked": {
+          "last": 0.0,
+          "max": 10734.0,
+          "mean": 6156.519111401502,
+          "sum": null
+        },
+        "adaptive_capacity_blocked": {
+          "last": 0.0,
+          "max": 0.0,
+          "mean": 0.0,
+          "sum": null
+        },
+        "adaptive_evictions": {
+          "last": 0.0,
+          "max": 0.0,
+          "mean": 0.0,
+          "sum": null
+        },
+        "map_update_ms": {
+          "last": 0.02915,
+          "max": 113.42925,
+          "mean": 0.7497538549493606,
+          "sum": 6884.989649999979
+        },
+        "map_cells_total": {
+          "last": 57311.0,
+          "max": 470643.0,
+          "mean": 172050.54513775455,
+          "sum": null
+        }
+      },
+      "trust_events": {
+        "early_precursor": 3,
+        "translation_oscillation": 9,
+        "suppression_release_3s": 11,
+        "speed_clamped": 36,
+        "hard_reanchor": 1,
+        "gicp_rejected": 40
+      }
+    }
+  },
+  "trajectory_comparison": {}
+}

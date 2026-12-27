@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -39,9 +40,14 @@
 #include <unistd.h>
 
 #include <cstring>
+#include <fstream>
+#include <iomanip>
 #include <string>
 
+#ifndef SUPER_LIVO_SURF_EXPERIMENT
 #include <cv_bridge/cv_bridge.h>
+#endif
+#include <opencv2/imgproc.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
@@ -59,6 +65,10 @@
 #include "super_livo_common/calibration_source.hpp"
 #include "super_livo_visual_a/image/hik_shm_image.hpp"
 #include "super_livo_visual_a/pipeline/visual_pipeline.hpp"
+#include "super_livo_visual_a/update/eskf_pose_observation.hpp"
+#include "super_livo_visual_a/update/eskf_injection_policy.hpp"
+#include "super_livo_visual_a/app/visual_pipeline_options.hpp"
+#include "super_livo_visual_a/utils/thread_tuning.hpp"
 
 // 相机图像共享内存读取端（单消费者）。布局定义见 hik_shm_image.hpp。
 // 轮询式：每次 tryRead 检查 write_seq，有新帧则按 seqlock 校验后 memcpy 到自有
@@ -215,301 +225,8 @@ bool odomToMatrix(const nav_msgs::msg::Odometry& msg, Eigen::Matrix4d& T_wl) {
   return true;
 }
 
-/// 把 ROS 参数映射成普通配置结构体。
-/// 参数名与默认值与已删除的旧 VisualANode 逐项一致，因此同一份 yaml 可以直接复用。
-superlivo_a::VisualPipelineOptions loadPipelineOptions(rclcpp::Node& node) {
-  superlivo_a::VisualPipelineOptions opt;
-
-  // ---- 相机内参 / 畸变 / 外参 ----
-  opt.intrinsics.width = getOrDeclare<int>(node, vp("cam_width"), 640);
-  opt.intrinsics.height = getOrDeclare<int>(node, vp("cam_height"), 512);
-  opt.intrinsics.fx = getOrDeclare<double>(node, vp("cam_fx"), 646.78);
-  opt.intrinsics.fy = getOrDeclare<double>(node, vp("cam_fy"), 646.66);
-  opt.intrinsics.cx = getOrDeclare<double>(node, vp("cam_cx"), 313.46);
-  opt.intrinsics.cy = getOrDeclare<double>(node, vp("cam_cy"), 261.40);
-  opt.distortion = getOrDeclare<std::vector<double>>(
-      node, vp("cam_d"), std::vector<double>{-0.076160, 0.123001, -0.00113, 0.000251});
-  opt.Rcl = getOrDeclare<std::vector<double>>(
-      node, vp("Rcl"), std::vector<double>{1, 0, 0, 0, 1, 0, 0, 0, 1});
-  opt.Pcl = getOrDeclare<std::vector<double>>(node, vp("Pcl"), std::vector<double>{0, 0, 0});
-  opt.img_time_offset = getOrDeclare<double>(node, vp("img_time_offset"), 0.1);
-
-  // ---- 前端 ----
-  opt.klt.max_features = getOrDeclare<int>(node, vp("klt.max_features"), 150);
-  opt.klt.pyramid_levels = getOrDeclare<int>(node, vp("klt.pyramid_levels"), 3);
-  opt.klt.min_distance = getOrDeclare<double>(node, vp("klt.min_distance"), 10.0);
-  opt.klt.fb_error_threshold = getOrDeclare<double>(node, vp("klt.fb_error_threshold"), 1.0);
-  // 前后向一致性校验：开启时每帧多做一次反向 LK（约前端一半开销），
-  // 仅用于剔除错匹配。默认关闭，需要校准时再打开。
-  opt.klt.use_backward_check = getOrDeclare<bool>(node, vp("klt.use_backward_check"), false);
-  opt.klt.min_track_length = getOrDeclare<int>(node, vp("klt.min_track_length"), 3);
-  opt.klt.trace_window = getOrDeclare<int>(node, vp("klt.trace_window"), 5);
-  opt.klt.use_fast = getOrDeclare<bool>(node, vp("klt.use_fast"), true);
-  opt.klt.fast_threshold = getOrDeclare<int>(node, vp("klt.fast_threshold"), 20);
-  opt.klt.quality_level = getOrDeclare<double>(node, vp("klt.quality_level"), 0.01);
-  opt.klt.lk_window = getOrDeclare<int>(node, vp("klt.lk_window"), 21);
-  // 跟踪 ROI：只检测/保留图像中心 crop_ratio×宽高窗口内的特征（1.0=全幅）。
-  // 与着色 ROI（color.crop_ratio）独立，可"中心跟踪 + 全图染色"。
-  opt.klt.crop_ratio = getOrDeclare<double>(node, vp("klt.crop_ratio"), 1.0);
-
-  // ---- 深度关联 ----
-  opt.depth.pixel_radius = getOrDeclare<int>(node, vp("depth.pixel_radius"), 3);
-  opt.depth.search_radius = getOrDeclare<double>(node, vp("depth.search_radius"), 0.3);
-  opt.depth.min_depth = getOrDeclare<double>(node, vp("depth.min_depth"), 0.5);
-  opt.depth.max_depth = getOrDeclare<double>(node, vp("depth.max_depth"), 80.0);
-  opt.depth.max_neighbors = getOrDeclare<int>(node, vp("depth.max_neighbors"), 5);
-  opt.depth.anchor_window = getOrDeclare<int>(node, vp("depth.anchor_window"), 5);
-
-  // ---- 重投影 ----
-  opt.reproj.huber_delta = getOrDeclare<double>(node, vp("reproj.huber_delta"), 1.0);
-  opt.reproj.min_constraints = getOrDeclare<int>(node, vp("reproj.min_constraints"), 8);
-  opt.reproj.max_pixel_error = getOrDeclare<double>(node, vp("reproj.max_pixel_error"), 8.0);
-  opt.reproj.sigma_pix = getOrDeclare<double>(node, vp("reproj.sigma_pix"), 1.5);
-  opt.reproj.sigma_anchor = getOrDeclare<double>(node, vp("reproj.sigma_anchor"), 0.05);
-
-  // ---- 门控 ----
-  opt.gate.min_tracked_features = getOrDeclare<int>(node, vp("gate.min_tracked_features"), 30);
-  opt.gate.max_reprojection_rmse = getOrDeclare<double>(node, vp("gate.max_reprojection_rmse"), 2.0);
-  opt.gate.min_spread = getOrDeclare<double>(node, vp("gate.min_spread"), 0.15);
-  opt.gate.max_condition = getOrDeclare<double>(node, vp("gate.max_condition"), 1.0e3);
-  opt.gate.assist_weight = getOrDeclare<double>(node, vp("gate.assist_weight"), 0.3);
-  opt.gate.high_weight = getOrDeclare<double>(node, vp("gate.high_weight"), 0.8);
-  opt.gate.assist_degeneracy = getOrDeclare<double>(node, vp("gate.assist_degeneracy"), 0.3);
-  opt.gate.high_degeneracy = getOrDeclare<double>(node, vp("gate.high_degeneracy"), 0.7);
-  opt.gate_cond_lo = getOrDeclare<double>(node, vp("gate.cond_lo"),
-                                          superlivo_common::DegeneracyScale{}.cond_lo);
-  opt.gate_cond_hi = getOrDeclare<double>(node, vp("gate.cond_hi"),
-                                          superlivo_common::DegeneracyScale{}.cond_hi);
-  opt.degen_timeout = getOrDeclare<double>(node, vp("gate.degen_timeout"),
-                                           superlivo_common::DegeneracyScale{}.timeout_sec);
-
-  // ---- 视觉更新 ----
-  opt.update.enable = getOrDeclare<bool>(node, vp("update.enable"), true);
-  opt.update.max_dx_norm = getOrDeclare<double>(node, vp("update.max_dx_norm"), 0.5);
-  opt.update.prior_rot_sigma = getOrDeclare<double>(node, vp("update.prior_rot_sigma"), 0.02);
-  opt.update.prior_pos_sigma = getOrDeclare<double>(node, vp("update.prior_pos_sigma"), 0.05);
-  opt.update.directional_prior_en =
-      getOrDeclare<bool>(node, vp("update.directional_prior_en"), true);
-  opt.update.prior_pos_sigma_healthy =
-      getOrDeclare<double>(node, vp("update.prior_pos_sigma_healthy"), 0.005);
-  opt.update.prior_pos_sigma_degen =
-      getOrDeclare<double>(node, vp("update.prior_pos_sigma_degen"), 1.0);
-  opt.offset_decay_en = getOrDeclare<bool>(node, vp("update.offset_decay_en"), true);
-  opt.offset_decay_rate = getOrDeclare<double>(node, vp("update.offset_decay_rate"), 1.0);
-  opt.reinject = getOrDeclare<bool>(node, vp("update.reinject"), true);
-
-  // ---- 实时性控制 ----
-  // 视觉抽帧：1=每帧都算，2=隔帧（10 Hz -> 5 Hz）。图像仍全部用于彩色点云。
-  opt.visual_decimate = getOrDeclare<int>(node, vp("visual.decimate"), 1);
-  // 输入排队时延上限（秒）：超过则丢弃图像/点云事件，防止队列无限积压。
-  opt.max_queue_latency = getOrDeclare<double>(node, vp("visual.max_queue_latency"), 0.5);
-
-  // ---- 彩色点云 ----
-  opt.color_use_own_odom = getOrDeclare<bool>(node, vp("color.use_own_odom"), false);
-  // 着色位姿光度精修（帧间直接法，姿态 3 DoF），默认关，保持旧行为。
-  opt.photo_refine = getOrDeclare<bool>(node, vp("color.photo_refine"), false);
-  opt.photo_refine_geometry =
-      getOrDeclare<bool>(node, vp("color.photo_refine_geometry"), false);
-  opt.photo_pyr_levels = getOrDeclare<int>(node, vp("color.photo_pyr_levels"), 3);
-  opt.photo_max_iter = getOrDeclare<int>(node, vp("color.photo_max_iter"), 6);
-  opt.photo_ema_tau = getOrDeclare<double>(node, vp("color.photo_ema_tau"), 1.0);
-  opt.photo_map_anchor = getOrDeclare<bool>(node, vp("color.photo_map_anchor"), false);
-  opt.photo_anchor_pcd = getOrDeclare<std::string>(node, vp("color.photo_anchor_pcd"), "");
-  opt.texture_dump_dir = getOrDeclare<std::string>(node, vp("texture_dump.dir"), "");
-  opt.texture_dump_stride = getOrDeclare<int>(node, vp("texture_dump.stride"), 0);
-  opt.texture_refine = getOrDeclare<bool>(node, vp("texture_refine.enable"), false);
-  opt.texture_prior_rot_sigma =
-      getOrDeclare<double>(node, vp("texture_refine.prior_rot_sigma"), 0.02);
-  opt.texture_prior_pos_sigma =
-      getOrDeclare<double>(node, vp("texture_refine.prior_pos_sigma"), 0.05);
-  opt.texture_max_rot_rad =
-      getOrDeclare<double>(node, vp("texture_refine.max_rot_rad"), 0.005);
-  opt.texture_max_trans_m =
-      getOrDeclare<double>(node, vp("texture_refine.max_trans_m"), 0.03);
-  opt.texture_min_holdout =
-      getOrDeclare<int>(node, vp("texture_refine.min_holdout"), 12);
-  opt.texture_min_improve_ratio =
-      getOrDeclare<double>(node, vp("texture_refine.min_improve_ratio"), 0.02);
-  opt.use_exposure_pose = getOrDeclare<bool>(node, vp("visual.use_exposure_pose"), true);
-  opt.colorizer.sync.max_offset = getOrDeclare<double>(node, vp("color.sync_max_offset"), 0.02);
-  opt.colorizer.sync.use_exposure_mid =
-      getOrDeclare<bool>(node, vp("color.use_exposure_mid"), true);
-  opt.colorizer.occlusion.depth_tolerance =
-      getOrDeclare<double>(node, vp("color.depth_tolerance"), 0.1);
-  opt.colorizer.occlusion.check_depth_edges =
-      getOrDeclare<bool>(node, vp("color.check_depth_edges"), true);
-  opt.colorizer.occlusion.edge_threshold =
-      getOrDeclare<double>(node, vp("color.edge_threshold"), 0.5);
-  opt.colorizer.rgb.bilinear = getOrDeclare<bool>(node, vp("color.bilinear"), true);
-  opt.colorizer.rgb.keep_best_quality =
-      getOrDeclare<bool>(node, vp("color.keep_best_quality"), true);
-  opt.colorizer.rgb.min_quality = getOrDeclare<float>(node, vp("color.min_quality"), 0.2F);
-  opt.colorizer.rgb.patch_radius = getOrDeclare<int>(node, vp("color.patch_radius"), 0);
-  opt.colorizer.rgb.patch_color_tol =
-      getOrDeclare<float>(node, vp("color.patch_color_tol"), 20.0F);
-  // FL2 兼容取色：官方只做视场判断 + 双线性采样，不做遮挡/深度边缘/高光过滤，
-  // 也不做 A 的时间中位数与体素去重。仅用于单变量对照，默认 false。
-  const bool fl2_color_compat =
-      getOrDeclare<bool>(node, vp("color.fl2_compat"), false);
-  if (fl2_color_compat) {
-    opt.colorizer.occlusion.depth_tolerance = 1.0e9;
-    opt.colorizer.occlusion.check_depth_edges = false;
-    opt.colorizer.rgb.min_quality = 0.0F;
-    opt.colorizer.rgb.overexposed_min = 0;
-    opt.colorizer.rgb.highlight_merge = true;
-    opt.median_voxel_size = 0.0F;
-    opt.map_dedup_voxel = 0.0F;
-  }
-  // 亮背景过滤：min(R,G,B) > 该值的像素不染色（0=关）。天空点转投未染色地图。
-  opt.colorizer.rgb.overexposed_min =
-      fl2_color_compat ? 0 : getOrDeclare<int>(node, vp("color.overexposed_min"), 225);
-  // 高光并入：过曝像素保留原色直接进主点云（默认开）；false = 分流到高光点云。
-  opt.colorizer.rgb.highlight_merge =
-      fl2_color_compat || getOrDeclare<bool>(node, vp("color.highlight_merge"), true);
-  // 着色 ROI：只对图像中心 crop_ratio×宽高窗口内的点染色（1.0=全幅）。
-  // 跟踪/建图不受影响，仅收窄取色视野，避开画面边缘像质差/畸变。
-  opt.colorizer.projector.crop_ratio =
-      getOrDeclare<double>(node, vp("color.crop_ratio"), 1.0);
-
-  // ---- 落盘 ----
-  opt.pcd_save_dir =
-      getOrDeclare<std::string>(node, vp("pcd.save_dir"), "/home/ywj/slam_data/pcd");
-  // 输出点云上限：0=无限（默认）。voxmap 上限由 Super-LIO 的 lio 参数控制。
-  opt.max_colored_map_points = static_cast<std::size_t>(
-      getOrDeclare<int>(node, vp("pcd.max_points"), 0));
-  opt.median_voxel_size = fl2_color_compat
-      ? 0.0F
-      : static_cast<float>(getOrDeclare<double>(node, vp("pcd.median_voxel_size"), 0.01));
-  opt.adaptive_color_fusion = !fl2_color_compat &&
-      getOrDeclare<bool>(node, vp("pcd.adaptive_color_fusion"), false);
-  opt.adaptive_high_grad =
-      static_cast<float>(getOrDeclare<double>(node, vp("pcd.adaptive_high_grad"), 100.0));
-  opt.adaptive_disagree =
-      static_cast<float>(getOrDeclare<double>(node, vp("pcd.adaptive_disagree"), 20.0));
-  // 已建图区域去重体素（米）：0=关闭。开启后同一 dVox 体素先到先得，
-  // 静置期精确点不被走动段（帧内 ~1.3cm 去畸变残差散布）重复涂花。
-  opt.map_dedup_voxel = fl2_color_compat
-      ? 0.0F
-      : static_cast<float>(getOrDeclare<double>(node, vp("pcd.map_dedup_voxel"), 0.0));
-  // 分片落盘：每 N 个彩色帧异步写一个增量 PCD（0 = 只在退出时写整图）。
-  opt.pcd_save_interval_frames = static_cast<std::size_t>(
-      getOrDeclare<int>(node, vp("pcd.save_interval_frames"), 0));
-  // 按时间分片（秒）：与帧数分片等价，只是触发条件是墙钟，便于照搬 Super-LIO
-  // lio.map.save_interval 的 5 s 习惯。0 = 关闭。
-  opt.pcd_shard_interval_sec =
-      getOrDeclare<double>(node, vp("pcd.shard_interval_sec"), 0.0);
-  // 未染色点云同节奏落盘（uncolored_%05zu.pcd + 退出时整图），默认开。
-  opt.save_uncolored = getOrDeclare<bool>(node, vp("pcd.save_uncolored"), true);
-  // 高光点云：因采样像素为高光而未着色的点单独落盘（highlight_%05zu.pcd +
-  // 退出时整图 super_livo_visual_a_highlight.pcd），不再计入未染色，默认开。
-  opt.save_highlight = getOrDeclare<bool>(node, vp("pcd.save_highlight"), true);
-  // 高光点并入主彩色点云（默认 false；开启后高光不再单独成文件）。
-  opt.merge_highlight_into_colored =
-      getOrDeclare<bool>(node, vp("pcd.merge_highlight_into_colored"), false);
-  // 每个彩色分片附带同编号的去畸变相机帧 frame_%05zu.jpg，默认开。
-  opt.save_frame_jpg = getOrDeclare<bool>(node, vp("pcd.save_frame"), true);
-  // 未染色点云最近邻染色：退出时每个未染色点在彩色地图中找最近彩色点，
-  // 半径内借其色、超界保留灰色，另存 super_livo_visual_a_nn_colored.pcd。
-  opt.nn_color_transfer = getOrDeclare<bool>(node, vp("pcd.nn_color_transfer"), true);
-  opt.nn_color_transfer_max_dist =
-      getOrDeclare<double>(node, vp("pcd.nn_color_transfer_max_dist"), 0.10);
-  // 体素邻域密度剪枝（落盘前，默认关）：压制稀疏悬浮杂点。
-  opt.voxel_outlier_filter =
-      getOrDeclare<bool>(node, vp("color.voxel_outlier_filter"), false);
-  opt.voxel_outlier_min_nb =
-      getOrDeclare<int>(node, vp("color.voxel_outlier_min_nb"), 6);
-
-  // ---- 轨迹 / 图像落盘（与 FAST-LIVO2 的 evo / image_save 同口径） ----
-  // 轨迹：<evo.save_dir>/<evo.seq_name>.txt，TUM 格式，每行
-  //       timestamp tx ty tz qx qy qz qw（camera_init 系下 LiDAR 位姿）。
-  // 图像：<image_save.dir>/<timestamp>.png，时间戳固定 6 位小数。
-  // 目录留空时分别落到 pcd.save_dir 与 <pcd.save_dir>/image。
-  opt.pose_output_en = getOrDeclare<bool>(node, vp("evo.pose_output_en"), false);
-  opt.pose_save_dir = getOrDeclare<std::string>(node, vp("evo.save_dir"), "");
-  opt.pose_seq_name = getOrDeclare<std::string>(node, vp("evo.seq_name"), "scene_move");
-  opt.pose_save_interval = getOrDeclare<int>(node, vp("evo.interval"), 1);
-  opt.img_save_en = getOrDeclare<bool>(node, vp("image_save.img_save_en"), false);
-  opt.img_save_dir = getOrDeclare<std::string>(node, vp("image_save.dir"), "");
-  opt.img_save_interval = getOrDeclare<int>(node, vp("image_save.interval"), 1);
-  // 按时间抽帧（秒）：>0 时优先于 image_save.interval，用于稳定 1 张/秒。
-  opt.img_save_interval_sec =
-      getOrDeclare<double>(node, vp("image_save.interval_sec"), 0.0);
-  // 延时计时（仿 lio.eva.timer 口径）：[Img->VisOdom] / [Img->VisCloud]
-  opt.timing_en = getOrDeclare<bool>(node, vp("timing"), false);
-
-  // ---- 标定源覆盖（各取所长，最高优先级）----
-  // camera_intrinsic.yaml 提供内参+畸变，FAST-Calib 结果提供外参 Rcl/Pcl；
-  // 读取成功则覆盖上面数据集 yaml 的对应项，失败/路径为空则沿用 yaml（非标数据集兜底）。
-  {
-    const std::string intr_path =
-        getOrDeclare<std::string>(node, vp("calib.camera_intrinsic_yaml"), "");
-    const std::string fast_path =
-        getOrDeclare<std::string>(node, vp("calib.fast_calib_result"), "");
-    superlivo_common::CalibrationData intr_data;
-    superlivo_common::CalibrationData fast_data;
-    if (!intr_path.empty()) {
-      std::string err;
-      if (!superlivo_common::loadCameraIntrinsic(intr_path, intr_data, err)) {
-        RCLCPP_WARN(node.get_logger(), "标定：读取 %s 失败（%s），内参回退数据集 yaml",
-                    intr_path.c_str(), err.c_str());
-      }
-    }
-    if (!fast_path.empty()) {
-      std::string err;
-      if (!superlivo_common::loadFastCalib(fast_path, fast_data, err)) {
-        RCLCPP_WARN(node.get_logger(), "标定：读取 %s 失败（%s），外参回退数据集 yaml",
-                    fast_path.c_str(), err.c_str());
-      }
-    }
-    const double intrinsic_scale =
-        getOrDeclare<double>(node, vp("calib.intrinsic_scale"), 1.0);
-    auto calib = superlivo_common::mergeCalibration(intr_data, fast_data);
-    superlivo_common::scaleIntrinsics(calib, intrinsic_scale);
-    if (calib.has_intrinsics) {
-      if (calib.width > 0) opt.intrinsics.width = calib.width;
-      if (calib.height > 0) opt.intrinsics.height = calib.height;
-      opt.intrinsics.fx = calib.fx;
-      opt.intrinsics.fy = calib.fy;
-      opt.intrinsics.cx = calib.cx;
-      opt.intrinsics.cy = calib.cy;
-      opt.distortion = calib.distortion;
-      RCLCPP_INFO(node.get_logger(),
-                  "标定：内参生效于 %s（%dx%d fx=%.2f fy=%.2f cx=%.2f cy=%.2f）",
-                  intr_data.has_intrinsics ? intr_path.c_str() : fast_path.c_str(),
-                  opt.intrinsics.width, opt.intrinsics.height, opt.intrinsics.fx,
-                  opt.intrinsics.fy, opt.intrinsics.cx, opt.intrinsics.cy);
-    } else if (intrinsic_scale != 1.0) {
-      // 外部标定文件不可用时，visual_a_move.yaml 的内参同样要随图像缩放；
-      // 上面的 scaleIntrinsics 只处理成功加载的 calib，不能覆盖此回退路径。
-      opt.intrinsics.fx *= intrinsic_scale;
-      opt.intrinsics.fy *= intrinsic_scale;
-      opt.intrinsics.cx *= intrinsic_scale;
-      opt.intrinsics.cy *= intrinsic_scale;
-      if (opt.intrinsics.width > 0)
-        opt.intrinsics.width = static_cast<int>(opt.intrinsics.width * intrinsic_scale + 0.5);
-      if (opt.intrinsics.height > 0)
-        opt.intrinsics.height = static_cast<int>(opt.intrinsics.height * intrinsic_scale + 0.5);
-      RCLCPP_INFO(node.get_logger(),
-                  "标定：YAML 回退内参按 %.6f 缩放为 %dx%d fx=%.2f fy=%.2f cx=%.2f cy=%.2f",
-                  intrinsic_scale, opt.intrinsics.width, opt.intrinsics.height,
-                  opt.intrinsics.fx, opt.intrinsics.fy, opt.intrinsics.cx, opt.intrinsics.cy);
-    }
-    if (calib.has_extrinsics) {
-      opt.Rcl = calib.Rcl;
-      opt.Pcl = calib.Pcl;
-      RCLCPP_INFO(node.get_logger(), "标定：外参 Rcl/Pcl 生效于 %s", fast_path.c_str());
-    }
-  }
-
-  // 启动自检：分支式 YAML 一旦键名/层级写错会静默退回默认值，这里把关键项打出来。
-  RCLCPP_INFO(node.get_logger(),
-              "视觉参数：相机 %dx%d fx=%.2f fy=%.2f cx=%.2f cy=%.2f "
-              "img_time_offset=%.3f pcd=%s",
-              opt.intrinsics.width, opt.intrinsics.height, opt.intrinsics.fx,
-              opt.intrinsics.fy, opt.intrinsics.cx, opt.intrinsics.cy,
-              opt.img_time_offset, opt.pcd_save_dir.c_str());
-  return opt;
-}
+// 共享参数加载已移至 app/visual_pipeline_options.hpp；独立 LioFrame 宿主复用同一实现。
+using superlivo_a::ros::loadPipelineOptions;
 
 /// 图像-雷达时钟偏移的一次性标定（收齐样本后冻结，不再跟踪）。
 ///
@@ -601,65 +318,582 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
     inject_sigma_pos_ = sigma_pos;
   }
 
+  void setInjectionPolicy(const superlivo_a::EskfInjectionPolicyOptions& options,
+                          const std::string& trace_csv,
+                          double sync_timeout_ms = 40.0) {
+    injection_policy_ = options;
+    injection_trace_path_ = trace_csv;
+    sync_timeout_ms_ = sync_timeout_ms;
+    inject_enable_ = options.mode != "off";
+    inject_max_dt_ = options.max_dt_sec;
+    if (!trace_csv.empty()) {
+      injection_trace_.open(trace_csv, std::ios::out | std::ios::trunc);
+      if (injection_trace_) {
+        injection_trace_ << std::setprecision(17)
+            << "host_stamp,candidate_stamp,frame,callback_index,trust_after,"
+               "trust_ok,need_converge,pose_ok,accepted,tracked,constraints,"
+               "rmse_px,condition,degeneracy,degen_valid,nav_apply,holdout_n,"
+               "holdout_before,holdout_after,holdout_pass,rot_step,pos_step,"
+               "cov_rot_max,cov_pos_max,age,interval,info_ratio,sigma_rot,"
+               "sigma_pos,allowed,applied,reason,holdout_detail,update_detail,"
+               "solved_dx_norm,obs_iters,res0_rot,res0_pos,res1_rot,res1_pos,"
+               "p_before_x,p_before_y,p_before_z,p_after_x,p_after_y,p_after_z,"
+               "p_target_x,p_target_y,p_target_z,v_before,v_after,"
+               "bg_before,bg_after,ba_before,ba_after,geometric_holdout_n,"
+               "geometric_holdout_before,geometric_holdout_after,"
+               "geometric_holdout_improved_frac,geometric_holdout_median_gain,"
+               "klt_rejected_fb,depth_valid,reproj_candidates,reproj_pixel_rejected,"
+               "spread,bias_px,H_eig_min,H_eig_max,holdout_grid_cells,"
+               "solve_grid_cells,holdout_grid_max_frac,holdout_grid_entropy,"
+               "pixel_outlier_ratio\n";
+      }
+    }
+    if (options.mode == "staged" && !trace_csv.empty()) {
+      const std::string sync_path = trace_csv + ".sync.csv";
+      sync_trace_.open(sync_path, std::ios::out | std::ios::trunc);
+      if (sync_trace_) {
+        sync_trace_ << std::setprecision(17)
+            << "frame,scan_stamp,image_stamp,wait_ms,reason,completed,"
+               "candidate_ready,update_accepted,policy_allowed,applied,"
+               "first_odom,second_odom,offset_ns,trust_after,trust_ok,"
+               "map_pause,lost,rot_step,pos_step\n";
+      }
+    }
+  }
+
+  /// Called by VisualPipeline's worker after final correction limiting.
+  void onInjectionCandidate(const superlivo_a::FactorSnapshot& snapshot) {
+    if (injection_policy_.mode == "off") return;
+    std::lock_guard<std::mutex> lk(candidate_mutex_);
+    latest_candidate_ = snapshot;
+    have_candidate_ = true;
+  }
+
+ public:
+  /// Called by the app timer around process(); diagnostics only.
+  void recordProcessFrameTiming(double total_ms) { recordProcessFrame(total_ms); }
+
  protected:
   /// 每帧雷达观测之后调用：若有未被消费的视觉修正且时间差在窗口内，
   /// 以绝对扰动观测的形式写回 ESKF。
   void ExternalObserve() override {
-    if (!inject_enable_) {
+    if (!inject_enable_) return;
+    if (injection_policy_.mode == "staged") {
+      externalObserveStaged();
       return;
     }
-    static std::atomic<std::uint64_t> n_call{0}, n_empty{0}, n_stale{0}, n_apply{0};
-    const auto call = n_call.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (injection_policy_.mode != "legacy") {
+      externalObservePolicy();
+      return;
+    }
+    externalObserveLegacy();
+  }
+
+  void externalObserveLegacy() {
+    const auto external_start = std::chrono::steady_clock::now();
+    // SuperLIO currently calls this hook both after Observe() and after the
+    // trust/map-write decision. A consumes at most once per process frame.
+    const std::uint64_t frame = static_cast<std::uint64_t>(std::max(0, frame_num_));
+    if (frame == last_inject_frame_) return;
+    last_inject_frame_ = frame;
     auto* pipeline = pipeline_.load();
-    if (pipeline == nullptr) {
-      return;
-    }
+    if (pipeline == nullptr) return;
     double stamp = 0.0;
     Eigen::Matrix4d T_delta = Eigen::Matrix4d::Identity();
-    if (!pipeline->takeCorrection(stamp, T_delta)) {
-      n_empty.fetch_add(1, std::memory_order_relaxed);
+    if (!pipeline->takeCorrection(stamp, T_delta)) return;
+    if (!superlivo_a::EskfPoseObservation::timeAllowed(
+            stamp, eskf()->GetTime(), inject_max_dt_)) {
       return;
     }
-    const double age = eskf()->GetTime() - stamp;
-    if (std::abs(age) > inject_max_dt_) {
-      n_stale.fetch_add(1, std::memory_order_relaxed);
+    last_injected_frame_ = frame;
+    applyPoseDelta(T_delta, inject_sigma_rot_, inject_sigma_pos_);
+    last_external_ms_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - external_start).count();
+  }
+
+  void externalObserveStaged() {
+    const auto external_start = std::chrono::steady_clock::now();
+    const std::uint64_t frame = static_cast<std::uint64_t>(std::max(0, frame_num_));
+    if (frame != policy_frame_) {
+      policy_frame_ = frame;
+      policy_frame_calls_ = 0;
+      staged_trace_ = StagedCommitTrace{};
+      staged_trace_.frame = frame;
+    }
+    ++policy_frame_calls_;
+    const bool trust_after = policy_frame_calls_ >= 2;
+    if (trust_after) {
+      staged_trace_.trust_after = true;
+      staged_trace_.trust_ok = !lost_ && !map_pause_frame_;
+      staged_trace_.map_pause = map_pause_frame_;
+      staged_trace_.lost = lost_;
+      writeSyncTrace();
+      last_external_ms_ = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - external_start).count();
       return;
     }
-    n_apply.fetch_add(1, std::memory_order_relaxed);
-    if (call % 50 == 0) {
-      RCLCPP_INFO(rclcpp::get_logger("inject"),
-                  "[Inject] 雷达帧=%lu 注入=%lu 无修正=%lu 超时窗=%lu (dt=%.3f)",
-                  static_cast<unsigned long>(call),
-                  static_cast<unsigned long>(n_apply.load()),
-                  static_cast<unsigned long>(n_empty.load()),
-                  static_cast<unsigned long>(n_stale.load()), age);
+
+    staged_trace_.scan_stamp = eskf() ? eskf()->GetTime() : 0.0;
+    auto* pipeline = pipeline_.load();
+    if (pipeline == nullptr || !eskf()) {
+      // No early revision was published: let Output() emit the normal one.
+      output_publish_odom_ = true;
+      output_odom_offset_ns_ = 0;
+      staged_trace_.reason = "pipeline-unavailable";
+      staged_trace_.first_odom = false;
+      last_external_ms_ = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - external_start).count();
+      return;
     }
+
+    // Publish the immediate LIO revision before bounded visual waiting. The
+    // queued Output() revision is suppressed unless a visual update is applied.
+    data_wrapper_->pub_odom(eskf()->GetNavState(), eskf()->GetDynamicState().w, 0);
+    staged_trace_.first_odom = true;
+    output_publish_odom_ = false;
+    output_odom_offset_ns_ = 0;
+
+    if (lost_ || map_pause_frame_) {
+      staged_trace_.reason = "pretrust-lost-or-paused";
+      last_external_ms_ = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - external_start).count();
+      return;
+    }
+
+    Eigen::Matrix4d T_lio = Eigen::Matrix4d::Identity();
+    const auto state = eskf()->GetSysState();
+    T_lio.block<3, 3>(0, 0) = state.R.R_.cast<double>();
+    T_lio.block<3, 1>(0, 3) = state.p.cast<double>();
+    superlivo_a::VisualPipeline::SyncCommitRequest request;
+    request.frame = frame;
+    request.scan_stamp = staged_trace_.scan_stamp;
+    request.T_wl_lio = T_lio;
+    const auto wait_start = std::chrono::steady_clock::now();
+    auto result = pipeline->requestSyncVisualCommit(request, sync_timeout_ms_);
+    staged_trace_.wait_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - wait_start).count();
+    staged_trace_.reason = result.reason;
+    staged_trace_.completed = result.completed;
+    staged_trace_.candidate_ready = result.candidate;
+    staged_trace_.image_stamp = result.image_stamp;
+
+    if (!result.completed || !result.candidate) {
+      last_external_ms_ = std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - external_start).count();
+      return;
+    }
+    const auto& candidate_snapshot = result.snapshot;
+    staged_trace_.update_accepted =
+        candidate_snapshot.diagnostics.update_accepted == 1;
+
+    superlivo_a::EskfInjectionCandidate input;
+    input.stamp = candidate_snapshot.diagnostics.pose_stamp;
+    if (!std::isfinite(input.stamp))
+      input.stamp = candidate_snapshot.diagnostics.image_exposure_stamp;
+    if (!std::isfinite(input.stamp)) input.stamp = candidate_snapshot.exposure_stamp;
+    input.host_stamp = staged_trace_.scan_stamp;
+    input.last_inject_stamp = last_injected_stamp_;
+    input.frame = frame;
+    input.last_inject_frame = last_injected_frame_;
+    input.trust_after = false;
+    input.trust_ok = true;  // pre-Trust state was checked above
+    input.need_converge = eskf()->NeedConverge();
+    input.esKF_ready = true;
+    input.pose_ok = candidate_snapshot.diagnostics.pose_ok == 1;
+    input.update_accepted = staged_trace_.update_accepted;
+    input.finite_dx = candidate_snapshot.diagnostics.dx_rot_rad >= 0.0 &&
+                      candidate_snapshot.diagnostics.dx_pos_m >= 0.0 &&
+                      std::isfinite(candidate_snapshot.diagnostics.dx_rot_rad) &&
+                      std::isfinite(candidate_snapshot.diagnostics.dx_pos_m);
+    input.finite_pose_target = candidate_snapshot.T_wl.allFinite() &&
+                               candidate_snapshot.T_wl_corrected.allFinite();
+    input.tracked = candidate_snapshot.diagnostics.tracked;
+    input.constraints = candidate_snapshot.diagnostics.constraint_count;
+    input.klt_rejected_fb = candidate_snapshot.diagnostics.klt_rejected_fb;
+    input.depth_valid = candidate_snapshot.diagnostics.depth_valid;
+    input.reprojection_candidates = candidate_snapshot.diagnostics.reprojection_candidates;
+    input.reprojection_rejected_pixel = candidate_snapshot.diagnostics.reprojection_rejected_pixel;
+    input.pixel_outlier_ratio = superlivo_a::reprojectionPixelOutlierRatio(
+        input.reprojection_candidates, input.reprojection_rejected_pixel);
+    input.spread = candidate_snapshot.diagnostics.spread;
+    input.bias_px = candidate_snapshot.diagnostics.bias_px;
+    input.H_eig_min = candidate_snapshot.diagnostics.H_eig_min;
+    input.H_eig_max = candidate_snapshot.diagnostics.H_eig_max;
+    input.holdout_grid_cells = candidate_snapshot.diagnostics.holdout_grid_cells;
+    input.solve_grid_cells = candidate_snapshot.diagnostics.solve_grid_cells;
+    input.holdout_grid_max_frac = candidate_snapshot.diagnostics.holdout_grid_max_frac;
+    input.holdout_grid_entropy = candidate_snapshot.diagnostics.holdout_grid_entropy;
+    input.rmse_px = candidate_snapshot.diagnostics.rmse;
+    input.condition = candidate_snapshot.diagnostics.condition;
+    input.degeneracy = candidate_snapshot.diagnostics.degeneracy;
+    input.degeneracy_valid = candidate_snapshot.diagnostics.degeneracy_valid == 1;
+    input.navigation_apply_allowed =
+        candidate_snapshot.diagnostics.navigation_apply_allowed;
+    input.holdout_count = std::max(0, candidate_snapshot.diagnostics.holdout_count);
+    input.holdout_before_rmse = candidate_snapshot.diagnostics.holdout_before_rmse;
+    input.holdout_after_rmse = candidate_snapshot.diagnostics.holdout_after_rmse;
+    input.holdout_passed = candidate_snapshot.diagnostics.holdout_passed == 1;
+    input.geometric_holdout_count =
+        std::max(0, candidate_snapshot.diagnostics.geometric_holdout_count);
+    input.geometric_holdout_before_rmse =
+        candidate_snapshot.diagnostics.geometric_holdout_before_rmse_px;
+    input.geometric_holdout_after_rmse =
+        candidate_snapshot.diagnostics.geometric_holdout_after_rmse_px;
+    input.geometric_holdout_improved_frac =
+        candidate_snapshot.diagnostics.geometric_holdout_improved_frac;
+    input.geometric_holdout_median_gain_px =
+        candidate_snapshot.diagnostics.geometric_holdout_median_gain_px;
+    input.rot_step_rad = std::max(0.0, candidate_snapshot.diagnostics.dx_rot_rad);
+    input.pos_step_m = std::max(0.0, candidate_snapshot.diagnostics.dx_pos_m);
+    const auto p_rot = eskf()->GetCovDiagRot();
+    const auto p_pos = eskf()->GetCovDiagPV();
+    input.covariance_rot = p_rot.cast<double>();
+    input.covariance_pos = p_pos.head<3>().cast<double>();
+
+    auto policy = injection_policy_;
+    // Staged commits necessarily precede checkPoseTrust. All other admission
+    // conditions remain exactly as configured; final Trust is traced separately.
+    policy.mode = "gated";
+    policy.require_trust_after = false;
+    policy.require_trust_ok = false;
+    const auto decision = evaluateEskfInjectionPolicy(policy, input);
+    staged_trace_.policy_allowed = decision.allowed;
+    staged_trace_.rot_step = input.rot_step_rad;
+    staged_trace_.pos_step = input.pos_step_m;
+
+    bool applied = false;
+    if (decision.allowed && !injection_policy_.diagnostic_only) {
+      const Eigen::Matrix4d T_delta =
+          candidate_snapshot.T_wl_corrected * candidate_snapshot.T_wl.inverse();
+      if (T_delta.allFinite()) {
+        PoseUpdateDebug update_debug;
+        applyPoseDelta(T_delta, decision.rot_sigma_rad, decision.pos_sigma_m,
+                       &update_debug);
+        last_pose_debug_ = update_debug;
+        last_injected_frame_ = frame;
+        last_injected_stamp_ = staged_trace_.scan_stamp;
+        applied = true;
+        // Publish both revisions synchronously from the same process thread.
+        // Leaving the second one to OutputThread can reorder DDS arrivals and
+        // adds avoidable queue delay before downstream navigation sees it.
+        data_wrapper_->pub_odom(eskf()->GetNavState(),
+                                eskf()->GetDynamicState().w, 1);
+        output_publish_odom_ = false;
+        output_odom_offset_ns_ = 0;
+        staged_trace_.second_odom = true;
+        staged_trace_.offset_ns = 1;
+      }
+    }
+    staged_trace_.applied = applied;
+    writeInjectionTrace(candidate_snapshot, input, decision, false, applied,
+                        applied ? &last_pose_debug_ : nullptr);
+    last_external_ms_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - external_start).count();
+  }
+
+  void externalObservePolicy() {
+    const auto external_start = std::chrono::steady_clock::now();
+    const std::uint64_t frame = static_cast<std::uint64_t>(std::max(0, frame_num_));
+    const double host_stamp = eskf() ? eskf()->GetTime() : 0.0;
+    bool trust_after = false;
+    if (frame != policy_frame_) {
+      policy_frame_ = frame;
+      policy_frame_calls_ = 0;
+    }
+    ++policy_frame_calls_;
+    // Super-LIO calls ExternalObserve twice around checkPoseTrust.  The first
+    // call is before Trust; the second is after its map-freeze decision.  If
+    // a future core revision changes that sequence, traces will expose a
+    // missing post-Trust callback instead of silently changing phase.
+    trust_after = policy_frame_calls_ >= 2;
+
+    superlivo_a::FactorSnapshot candidate;
+    bool have = false;
+    {
+      std::lock_guard<std::mutex> lk(candidate_mutex_);
+      if (have_candidate_) {
+        candidate = latest_candidate_;
+        have = true;
+        // Keep every policy candidate through the pre-Trust callback so the
+        // second (post-Trust) call can evaluate and consume it.  Legacy does
+        // not use this queue.  A missing second call leaves evidence in the
+        // pre-Trust trace and eventually rejects the aging candidate.
+        if (trust_after) have_candidate_ = false;
+      }
+    }
+    if (!have) return;
+    if (candidate.sequence == policy_evaluated_sequence_ && trust_after) return;
+    if (trust_after) policy_evaluated_sequence_ = candidate.sequence;
+
+    superlivo_a::EskfInjectionCandidate input;
+    input.stamp = candidate.diagnostics.pose_stamp;
+    if (!std::isfinite(input.stamp))
+      input.stamp = candidate.diagnostics.image_exposure_stamp;
+    if (!std::isfinite(input.stamp)) input.stamp = candidate.exposure_stamp;
+    input.host_stamp = host_stamp;
+    input.last_inject_stamp = last_injected_stamp_;
+    input.frame = frame;
+    input.last_inject_frame = last_injected_frame_;
+    input.trust_after = trust_after;
+    input.trust_ok = !lost_ && !map_pause_frame_;
+    input.need_converge = eskf()->NeedConverge();
+    input.esKF_ready = eskf() != nullptr;
+    input.pose_ok = candidate.diagnostics.pose_ok == 1;
+    input.update_accepted = candidate.diagnostics.update_accepted == 1;
+    input.finite_dx = candidate.diagnostics.dx_rot_rad >= 0.0 &&
+                      candidate.diagnostics.dx_pos_m >= 0.0 &&
+                      std::isfinite(candidate.diagnostics.dx_rot_rad) &&
+                      std::isfinite(candidate.diagnostics.dx_pos_m);
+    input.finite_pose_target = candidate.T_wl.allFinite() &&
+                               candidate.T_wl_corrected.allFinite();
+    input.tracked = candidate.diagnostics.tracked;
+    input.constraints = candidate.diagnostics.constraint_count;
+    input.klt_rejected_fb = candidate.diagnostics.klt_rejected_fb;
+    input.depth_valid = candidate.diagnostics.depth_valid;
+    input.reprojection_candidates = candidate.diagnostics.reprojection_candidates;
+    input.reprojection_rejected_pixel = candidate.diagnostics.reprojection_rejected_pixel;
+    input.pixel_outlier_ratio = superlivo_a::reprojectionPixelOutlierRatio(
+        input.reprojection_candidates, input.reprojection_rejected_pixel);
+    input.spread = candidate.diagnostics.spread;
+    input.bias_px = candidate.diagnostics.bias_px;
+    input.H_eig_min = candidate.diagnostics.H_eig_min;
+    input.H_eig_max = candidate.diagnostics.H_eig_max;
+    input.holdout_grid_cells = candidate.diagnostics.holdout_grid_cells;
+    input.solve_grid_cells = candidate.diagnostics.solve_grid_cells;
+    input.holdout_grid_max_frac = candidate.diagnostics.holdout_grid_max_frac;
+    input.holdout_grid_entropy = candidate.diagnostics.holdout_grid_entropy;
+    input.rmse_px = candidate.diagnostics.rmse;
+    input.condition = candidate.diagnostics.condition;
+    input.degeneracy = candidate.diagnostics.degeneracy;
+    input.degeneracy_valid = candidate.diagnostics.degeneracy_valid == 1;
+    input.navigation_apply_allowed =
+        candidate.diagnostics.navigation_apply_allowed;
+    input.holdout_count = std::max(0, candidate.diagnostics.holdout_count);
+    input.holdout_before_rmse = candidate.diagnostics.holdout_before_rmse;
+    input.holdout_after_rmse = candidate.diagnostics.holdout_after_rmse;
+    input.holdout_passed = candidate.diagnostics.holdout_passed == 1;
+    input.geometric_holdout_count =
+        std::max(0, candidate.diagnostics.geometric_holdout_count);
+    input.geometric_holdout_before_rmse =
+        candidate.diagnostics.geometric_holdout_before_rmse_px;
+    input.geometric_holdout_after_rmse =
+        candidate.diagnostics.geometric_holdout_after_rmse_px;
+    input.geometric_holdout_improved_frac =
+        candidate.diagnostics.geometric_holdout_improved_frac;
+    input.geometric_holdout_median_gain_px =
+        candidate.diagnostics.geometric_holdout_median_gain_px;
+    input.rot_step_rad = std::max(0.0, candidate.diagnostics.dx_rot_rad);
+    input.pos_step_m = std::max(0.0, candidate.diagnostics.dx_pos_m);
+    const auto p_rot = eskf()->GetCovDiagRot();
+    const auto p_pos = eskf()->GetCovDiagPV();
+    input.covariance_rot = p_rot.cast<double>();
+    input.covariance_pos = p_pos.head<3>().cast<double>();
+
+    const auto decision = evaluateEskfInjectionPolicy(injection_policy_, input);
+    bool applied = false;
+    if (decision.allowed && injection_policy_.mode == "gated" &&
+        !injection_policy_.diagnostic_only) {
+      const Eigen::Matrix4d& T_solve = candidate.T_wl;
+      const Eigen::Matrix4d& T_target = candidate.T_wl_corrected;
+      const Eigen::Matrix4d T_delta = T_target * T_solve.inverse();
+      if (T_delta.allFinite()) {
+        PoseUpdateDebug update_debug;
+        applyPoseDelta(T_delta, decision.rot_sigma_rad, decision.pos_sigma_m,
+                       &update_debug);
+        last_pose_debug_ = update_debug;
+        last_injected_frame_ = frame;
+        last_injected_stamp_ = host_stamp;
+        applied = true;
+      }
+    }
+    writeInjectionTrace(candidate, input, decision, trust_after, applied,
+                        applied ? &last_pose_debug_ : nullptr);
+    last_external_ms_ = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - external_start).count();
+  }
+
+  struct StagedCommitTrace {
+    std::uint64_t frame{0};
+    double scan_stamp{0.0};
+    double image_stamp{0.0};
+    double wait_ms{0.0};
+    std::string reason{"not-requested"};
+    bool completed{false};
+    bool candidate_ready{false};
+    bool update_accepted{false};
+    bool policy_allowed{false};
+    bool applied{false};
+    bool first_odom{false};
+    bool second_odom{false};
+    std::int64_t offset_ns{0};
+    bool trust_after{false};
+    bool trust_ok{false};
+    bool map_pause{false};
+    bool lost{false};
+    double rot_step{0.0};
+    double pos_step{0.0};
+  };
+
+  void writeSyncTrace() {
+    if (!sync_trace_) return;
+    const auto& t = staged_trace_;
+    sync_trace_ << std::setprecision(17)
+        << t.frame << ',' << t.scan_stamp << ',' << t.image_stamp << ','
+        << t.wait_ms << ",\"" << t.reason << "\"," << t.completed << ','
+        << t.candidate_ready << ',' << t.update_accepted << ','
+        << t.policy_allowed << ',' << t.applied << ',' << t.first_odom << ','
+        << t.second_odom << ',' << t.offset_ns << ',' << t.trust_after << ','
+        << t.trust_ok << ',' << t.map_pause << ',' << t.lost << ','
+        << t.rot_step << ',' << t.pos_step << '\n';
+    sync_trace_.flush();
+  }
+
+  struct PoseUpdateDebug {
+    double initial_rot_norm{0.0};
+    double initial_pos_norm{0.0};
+    double final_rot_norm{0.0};
+    double final_pos_norm{0.0};
+    int iterations{0};
+    Eigen::Vector3d p_before{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d p_after{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d v_before{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d v_after{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d bg_before{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d bg_after{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d ba_before{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d ba_after{Eigen::Vector3d::Zero()};
+    Eigen::Vector3d p_target{Eigen::Vector3d::Zero()};
+  };
+
+  void applyPoseDelta(const Eigen::Matrix4d& T_delta, double srot, double spos,
+                      PoseUpdateDebug* debug = nullptr) {
     const Eigen::Matrix3d Rd = T_delta.block<3, 3>(0, 0);
     const Eigen::Vector3d td = T_delta.block<3, 1>(0, 3);
-    const double srot = inject_sigma_rot_;
-    const double spos = inject_sigma_pos_;
-    // ESKF 的误差状态约定：R ← R·Exp(δθ)、p ← p + δp（右扰动 + 世界系平移）。
-    // 目标 T' = T_delta·T，因此 δθ = Log(Rᵀ R_d R)、δp = (R_d−I)p + t_d。
-    eskf()->UpdateObserve([Rd, td, srot, spos](const LI2Sup::ESKF::KFState& kf_state,
-                                               BASIC::M6& HTVH, BASIC::V6& HTVr) {
-      // BASIC 的本征类型是 float 标量，这里统一在 float 下计算。
-      const Eigen::Matrix3f R = kf_state.pose.R();
-      const Eigen::Vector3f p = kf_state.pose.t();
-      const Eigen::Matrix3f Rdf = Rd.cast<float>();
-      const Eigen::Vector3f tdf = td.cast<float>();
-      const Eigen::AngleAxisf aa(R.transpose() * Rdf * R);
-      BASIC::V6 r;
-      r.head<3>() = aa.angle() * aa.axis();
-      r.tail<3>() = (Rdf - Eigen::Matrix3f::Identity()) * p + tdf;
-      const float sr2 = static_cast<float>(srot * srot);
-      const float sp2 = static_cast<float>(spos * spos);
-      BASIC::M6 V = BASIC::M6::Zero();
-      V.block<3, 3>(0, 0) = Eigen::Matrix3f::Identity() * sr2;
-      V.block<3, 3>(3, 3) = Eigen::Matrix3f::Identity() * sp2;
-      const BASIC::M6 Vinv = V.inverse();
-      HTVH = Vinv;
-      HTVr = Vinv * r;
+    const float sr2 = static_cast<float>(srot * srot);
+    const float sp2 = static_cast<float>(spos * spos);
+    BASIC::M6 V = BASIC::M6::Zero();
+    V.block<3, 3>(0, 0) = Eigen::Matrix3f::Identity() * sr2;
+    V.block<3, 3>(3, 3) = Eigen::Matrix3f::Identity() * sp2;
+    const BASIC::M6 Vinv = V.inverse();
+    // Fix the observation target across ESKF iterations. Recomputing it from
+    // the evolving state repeatedly applied the same correction and diverged.
+    superlivo_a::EskfPoseObservation observation;
+    observation.reset(Rd, td);
+    if (debug) {
+      const auto s = eskf()->GetSysState();
+      debug->p_before = s.p.cast<double>();
+      debug->v_before = s.v.cast<double>();
+      debug->bg_before = s.bg.cast<double>();
+      debug->ba_before = s.ba.cast<double>();
+    }
+    eskf()->UpdateObserve([&](const LI2Sup::ESKF::KFState& kf_state,
+                              BASIC::M6& HTVH, BASIC::V6& HTVr) {
+      Eigen::Matrix<double, 6, 1> residual;
+      Eigen::Matrix<double, 6, 6> A;
+      observation.observe(kf_state.pose.R().cast<double>(),
+                          kf_state.pose.t().cast<double>(), residual, A);
+      if (debug) {
+        if (debug->iterations == 0) {
+          debug->initial_rot_norm = residual.head<3>().norm();
+          debug->initial_pos_norm = residual.tail<3>().norm();
+        }
+        debug->final_rot_norm = residual.head<3>().norm();
+        debug->final_pos_norm = residual.tail<3>().norm();
+        ++debug->iterations;
+        debug->p_target = observation.p_target();
+      }
+      const Eigen::Matrix<double, 6, 6> Vinv_d = Vinv.cast<double>();
+      HTVH = (A.transpose() * Vinv_d * A).cast<float>();
+      HTVr = (A.transpose() * Vinv_d * residual).cast<float>();
     });
+    if (debug) {
+      const auto s = eskf()->GetSysState();
+      debug->p_after = s.p.cast<double>();
+      debug->v_after = s.v.cast<double>();
+      debug->bg_after = s.bg.cast<double>();
+      debug->ba_after = s.ba.cast<double>();
+    }
+  }
+
+  void writeInjectionTrace(
+      const superlivo_a::FactorSnapshot& snapshot,
+      const superlivo_a::EskfInjectionCandidate& c,
+      const superlivo_a::EskfInjectionDecision& d,
+      bool trust_after, bool applied, const PoseUpdateDebug* debug = nullptr) {
+    if (!injection_trace_) return;
+    const auto nan = [](double v) {
+      return std::isfinite(v) ? v : std::numeric_limits<double>::quiet_NaN();
+    };
+    injection_trace_ << std::setprecision(17)
+        << c.host_stamp << ',' << c.stamp << ',' << c.frame << ','
+        << policy_frame_calls_ << ',' << trust_after << ',' << c.trust_ok << ','
+        << c.need_converge << ',' << c.pose_ok << ',' << c.update_accepted << ','
+        << c.tracked << ',' << c.constraints << ',' << nan(c.rmse_px) << ','
+        << nan(c.condition) << ',' << nan(c.degeneracy) << ','
+        << c.degeneracy_valid << ',' << c.navigation_apply_allowed << ','
+        << c.holdout_count << ','
+        << nan(c.holdout_before_rmse) << ',' << nan(c.holdout_after_rmse) << ','
+        << c.holdout_passed << ',' << c.rot_step_rad << ',' << c.pos_step_m << ','
+        << c.covariance_rot.maxCoeff() << ',' << c.covariance_pos.maxCoeff() << ','
+        << d.age_sec << ',' << d.interval_sec << ',' << d.info_ratio_effective << ','
+        << d.rot_sigma_rad << ',' << d.pos_sigma_m << ',' << d.allowed << ','
+        << applied << ",\"" << d.reason << "\",\""
+        << snapshot.diagnostics.holdout_reason << "\",\""
+        << snapshot.diagnostics.update_rejection_reason << "\","
+        << nan(snapshot.diagnostics.solved_dx_norm) << ','
+        << (debug ? debug->iterations : 0) << ','
+        << (debug ? debug->initial_rot_norm : 0.0) << ','
+        << (debug ? debug->initial_pos_norm : 0.0) << ','
+        << (debug ? debug->final_rot_norm : 0.0) << ','
+        << (debug ? debug->final_pos_norm : 0.0) << ','
+        << (debug ? debug->p_before.x() : 0.0) << ','
+        << (debug ? debug->p_before.y() : 0.0) << ','
+        << (debug ? debug->p_before.z() : 0.0) << ','
+        << (debug ? debug->p_after.x() : 0.0) << ','
+        << (debug ? debug->p_after.y() : 0.0) << ','
+        << (debug ? debug->p_after.z() : 0.0) << ','
+        << (debug ? debug->p_target.x() : 0.0) << ','
+        << (debug ? debug->p_target.y() : 0.0) << ','
+        << (debug ? debug->p_target.z() : 0.0) << ','
+        << (debug ? debug->v_before.norm() : 0.0) << ','
+        << (debug ? debug->v_after.norm() : 0.0) << ','
+        << (debug ? debug->bg_before.norm() : 0.0) << ','
+        << (debug ? debug->bg_after.norm() : 0.0) << ','
+        << (debug ? debug->ba_before.norm() : 0.0) << ','
+        << (debug ? debug->ba_after.norm() : 0.0) << ','
+        << c.geometric_holdout_count << ','
+        << nan(c.geometric_holdout_before_rmse) << ','
+        << nan(c.geometric_holdout_after_rmse) << ','
+        << nan(c.geometric_holdout_improved_frac) << ','
+        << nan(c.geometric_holdout_median_gain_px) << ','
+        << c.klt_rejected_fb << ',' << c.depth_valid << ','
+        << c.reprojection_candidates << ',' << c.reprojection_rejected_pixel << ','
+        << nan(c.spread) << ',' << nan(c.bias_px) << ','
+        << nan(c.H_eig_min) << ',' << nan(c.H_eig_max) << ','
+        << c.holdout_grid_cells << ',' << c.solve_grid_cells << ','
+        << nan(c.holdout_grid_max_frac) << ','
+        << nan(c.holdout_grid_entropy) << ','
+        << nan(c.pixel_outlier_ratio) << '\n';
+    injection_trace_.flush();
+    (void)snapshot;
+  }
+
+  double consumeLastExternalMs() {
+    const double value = last_external_ms_;
+    last_external_ms_ = 0.0;
+    return value;
+  }
+
+  void recordProcessFrame(double total_ms) {
+    const std::uint64_t frame = static_cast<std::uint64_t>(frame_num_);
+    if (frame == last_timed_frame_) return;  // empty process() poll, not a new LIO frame
+    last_timed_frame_ = frame;
+    auto* pipeline = pipeline_.load();
+    if (pipeline == nullptr) return;
+    const double stamp = eskf() ? eskf()->GetTime() : 0.0;
+    pipeline->recordHostFrameTiming(stamp, total_ms, consumeLastExternalMs(),
+                                    last_injected_frame_ ==
+                                        static_cast<std::uint64_t>(frame_num_));
   }
   void onLioOutput(const OutputData& data) override {
     auto* pipeline = pipeline_.load();
@@ -674,8 +908,11 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
       pipeline->submitOdom(T_wl, data.state.timestamp);
     }
 
-    // 世界系点云：等价于原 lio/cloud_world（undistort-only 帧是雷达系，不能用）。
-    if (!data.is_undistort_only && data.has_world_pc && data.world_pc) {
+    // 世界系点云：仅视觉定位或彩色特征-位姿绑定需要；默认 production 两者
+    // 都关闭时不复制这份大点云。undistort-only 帧是雷达系，不能用。
+    if ((pipeline->visualLocalizationEnabled() ||
+         pipeline->colorFeaturePoseRefineEnabled()) &&
+        !data.is_undistort_only && data.has_world_pc && data.world_pc) {
       std::vector<Eigen::Vector3d> points;
       points.reserve(data.world_pc->size());
       for (const auto& p : data.world_pc->points) {
@@ -685,8 +922,9 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
     }
 
     // 退化签名：等价于原 /lio/degeneracy 话题载荷（该话题在原树中并未发布）。
-    const DegeneracySnapshot snap = degeneracySnapshot();
-    if (snap.ok) {
+    if (pipeline->visualLocalizationEnabled()) {
+      const DegeneracySnapshot snap = degeneracySnapshot();
+      if (snap.ok) {
       superlivo_common::DegeneracySignature sig;
       // 快照里的 cond 就是 trans_only 模式的平移块条件数（cond_t）；
       // 6 维条件数在单体内没有单独保留，这里同步填入，仅用于 valid() 判定。
@@ -696,12 +934,24 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
       sig.active = snap.active;
       const Eigen::Vector3d dir(snap.dir_w.cast<double>());
       sig.dir = dir.norm() > 1e-6 ? dir.normalized() : Eigen::Vector3d::Zero();
-      pipeline->submitDegeneracy(sig);
+        pipeline->submitDegeneracy(sig);
+      }
     }
   }
 
   void onDenseCloud(const BASIC::CloudPtr& cloud, double stamp,
                     double receive_time) override {
+    onDenseCloudWithPose(cloud, stamp, receive_time, nullptr);
+  }
+
+  void onDenseCloudPose(const BASIC::CloudPtr& cloud, double stamp,
+                        double receive_time, const BASIC::SE3& T_wb) override {
+    onDenseCloudWithPose(cloud, stamp, receive_time, &T_wb);
+  }
+
+ private:
+  void onDenseCloudWithPose(const BASIC::CloudPtr& cloud, double stamp,
+                            double receive_time, const BASIC::SE3* scan_T_wb) {
     auto* pipeline = pipeline_.load();
     if (pipeline == nullptr || !cloud) {
       return;
@@ -731,7 +981,7 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
     // 诊断：dense 云到达时的端到端延迟（含 LIO 处理），每 20 帧打一次。
     static std::atomic<std::uint64_t> lag_count{0};
     const auto lag_n = lag_count.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (lag_n % 20 == 1) {
+    if (pipeline->debugEnabled() && lag_n % 20 == 1) {
       const double wall_now = std::chrono::duration<double>(
                                   std::chrono::system_clock::now().time_since_epoch())
                                   .count();
@@ -741,12 +991,17 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
                   wall_now - (stamp - image_time_offset_),
                   receive_time > 0.0 ? wall_now - receive_time : -1.0, cloud->size());
     }
-    std::vector<Eigen::Vector3f> points;
-    points.reserve(cloud->size());
-    for (const auto& p : cloud->points) {
-      points.emplace_back(p.x, p.y, p.z);
+    if (pipeline->colorOutputEnabled()) {
+      std::vector<Eigen::Vector3f> points;
+      points.reserve(cloud->size());
+      for (const auto& p : cloud->points) {
+        points.emplace_back(p.x, p.y, p.z);
+      }
+      Eigen::Matrix4d scan_T_wl = Eigen::Matrix4d::Identity();
+      if (scan_T_wb != nullptr) scan_T_wl = scan_T_wb->T().cast<double>();
+      pipeline->submitBodyCloud(std::move(points), stamp,
+                                scan_T_wb != nullptr ? &scan_T_wl : nullptr);
     }
-    pipeline->submitBodyCloud(points, stamp);
   }
 
  private:
@@ -755,9 +1010,27 @@ class VisualASuperLIO : public LI2Sup::SuperLIO {
   std::shared_ptr<ClockOffsetCalib> calib_;
   bool clock_calib_en_{true};
   bool inject_enable_{false};
+  std::uint64_t last_inject_frame_{std::numeric_limits<std::uint64_t>::max()};
   double inject_max_dt_{0.15};
   double inject_sigma_rot_{0.0017};  ///< 0.1°
   double inject_sigma_pos_{0.005};   ///< 5 mm
+  double last_external_ms_{0.0};
+  std::uint64_t last_injected_frame_{std::numeric_limits<std::uint64_t>::max()};
+  double last_injected_stamp_{-1.0};
+  superlivo_a::EskfInjectionPolicyOptions injection_policy_;
+  std::string injection_trace_path_;
+  std::ofstream injection_trace_;
+  std::ofstream sync_trace_;
+  double sync_timeout_ms_{40.0};
+  StagedCommitTrace staged_trace_;
+  std::mutex candidate_mutex_;
+  superlivo_a::FactorSnapshot latest_candidate_;
+  bool have_candidate_{false};
+  std::uint64_t policy_frame_{std::numeric_limits<std::uint64_t>::max()};
+  int policy_frame_calls_{0};
+  std::uint64_t policy_evaluated_sequence_{0};
+  PoseUpdateDebug last_pose_debug_;
+  std::uint64_t last_timed_frame_{std::numeric_limits<std::uint64_t>::max()};
 
  public:
   void setClockCalibEnabled(bool en) { clock_calib_en_ = en; }
@@ -954,7 +1227,9 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
       image_topic, image_qos,
       [pipeline, image_logger, image_clock, image_max_age, image_is_rgb](
           const sensor_msgs::msg::Image::ConstSharedPtr& msg) {
+#ifndef SUPER_LIVO_SURF_EXPERIMENT
         try {
+#endif
           const double stamp = rclcpp::Time(msg->header.stamp).seconds();
           // 采集龄保护：stamp 量级异常（仿真/bag 用 0 时刻）时不做判断。
           if (image_max_age > 0.0 && stamp > 1e8) {
@@ -983,19 +1258,39 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
             cv::Mat bgr;
             cv::cvtColor(view, bgr, cv::COLOR_RGB2BGR);
             pipeline->submitImage(bgr, stamp);
+          } else if (msg->encoding == sensor_msgs::image_encodings::RGB8) {
+            cv::Mat view(static_cast<int>(msg->height), static_cast<int>(msg->width),
+                         CV_8UC3, const_cast<uint8_t*>(msg->data.data()), msg->step);
+            cv::Mat bgr;
+            cv::cvtColor(view, bgr, cv::COLOR_RGB2BGR);
+            pipeline->submitImage(bgr, stamp);
+          } else if (msg->encoding == sensor_msgs::image_encodings::MONO8) {
+            cv::Mat view(static_cast<int>(msg->height), static_cast<int>(msg->width),
+                         CV_8UC1, const_cast<uint8_t*>(msg->data.data()), msg->step);
+            cv::Mat bgr;
+            cv::cvtColor(view, bgr, cv::COLOR_GRAY2BGR);
+            pipeline->submitImage(bgr, stamp);
           } else {
+#ifdef SUPER_LIVO_SURF_EXPERIMENT
+            RCLCPP_WARN_THROTTLE(image_logger, *image_clock, 5000,
+                                 "SURF 实验构建暂不支持图像编码 %s", msg->encoding.c_str());
+            return;
+#else
             const cv_bridge::CvImagePtr cv_ptr =
                 cv_bridge::toCvCopy(msg, sensor_msgs::image_encodings::BGR8);
             if (!cv_ptr || cv_ptr->image.empty()) {
               return;
             }
             pipeline->submitImage(cv_ptr->image, stamp);
+#endif
           }
+#ifndef SUPER_LIVO_SURF_EXPERIMENT
         } catch (const cv_bridge::Exception& e) {
           static rclcpp::Clock throttle_clock;
           RCLCPP_WARN_THROTTLE(image_logger, throttle_clock, 5000,
                                "cv_bridge 转换失败: %s", e.what());
         }
+#endif
       },
       sub_options);
   RCLCPP_INFO(node.get_logger(), "图像通道顺序：%s%s", image_channel_order.c_str(),
@@ -1040,6 +1335,9 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
   const std::string cam_odom_topic =
       getOrDeclare<std::string>(node, vp("color.cam_odom_topic"), "");
   if (!cam_odom_topic.empty()) {
+    if (auto* pipeline_ptr = pipeline.get()) {
+      pipeline_ptr->setColorExternalCamPoseEnabled(true);
+    }
     io->cam_odom_sub = node.create_subscription<nav_msgs::msg::Odometry>(
         cam_odom_topic, rclcpp::SensorDataQoS(),
         [pipeline](const nav_msgs::msg::Odometry::ConstSharedPtr& msg) {
@@ -1066,7 +1364,7 @@ std::shared_ptr<MonolithVisualIo> setupMonolithIo(
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int runApp(int argc, char** argv) {
 #ifdef _OPENMP
   // LIO（pclomp GICP）在主线程派生的 executor 线程上跑：把默认 OpenMP 线程数
   // 限制为 1，让 LIO 只占 1 个核；视觉 worker 线程内部再自行设成 3。
@@ -1079,10 +1377,26 @@ int main(int argc, char** argv) {
 
   // ---- Super-LIO 主干（公共库）------------------------------------------
   auto wrapper = std::make_shared<LI2Sup::ROSWrapper>();
+  // CPU 亲和性在 lio->init() 后、executor/图像线程创建前应用。
+  // 注意：super_livo_visual 参数必须等 lio->init() 完成后再读取。
+  // 在 ROSWrapper 加载 YAML/命令行之前 declare_parameter 会把默认值固化，
+  // 导致后续 -p 覆盖失效（曾表现为 inject/reinject 读到相反值）。
   auto lio = std::make_shared<VisualASuperLIO>();
   lio->setROSWrapper(wrapper);
   wrapper->setSuperLIO(lio);
   lio->init();
+  {
+    const std::string cpu_set =
+        getOrDeclare<std::string>(*wrapper, vp("runtime.cpu_set"), "");
+    if (!cpu_set.empty()) {
+      const auto cores = superlivo_a::parseCpuSet(cpu_set);
+      if (cores.empty() || !superlivo_a::setCurrentThreadAffinity(cores)) {
+        RCLCPP_ERROR(wrapper->get_logger(), "无法应用 runtime.cpu_set=%s", cpu_set.c_str());
+        return 2;
+      }
+      RCLCPP_INFO(wrapper->get_logger(), "本轮 CPU 亲和性: %s", cpu_set.c_str());
+    }
+  }
   // 诊断用：dense 云时间戳换算到图像墙钟基准所需的偏移。
   lio->setImageTimeOffset(getOrDeclare<double>(*wrapper, vp("img_time_offset"), 0.1));
   // 在线时钟标定开关：实时跑默认开；回放 bag 必须关（手填 img_time_offset）。
@@ -1095,12 +1409,79 @@ int main(int argc, char** argv) {
     clock_calib = std::make_shared<ClockOffsetCalib>(50, 0.9);
     lio->setClockCalib(clock_calib);
   }
-  // 视觉修正写回 ESKF（默认关；打开后修正会改变 LIO 主干与建图位姿）。
+  // Staged visual pose observations are the default LIVO output path. Pure
+  // LIO, reinject-only and diagnostic runs must explicitly set inject=false.
+  const bool inject_enabled = getOrDeclare<bool>(*wrapper, vp("inject"), true);
+  superlivo_a::EskfInjectionPolicyOptions injection_policy;
+  const std::string injection_mode = getOrDeclare<std::string>(
+      *wrapper, vp("inject.mode"), inject_enabled ? "staged" : "off");
+  if (!superlivo_a::injectionPolicyModeValid(injection_mode)) {
+    throw std::invalid_argument("unknown inject.mode=" + injection_mode);
+  }
+  injection_policy.mode = inject_enabled ? injection_mode : "off";
+  injection_policy.max_dt_sec =
+      getOrDeclare<double>(*wrapper, vp("inject_max_dt"), 0.15);
+  injection_policy.future_tolerance_sec =
+      getOrDeclare<double>(*wrapper, vp("inject.future_tolerance_sec"), 0.005);
+  injection_policy.min_interval_sec =
+      getOrDeclare<double>(*wrapper, vp("inject.min_interval_sec"), 0.20);
+  injection_policy.min_tracked =
+      getOrDeclare<int>(*wrapper, vp("inject.min_tracked"), 40);
+  injection_policy.min_constraints =
+      getOrDeclare<int>(*wrapper, vp("inject.min_constraints"), 40);
+  injection_policy.max_rmse_px =
+      getOrDeclare<double>(*wrapper, vp("inject.max_rmse_px"), 8.0);
+  injection_policy.max_condition =
+      getOrDeclare<double>(*wrapper, vp("inject.max_condition"), 1.0e8);
+  injection_policy.max_pixel_outlier_ratio =
+      getOrDeclare<double>(*wrapper, vp("inject.max_pixel_outlier_ratio"), 1.0);
+  injection_policy.require_holdout =
+      getOrDeclare<bool>(*wrapper, vp("inject.require_holdout"), true);
+  injection_policy.min_holdout_blocks =
+      getOrDeclare<int>(*wrapper, vp("inject.min_holdout_blocks"), 6);
+  // The same value is copied into pipeline navigation options below, so the
+  // holdout evaluator does not silently retain a different early-return gate.
+  injection_policy.max_holdout_rmse_px =
+      getOrDeclare<double>(*wrapper, vp("inject.max_holdout_rmse_px"), 8.0);
+  injection_policy.max_holdout_worsen_ratio =
+      getOrDeclare<double>(*wrapper, vp("inject.max_holdout_worsen_ratio"), 0.10);
+  injection_policy.require_navigation_apply =
+      getOrDeclare<bool>(*wrapper, vp("inject.require_navigation_apply"), true);
+  injection_policy.require_eskf_converged =
+      getOrDeclare<bool>(*wrapper, vp("inject.require_eskf_converged"), true);
+  injection_policy.diagnostic_only =
+      getOrDeclare<bool>(*wrapper, vp("inject.diagnostic_only"), false);
+  injection_policy.require_lidar_degraded =
+      getOrDeclare<bool>(*wrapper, vp("inject.require_lidar_degraded"), true);
+  injection_policy.min_degeneracy =
+      getOrDeclare<double>(*wrapper, vp("inject.min_degeneracy"), 0.30);
+  injection_policy.max_rot_step_rad =
+      getOrDeclare<double>(*wrapper, vp("inject.max_rot_step_deg"), 1.0) *
+      3.14159265358979323846 / 180.0;
+  injection_policy.max_pos_step_m =
+      getOrDeclare<double>(*wrapper, vp("inject.max_pos_step_m"), 0.05);
+  injection_policy.info_ratio =
+      getOrDeclare<double>(*wrapper, vp("inject.info_ratio"), 0.5);
+  injection_policy.degenerate_info_boost =
+      getOrDeclare<double>(*wrapper, vp("inject.degenerate_info_boost"), 2.0);
+  injection_policy.rot_sigma_floor_rad =
+      getOrDeclare<double>(*wrapper, vp("inject.rot_sigma_floor_deg"), 0.286) *
+      3.14159265358979323846 / 180.0;
+  injection_policy.pos_sigma_floor_m =
+      getOrDeclare<double>(*wrapper, vp("inject.pos_sigma_floor_m"), 0.01);
+  const std::string injection_trace = getOrDeclare<std::string>(
+      *wrapper, vp("inject.trace_csv"), "");
+  const bool injection_active = inject_enabled && injection_mode != "off";
   lio->setInjectEnabled(
-      getOrDeclare<bool>(*wrapper, vp("inject"), false),
-      getOrDeclare<double>(*wrapper, vp("inject_max_dt"), 0.15),
+      injection_active,
+      injection_policy.max_dt_sec,
       getOrDeclare<double>(*wrapper, vp("inject_sigma_rot_deg"), 0.1),
       getOrDeclare<double>(*wrapper, vp("inject_sigma_pos"), 0.005));
+  const double sync_timeout_ms =
+      getOrDeclare<double>(*wrapper, vp("inject.sync_wait_timeout_ms"), 40.0);
+  if (inject_enabled && injection_mode != "legacy") {
+    lio->setInjectionPolicy(injection_policy, injection_trace, sync_timeout_ms);
+  }
 
   // ---- 视觉支路开关 ------------------------------------------------------
   // 进程内钩子直推（唯一模式，无 DDS 回环；旧 topic 对照路径已删除）
@@ -1110,7 +1491,53 @@ int main(int argc, char** argv) {
   if (!embed_visual) {
     RCLCPP_INFO(wrapper->get_logger(), "super_livo_visual.embed=false：只运行纯 LIO");
   } else {
-    pipeline = std::make_shared<superlivo_a::VisualPipeline>(loadPipelineOptions(*wrapper));
+    auto options = loadPipelineOptions(*wrapper);
+    const bool staged_active = inject_enabled && injection_mode == "staged" &&
+                               options.visual_localization_enabled;
+    options.eskf_inject_enabled = inject_enabled && options.visual_localization_enabled;
+    options.eskf_passive_pose =
+        options.visual_localization_enabled &&
+        (injection_mode == "shadow" || injection_mode == "gated" ||
+         staged_active ||
+         getOrDeclare<bool>(*wrapper, vp("inject.passive_pose"), false));
+    options.eskf_independent_holdout = getOrDeclare<bool>(
+        *wrapper, vp("inject.independent_holdout"),
+        injection_mode == "shadow" || injection_mode == "gated" ||
+        staged_active);
+    options.factor_snapshot_after_update =
+        injection_mode == "shadow" || injection_mode == "gated" ||
+        staged_active;
+    options.sync_eskf_commit = staged_active;
+    options.sync_wait_timeout_ms = sync_timeout_ms;
+    options.sync_image_max_dt_sec = getOrDeclare<double>(
+        *wrapper, vp("inject.sync_image_max_dt_sec"), 0.06);
+    options.navigation_safety.holdout_min_blocks =
+        injection_policy.min_holdout_blocks;
+    options.navigation_safety.holdout_max_worsen_ratio =
+        injection_policy.max_holdout_worsen_ratio;
+    options.navigation_safety.max_holdout_rmse_px =
+        injection_policy.max_holdout_rmse_px;
+
+    if (!options.visual_localization_enabled) {
+      lio->setInjectEnabled(false, 0.15, 0.1, 0.005);
+    }
+    RCLCPP_INFO(wrapper->get_logger(),
+                "A runtime.mode=%s color_output=%d debug=%d visual_localization=%d "
+                "update_enable=%d reinject=%d color_undistort=%d raw_distorted=%d",
+                options.runtime_mode.c_str(), options.color_output_enabled ? 1 : 0,
+                options.debug_enable ? 1 : 0, options.visual_localization_enabled ? 1 : 0,
+                options.update.enable ? 1 : 0, options.reinject ? 1 : 0,
+                options.color_undistort_enabled ? 1 : 0,
+                options.color_raw_distorted_sampling ? 1 : 0);
+    pipeline = std::make_shared<superlivo_a::VisualPipeline>(options);
+    if (injection_mode == "shadow" || injection_mode == "gated") {
+      // Staged waits for the snapshot directly and must not overwrite the
+      // asynchronous latest_candidate_ slot used by policy mode.
+      pipeline->setFactorCallback(
+          [lio](const superlivo_a::FactorSnapshot& snapshot) {
+            lio->onInjectionCandidate(snapshot);
+          });
+    }
     io = setupMonolithIo(*wrapper, pipeline, clock_calib);
     lio->setPipeline(pipeline.get());
     RCLCPP_INFO(wrapper->get_logger(),
@@ -1119,7 +1546,13 @@ int main(int argc, char** argv) {
 
   auto process_timer = wrapper->create_wall_timer(
       std::chrono::milliseconds(2),
-      [lio]() { lio->process(); },
+      [lio]() {
+        const auto start = std::chrono::steady_clock::now();
+        lio->process();
+        const double total_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        lio->recordProcessFrameTiming(total_ms);
+      },
       wrapper->getProcessCallbackGroup());
 
   // 图像专属 executor：单线程常驻 spin，保证 10 Hz 大图样本一到达就被取走入队。
@@ -1135,17 +1568,9 @@ int main(int argc, char** argv) {
       [lio]() { lio->periodicTimeReport(); },
       wrapper->getReportCallbackGroup());
 
-  rclcpp::on_shutdown([lio, pipeline]() {
-    lio->printTimeRecord();
-    if (pipeline) {
-      // 先排空队列，再**同步**停机落盘：退出时的保存不能交给异步 save 线程，
-      // 长序列的大图还没写完进程就退出了，线程被杀、产物全部丢失。
-      pipeline->flush();
-      pipeline->shutdownAndSave();
-      RCLCPP_INFO(rclcpp::get_logger("visual_a_app"), "[彩色统计] %s",
-                  pipeline->statsString().c_str());
-    }
-  });
+  // 信号回调只请求退出；flush/join/PCD 保存统一在 spin 返回后的主线程执行，
+  // 避免信号线程与 executor 同时关闭 rclcpp/流水线造成锁等待或悬空回调。
+  rclcpp::on_shutdown([lio]() { lio->printTimeRecord(); });
 
   rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 6);
   executor.add_node(wrapper);
@@ -1164,9 +1589,24 @@ int main(int argc, char** argv) {
   // （实测两者可能并发）。这里再同步保存一次；shutdownAndSave() 幂等且
   // 会让后到者阻塞到落盘完成，确保进程退出前文件已经写好。
   if (pipeline) {
+    pipeline->flush();
     pipeline->shutdownAndSave();
+    RCLCPP_INFO(rclcpp::get_logger("visual_a_app"), "[彩色统计] %s",
+                pipeline->statsString().c_str());
   }
 
   rclcpp::shutdown();
   return 0;
+}
+
+int main(int argc, char** argv) {
+  try {
+    return runApp(argc, argv);
+  } catch (const std::invalid_argument& e) {
+    RCLCPP_ERROR(rclcpp::get_logger("visual_a_app"), "配置错误: %s", e.what());
+    return 2;
+  } catch (const std::exception& e) {
+    RCLCPP_ERROR(rclcpp::get_logger("visual_a_app"), "未处理异常: %s", e.what());
+    return 1;
+  }
 }

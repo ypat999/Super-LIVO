@@ -16,6 +16,12 @@
 **硬件**：Livox Avia / Mid-360 + 全局快门相机 + 集成 IMU；实机 RK3588S（A76 大核 4–7）。
 **评测数据**：NTU VIRAL `eee_03`、RTK-SLAM Dataset（全站仪 <1 cm 真值）、HKU Retail_Street、自采 bag。
 
+> **当前状态（2026-12-16）**：方案 A 的在线 LIVO 彩色地图默认采用 **staged ESKF 位姿回灌**；
+> `01` 纯 LIO、`02/03` 本地 LIO+VIO reinject、`04` ESKF 实际回灌四种产品均可串行重跑。
+> 点云几何、Colorizer 和相机投影必须使用同一在线轨迹，曝光时刻禁止 clamp 到旧 LIO 位姿。
+> Retail 与 Bright 的完整结果见 [§A 四路在线 LIVO 产品](#a-四路在线-livo-产品2026-12-16)。
+> 方案 C 的新增调参、因子注入和回放实验仍暂停，既有代码、数据与回归记录保留。
+
 ## 特性
 
 - **两套视觉方案 + 官方对照，统一单进程部署**：`visual_a_app` / `visual_b_app` 各自一个进程、一个
@@ -35,8 +41,8 @@ Super-LIVO/
 ├── pointcloud_colorizer/          # 彩色点云独立包（A/B 共用，与定位解耦）
 ├── solution_a_lightweight/        # 方案 A：轻量后处理
 │   └── super_livo_visual_a/       #   可执行 visual_a_app + ROS 无关 VisualPipeline
-├── solution_b_tight_coupled/      # 方案 B：紧耦合写回 ESIKF
-│   └── super_livo_visual_b/       #   可执行 visual_b_app + VisualPipeline + ConstraintBridge
+├── solution_b/                    # 方案 B（统一实现：B-Lite 主干 + 吸收旧 B 模块）
+│   └── super_livo_visual_b/       #   可执行 visual_b_app + 持久锚点 + 光度 holdout ESKF + 旋转细化 + 在线多视角着色
 ├── solution_c_high_precision_vio/ # 方案 C：独立单目直接法 VIO（只吃相机+IMU，可单独运行）
 │   └── super_livo_visual_c/       #   固定窗光度 BA + IMU 预积分；暂未并入 LIVO 主链路
 ├── third_party/                   # 子模块：Super-LIO 主干、FAST-LIVO2 对照、标定工具等
@@ -97,17 +103,20 @@ ros2 run super_lio super_lio_node --ros-args \
   --params-file common/super_livo_common/config/livox_360.yaml
 ros2 bag play <bag> --rate 1.0
 
-# 方案 A（LIO 主干 + 视觉后处理）
+# 方案 A（默认 visual-debug + 视觉更新 + staged ESKF 回灌）
 ros2 run super_livo_visual_a visual_a_app --ros-args \
-  --params-file common/super_livo_common/config/lio_move.yaml \
-  --params-file solution_a_lightweight/super_livo_visual_a/config/visual_a_move.yaml \
-  -p super_livo_visual.timing:=true
+  --params-file third_party/Super-LIO/src/super_lio/config/r3live.yaml \
+  --params-file solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml
 
-# 方案 B（LIO 主干 + 视觉约束写回 ESIKF）
+# 纯 LIO/只染色对照必须显式关闭视觉更新与注入
+#   -p super_livo_visual.update.enable:=false
+#   -p super_livo_visual.inject:=false
+
+# 方案 B（统一实现：LIO 主干 + 视觉支路同进程；默认启用 geom_minobs4 最优组合，
+# 仅记录不写回时改用独立 override 设置 visual_lite.mode: "shadow"）
 ros2 run super_livo_visual_b visual_b_app --ros-args \
   --params-file common/super_livo_common/config/lio_move.yaml \
-  --params-file solution_b_tight_coupled/super_livo_visual_b/config/visual_b_move.yaml \
-  -p super_livo_visual.inject:=true -p super_livo_visual.timing:=true
+  --params-file solution_b/super_livo_visual_b/config/visual_lite_ntu_eee03.yaml
 ```
 
 - 退出用 `SIGINT`（Ctrl-C）：两臂都走 `shutdownAndSave()` 同步落盘，`kill -9` 会丢最后的彩色地图。
@@ -124,8 +133,9 @@ OUTROOT=/home/ywj/slam_data/paper_$(date +%Y%m%d) RATE=1.0 \
 ### Retail_Street 一键入口与独立 VIO
 
 ```bash
-# LIVO：Super-LIO 主状态/几何 + 相机着色；默认不向 ESKF 注入视觉修正
-bash tools/run_livo_retail.sh livo_retail 2.0 false
+# LIVO：Super-LIO 主状态/几何 + 相机着色；visual_a_app 默认 staged ESKF 回灌
+# 四路完整产品请使用下一节的 run_four_products.sh。
+bash tools/run_livo_retail.sh livo_retail 2.0 false  # 最后一个参数 false 仅用于该旧入口的显式对照
 
 # 纯 VIO（方案 C）：不启动 LIO、不读点云，输出 TUM + 半稀疏地图点
 bash tools/run_vio_c_retail.sh vio_c_retail
@@ -134,7 +144,124 @@ bash tools/run_vio_c_retail.sh vio_c_retail
 当前 Retail_Street 上纯 LIO APE≈0.02 m，而独立 C 的 APE≈4.87 m（Sim3），
 因此 C 暂不注入 LIVO；两者是相互独立的运行入口，边界与实测依据见
 [solution_c_high_precision_vio/README.md](solution_c_high_precision_vio/README.md#与-livo-的边界2026-12-04)。
-不加回环。
+不加回环。**2026-12-14 起暂停 C 的新增调参、因子注入和回放实验**；这不是删除或回退 C，
+已有机制、测试和实验记录继续保留。
+
+### 2026-12-14：C 暂停与彩色点云阶段结论
+
+#### 已完成的过程
+
+1. **标定与坐标链核查**：RGB、bag camera pinhole 和 ROS 参数中的 Retail 相机内参/畸变一致；
+   FL2 的 `Rcl/Pcl` 与 RGB 节点一致。早期 exporter 读到的旧 `T_il` 默认值会在首帧被真实
+   FL2 外参纠正，本轮使用 `T_il=(0.04165, 0.02326, -0.0284)`。配置一致不等于物理标定无误差。
+2. **输出语义核查**：确认 2 cm 体素会合并重复观测；当前诊断输出统一 `voxel=0`，不做体素
+   降采样、空间去重或跨帧重复点删除。LIO 定位/配准内部的 feature-surf/voxel-map 滤波不属于
+   PCD 输出后处理，二者单独区分。
+3. **时序与 run 间差异排查**：观察并记录过 IMU loopback、C queue-drop、图像/ dense cloud 迟到
+   和不同 run 的轨迹分叉。可靠图像订阅、队列与时间窗调整只用于诊断；没有放宽视觉匹配、内点、
+   深度质量或 `max_factor_age_s`。
+4. **原生 VIO 染色对照**：外部 RGB 消费端与原生 `publish_frame_world()` 的 VIO 后位姿投影/append
+   保存链路存在明显结果差异。原生 internal 完整 run 输出 18,904,148 点，对官方 v2 的同口径
+   NN p50/p90 为 6.30/21.04 mm、RGB MAE 15.21，优于此前外部链路。
+5. **C 后位姿接入同公式染色**：在独立 RGB 消费端增加 native-world 模式，以图像时刻的 C 后
+   `T_wi` 投影，但保留扫描原有世界 XYZ；dense body 点先用该扫描的 LIO 位姿和 `T_il` 还原。
+   增加图像切帧/host 时间匹配、最多 2 s 位姿等待和实际染色位姿 trace，并用合成测试验证
+   “投影使用新位姿、输出 XYZ 不变”。
+
+#### 最新完整 C/C-off 结果
+
+两组均为完整 bag、0.5× 回放、CPU 0–11、dense body、`voxel=0`、关闭最大深度门限、
+`color_crop_ratio=1.0`、3 px 像素边界和相同相机/外参。对官方 v2（18,893,454 点）统一均匀
+抽取 600,000 点；NN 统计全部查询点，RGB MAE 只统计 NN 距离 `<20 mm` 且双方非黑的近邻。
+
+| 候选 | PCD 点数 | NN p50 | NN p90 | d<10 mm | RGB MAE | >30% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| C 后图像时刻位姿染色 | 17,156,901 | 13.35 mm | 63.72 mm | 43.2% | 19.12 | 17.56% |
+| C-off 同公式染色 | 16,862,737 | 24.05 mm | 103.70 mm | 31.6% | 19.28 | 17.73% |
+| 原生 internal | 18,904,148 | 6.30 mm | 21.04 mm | 71.5% | 15.21 | 12.20% |
+| 外部 `NATIVE_relax100d` | 18,407,921 | 30.17 mm | 55.77 mm | 16.4% | 20.88 | 19.79% |
+
+C 组 exporter 发布 1082 条，host factor trace 为 **applied 819 / stale 14**；applied 单次
+位置修正中位 5.766 mm、p90 11.701 mm、最大 32.113 mm，旋转修正中位 0.0007586 rad。
+实际染色位姿 trace 中 C/C-off 分别为 1224/1233 行，全部匹配 `frameImageCutTime`，最大时间差约
+0.00012 ms，两组均只有末尾一帧 `no_pose=1`。C 的 `image_state` 与 `post_visual` 在 1291 个
+同时间戳帧上全部一致，证明有效染色帧使用的是 **C 更新后的图像时刻状态**。
+
+两份 C/C-off PCD 均通过 payload 长度、xyz 有限性和 RGB 非黑独立校验，且 `saved=projected`。
+两组均在轨迹和 PCD 保存完成后收到 SIGINT，关闭阶段出现一次段错误；这不影响已落盘并校验的
+PCD，但不能记为干净退出。
+
+#### 为什么暂停以及结论边界
+
+- C 组该次 run 的全图 NN 指标好于 C-off，但 RGB MAE 仅从 19.28 到 19.12，且仍明显落后原生
+  internal；不足以支持继续靠调参宣称问题已解决。
+- C-off 与 C 的同时间戳轨迹差中位 **36.0 mm**、p95 81.3 mm、最大 98.7 mm；C 与原生 internal
+  的中位差 **79.7 mm**。这些是不同运行轨迹的**相对差异，不是 ATE**。
+- 各组扫描、有效图像帧、dense/fallback 比例和最终点数不同；对官方 v2 的 NN/颜色指标同时混入
+  轨迹、几何和覆盖差异，不能全部归因于 C 位姿或染色公式。
+- 当前 C 对照的 `vio_update_en=false`，fl2 LIO 不初始化原生 VIO。本轮是**独立 RGB 消费端复刻
+  原生主要投影数学**，不是把 C 直接合并进 `LIVMapper::publish_frame_world()` 的完全体；图像队列、
+  点筛选、逐点时间、颜色更新和保存语义尚未证明逐行等价。
+- Retail_Street 没有可靠真值，官方 v2 也是另一次运行的参考结果。因此不报告绝对精度或精度提升，
+  也不据此给出 C 与原生的精度排名。
+
+暂停期间保留 C 的独立 VIO、米制前端、exporter、测试和既有结论，不删除代码。若后续恢复，
+优先做“**同一批世界点、同一幅图像、同一时间戳，只替换投影位姿**”的离线重投影，并先核查
+`/cloud_registered_body` 的坐标系、逐点去畸变/时间语义和原生 append 条件；在共同帧/共同覆盖
+下分离轨迹差与染色差。
+
+完整自包含交接（含公式、参数、统计口径和待专家判断的问题）见
+[EXPERT_HANDOFF_20261213.md](EXPERT_HANDOFF_20261213.md)。
+
+## A：四路在线 LIVO 产品（2026-12-16）
+
+统一入口：
+
+```bash
+A=solution_a_lightweight/super_livo_visual_a
+TAG=my_run SEQ=bright MODE=eskf_inject \
+  bash "$A/scripts/run_four_products.sh"
+
+# 其他模式：lio / lio_color / vio_color / eskf_inject
+# 默认 MODE=eskf_inject；OUT_ROOT 可覆盖输出根目录。
+```
+
+`SEQ=bright` 使用 `Bright_Screen_Wall`、START=0、DURATION=67、RATE=0.5；
+`SEQ=retail` 默认使用修复 point offset 后的 Retail bag、START=0、DURATION=136、
+RATE=1。`DOMAIN` 默认 230，同一域有节点或 bag 播放时脚本拒绝启动，不会终止其他
+代理进程。脚本串行执行并保存参数、二进制 SHA-256、TUM、pose/injection trace 和
+完整 PCD；`lio.map.save_interval=1` 保证短序列 `/map_save` 也有未滤波分片可合并。
+
+| 产品 | 几何与颜色来源 |
+| --- | --- |
+| `01_pure_lio_xyzi.pcd` | 纯 LIO dense XYZI；视觉更新与注入关闭 |
+| `02_lio_vio_fused_rgb.pcd` | 在线 `reinject` LIO+VIO 修正轨迹同时用于点云世界变换、地图累积和曝光取色 |
+| `03_vio_optimized_pose_rgb.pcd` | 与 02 同一在线融合几何；相机投影使用每帧精确 factor 曝光位姿，不写 ESKF |
+| `04_vio_eskf_injected_rgb.pcd` | staged 位姿观测实际写入 ESKF 后生成的轨迹、dense 几何与颜色；默认方式 |
+
+关键约束：
+
+- `color.geometry_use_own_odom=true` 让 02/03 的 Colorizer、彩色/未染色/高光地图
+  累积都使用 `own_poses`，不再出现“raw LIO 几何配 VIO 相机”的系统性错位。
+- `visual.require_exact_exposure_pose=true` 等待真实 LIO 覆盖曝光时刻；超时无覆盖
+  则跳过该次视觉更新，不把约 100 ms 前的旧 LIO 样本伪装成当前曝光位姿。
+- `color.use_factor_pose` 只选择相机投影节点，不能替代几何轨迹选择。
+- 彩色交付由 colored + uncolored 直接顺序拼接；`split.rgb_voxel_size=0`，
+  不做体素降采样、空间合并、去重、中位色替换或空洞填充。灰色 `(128,128,128)`
+  是保留的未染色点。
+
+最近两次完整运行：
+
+| 数据集 | 01 点数 | 02 点数 | 03 点数 | 04 点数 / ESKF applied |
+| --- | ---: | ---: | ---: | ---: |
+| Retail_Street v4 | 28,920,701 | 28,791,882 | 28,416,973 | 28,756,095 / 422 |
+| Bright_Screen_Wall | 14,943,425 | 14,871,629 | 14,811,965 | 14,961,010 / 153 |
+
+所有正式 PCD 均通过 declared/read、16 字节 payload、有限 XYZ 和 RGB 检查。
+Bright 4 mm 墙面文字覆盖率三组均约 0.988，strong-edge fraction 为
+0.7128 / 0.7350 / 0.7660（02/03/04）。这是同口径图像一致性指标，不是独立真值
+ATE；不同运行的点集和队列负载不同，也不能把全部差异归因于某一个参数。
+详细运行目录、SHA-256、门限和局限见 [experiments/exp_records.md §55–§59](experiments/exp_records.md)。
 
 ## 参数文件规范（ROS 2 params YAML）
 
@@ -199,9 +326,40 @@ bash tools/run_vio_c_retail.sh vio_c_retail
 | 目录 | 方案 | 内容 |
 | --- | --- | --- |
 | [solution_a_lightweight](solution_a_lightweight/README.md) | A：极致轻量化 | Super-LIO + FAST/PyrLK + 2D-3D 重投影 + 退化门控 + 状态回灌（`update.reinject`） |
-| [solution_b_tight_coupled](solution_b_tight_coupled/README.md) | B：紧耦合 | Patch 前端（金字塔 LK）+ 特征生命周期/关键帧地图 + MSCKF + 统一 ESIKF + 退化感知先验与守卫 |
+| `solution_b` | B：统一实现 | B-Lite 主干（ESKF 后置外部观测 + 光度 holdout + 全量 dense 彩色 PCD）+ 吸收旧 B 的持久锚点/失配状态机、旋转估计与滑窗细化、在线多视角着色、KLT LSSD/补点 |
 | [pointcloud_colorizer](pointcloud_colorizer/README.md) | 共用组件 | 彩色点云独立包（逐点运动补偿 + 遮挡剔除 + 1 cm 体素时间中位抗椒盐） |
 | [common/super_livo_common](common/super_livo_common/README.md) | 共用组件 | 退化签名映射、各向异性先验、测量方差、标定 loader、延时计时 |
+
+> 2026-12-19 B 独立重构（A 目录保持冻结）：`solution_b/super_livo_visual_b/include/super_livo_visual_b/runtime/`
+> 新增 B 专用运行层模块：`bounded_queue`（有界任务队列）、`exposure_pose_buffer`（曝光时刻位姿 SO3 插值/端点贴齐/间隔拒绝）、
+> `visual_commit_policy`（基于同源 LiDAR 信息矩阵特征值的健康/退化自适应位姿修正上限）与 `color_worker`
+> （dense 着色单消费者 FIFO，不丢帧）。`visual_update` 增加 `max_pose_translation_delta_m` /
+> `max_pose_rotation_delta_deg` 位姿变化量回滚守卫；默认关闭以保持既有基线行为。
+>
+> 2026-12-19 配置矩阵与最优组合（NTU VIRAL eee_03 全 bag，GT 覆盖段 151 s，182 s 回放，
+> 统一 `visual_lite.mode=enabled`、全量 dense body/world 输出、`rgb_voxel_size=0`）：
+>
+> | 配置 | ATE RMSE | 中位 | P95 | RPE 10 s | RPE 30 s | 视觉 applied | 耗时 |
+> | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+> | pure_lio（仅参考） | 0.129550 | 0.119532 | 0.195947 | 0.185274 | 0.179737 | 0 | 82 s |
+> | baseline_enabled（默认 photo） | 0.147 | 0.132 | 0.253 | 0.217 | 0.207 | 1592 | 311 s |
+> | anchor_only | 0.154 | 0.133 | 0.269 | 0.230 | 0.222 | 1609 | 350 s |
+> | commit_tight（0.02 m/0.5°） | 0.146 | 0.129 | 0.253 | 0.218 | 0.207 | 1603 | 349 s |
+> | photo_gated_default / 12% / 3% | 0.145 / 0.134 / 0.130 | — | — | 0.214 / 0.194 / 0.187 | 0.204 / 0.187 / 0.181 | 仅退化帧 | 385–396 s |
+> | photometric_downweight（σ_gray=10，12 patch） | 0.129721 | 0.1196 | 0.1964 | 0.185155 | 0.179877 | 1630 | 322 s |
+> | geom_only / geom_stride2 / geom_anchor | 0.130 / 0.130 / 0.134 | — | — | 0.185 / 0.186 / 0.192 | 0.180 / 0.181 / 0.187 | — | 90–113 s |
+> | **geom_minobs4（最优默认）** | **0.129517** | **0.119184** | 0.196528 | **0.184939** | **0.179584** | **1235** | **77–96 s** |
+>
+> 结论：默认光度量测权重会让视觉修正持续引入偏差，把 ATE 从 0.130 m 拉到 0.147 m；
+> 将光度降权（σ_gray=10、12 patch）可恢复至 0.1297 m，几何视觉更新（`min_observations=4`）
+> 最优 0.1295 m 且耗时降至约 1/3，因此 `visual_lite_ntu_eee03.yaml` 默认采用
+> `photometric_enabled=false` + `min_observations=4` + `mode=enabled`；`photo_gated*` 说明
+> 按 LiDAR 信息矩阵只对退化帧开光度也只能接近而不能超过几何组合；`photometric_downweight`
+> 保留为需要光度约束时的备选。`async_color` 默认 `false`（修复阻塞入队未唤醒消费者导致
+> 离线 drain 超时的缺陷后，已在 12 s smoke 验证异步着色 rc=0；默认保持同步确定性离线落盘）。
+> 最终验证产出：`/home/ywj/slam_data/output/solution_b_refactor_20261219/final_geom_minobs4/`
+> （`lio.tum`、`eval.json`、19,374,018 点全量 `lio_dense_world.pcd`、`recording_complete.json`
+> 且 `pcd_voxel_downsample=false` / `spatial_dedup=false`）。A 方案目录本轮未改动。
 
 ### 公共库与独立可执行
 
@@ -212,7 +370,7 @@ bash tools/run_vio_c_retail.sh vio_c_retail
 | --- | --- | --- |
 | `super_lio_node` | `third_party/Super-LIO` | 纯 LIO 基线，不含任何视觉代码 |
 | `visual_a_app` | `solution_a_lightweight` | 单进程：Super-LIO 主干 + 方案 A 视觉支路 |
-| `visual_b_app` | `solution_b_tight_coupled` | 单进程：Super-LIO 主干 + 方案 B 视觉支路 + 约束写回 ESIKF |
+| `visual_b_app` | `solution_b` | 单进程：Super-LIO 主干 + 方案 B 视觉支路（后置观测写回 ESKF） |
 
 `super_lio` 对下游只暴露两个与视觉无关的扩展点，默认路径逐位不变：
 
@@ -255,23 +413,31 @@ Super-LIO 与 FAST-LIVO2-ROS2 为自有 fork：
 2. **无目标**：`direct_visual_lidar_calibration` —— 全自动直接视觉-雷达配准，无需标定板也无需初值。
 
 本机相机（海康 MV-CB013，1280×1024 全局快门）的实测内参与畸变归档在
-[config/camera_intrinsic.yaml](config/camera_intrinsic.yaml)；`qr_params.yaml` 与
-`config/move_fastcalib.yaml` 的内参均出自该文件。
+[config/camera_intrinsic.yaml](config/camera_intrinsic.yaml)；2×2 binning（640×512）
+模式见 [config/move_intrinsic_640.yaml](config/move_intrinsic_640.yaml)。
 
-**标定板法向退化修正（holefix，2026-11-13）**：`qr_params.yaml` 的 `board_normal`
-与雷达实测板面法向差 9.46°，导致孔心求解退化（四孔心偏离真实板面 24–90 mm）。修正为：
-真实板面 RANSAC 拟合（σ=4.08 mm）+ 孔心取前表面（+8 mm）+ ±1° 扇区最小半径取点 +
-重力消歧。复标定后四孔重投影 1.00/1.62 px（FAST-Calib 直出 1.26/2.17 px），
-新外参已写入 A/B 的 `*_move.yaml` 与 `config/move_fastcalib.yaml`：
+手持 move 的配置已统一收敛到 `config/`，按分辨率各一套：
+
+| 用途 | 1280×1024 全幅 | 640×512（2×2 binning） |
+| --- | --- | --- |
+| FAST-LIVO2 主参数 | [config/move_fl2.yaml](config/move_fl2.yaml) | 同左（与分辨率无关） |
+| FL2 相机黑板（parameter_blackboard） | [config/move_camera_1280.yaml](config/move_camera_1280.yaml) | [config/move_camera_640.yaml](config/move_camera_640.yaml) |
+| FAST-LIVO2 标定（内参+外参） | [config/move_calib_1280.txt](config/move_calib_1280.txt) | [config/move_calib_640.txt](config/move_calib_640.txt) |
+| OpenCV 内参（A/B/C/D） | `config/camera_intrinsic.yaml` | [config/move_intrinsic_640.yaml](config/move_intrinsic_640.yaml) |
+
+**统一标定（2026-12-15，shots02+03 联合 ML）**：内参为 2026-12-02 棋盘重标定
+（RMS 0.281 px）；LiDAR→Camera 外参已写入 A/B 的 `*_move.yaml`、
+`config/move_fl2.yaml` 与 `config/move_calib_1280.txt`：
 
 ```
-Rcl = [-0.016751, -0.999859, -0.001174,
-        0.458555, -0.006640, -0.888641,
-        0.888508, -0.015424,  0.458601]
-Pcl = [0.016642, -0.113077, -0.037398]
+Rcl = [-0.013742, -0.999894, 0.004880,
+        0.453009, -0.010577, -0.891443,
+        0.891400, -0.010040, 0.453106]
+Pcl = [-0.001403, -0.091819, -0.034896]
 ```
 
-远场（5–15 m）边缘距离场对两版外参不可分辨（差值 <1 px，本底 3–16 px），故以标定板残差最优为准。
+远场（5–15 m）边缘距离场对多版外参不可分辨（差值 <1 px，本底 3–16 px），
+故统一采用 2026-12-15 联合标定结果，以板面几何与像素重投影残差为准。
 细节见 [exp_records.md](experiments/exp_records.md)。
 
 ## 评测与工具
@@ -295,6 +461,7 @@ Pcl = [0.016642, -0.113077, -0.037398]
 | [docs/HANDOVER_2026-11-08.md](docs/HANDOVER_2026-11-08.md) | 工作主线交接：染色诊断链、官方图像消融、RTK-SLAM 评测、滚动淘汰 |
 | [docs/](docs/) | 专项审计：地图更新机制、OctVox、去畸变管线、点云质量指标、数据清单 |
 | [experiments/README.md](experiments/README.md) | 实验总览：与 FL2 的差异、关键结论、测速方法、待办 |
+| [EXPERT_HANDOFF_20261213.md](EXPERT_HANDOFF_20261213.md) | 彩色点云/C 后位姿染色的自包含专家交接：过程、数据、公式与待判断问题 |
 | [experiments/exp_records.md](experiments/exp_records.md) | 主线实验日志（逐次改动的数据与结论） |
 | [freqcmd.txt](freqcmd.txt) | 编译、A/B 启动、环境部署、bag 回放与清理命令 |
 | [experiments/speed_test.md](experiments/speed_test.md) | RK3588 实机测速原始报告 |
@@ -313,6 +480,9 @@ Pcl = [0.016642, -0.113077, -0.037398]
 
 ## 更新日志
 
+- **2026-12-14**：暂停 C 的新增调参、因子注入和回放实验，保留代码与历史记录；README 汇总
+  Retail 彩色点云排查、原生 internal 对照和 C/C-off 同公式染色结果，明确跨 run 轨迹/覆盖
+  混杂及无真值评价边界，并归档自包含专家交接稿。
 - **2026-11-19**：全仓 params YAML 统一为 `/**` + `ros__parameters` + `super_livo_visual` 分支；
   A/B 完成单体化（S2），`visual_{a,b}_node` 删除，LIO→视觉全部进程内直推；
   B 修复退出落盘（`shutdownAndSave()`）。

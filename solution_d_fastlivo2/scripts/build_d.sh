@@ -19,19 +19,33 @@
 # ============================================================================
 set -e
 
-ROOT=/home/ztl/git/sl_ws/Super-LIVO
+FASTLIVO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$FASTLIVO/../.." && pwd)"
 SOL="$ROOT/solution_d_fastlivo2"
-FASTLIVO="$ROOT/third_party/FAST-LIVO2-ROS2"
 VIKIT_SRC="$ROOT/third_party/rpg_vikit_rational_polynomial"
 D="$SOL/.deps"
-SOPHUS_PREFIX="$D/sophus/opt/ros/humble"
-LIVOX=/home/ztl/PointPanoramaTex/livox_driver2
+if [ -f /opt/ros/humble/include/sophus/se3.hpp ]; then
+  SOPHUS_PREFIX=/opt/ros/humble
+else
+  SOPHUS_PREFIX="$D/sophus/opt/ros/humble"
+fi
 JOBS=${JOBS:-4}
+
+# Livox 工作区在不同机器上的位置不同；LIVOX_SETUP 指向其 install/setup.bash。
+LIVOX_SETUP=${LIVOX_SETUP:-}
+if [ -z "$LIVOX_SETUP" ]; then
+  for candidate in \
+    "$HOME/fastlivo2_ws/install/setup.bash" \
+    "$HOME/PointPanoramaTex/livox_driver2/install/setup.bash" \
+    "$ROOT/third_party/livox_ros_driver2/install/setup.bash"; do
+    if [ -f "$candidate" ]; then LIVOX_SETUP="$candidate"; break; fi
+  done
+fi
 
 say() { echo -e "\n\033[1;36m[d] $*\033[0m"; }
 
 source /opt/ros/humble/setup.bash
-source "$LIVOX/install/setup.bash"
+if [ -n "$LIVOX_SETUP" ]; then source "$LIVOX_SETUP"; fi
 
 # ---------------------------------------------------------------- Sophus ----
 if [ ! -d "$SOPHUS_PREFIX/include/sophus" ]; then
@@ -45,14 +59,21 @@ else
 fi
 
 # ----------------------------------------------------------------- vikit ----
+if [ -n "${VIKIT_SRC_OVERRIDE:-}" ]; then
+  VIKIT_SRC="$VIKIT_SRC_OVERRIDE"
+fi
 if [ ! -d "$VIKIT_SRC/vikit_ros" ]; then
   say "克隆 U-AMC rpg_vikit_rational_polynomial（需要 GitHub 可达）"
   git clone --depth=1 https://github.com/U-AMC/rpg_vikit_rational_polynomial.git "$VIKIT_SRC"
 fi
 
 # 本地补丁（如 wait_for_service 超时放宽）：幂等，已应用的自动跳过
-for p in "$SOL"/patches/vikit-*.patch; do
+for p in "$FASTLIVO"/patches/vikit-*.patch; do
   [ -e "$p" ] || continue
+  if [ "${SKIP_VIKIT_PATCH:-0}" = "1" ]; then
+    say "跳过 vikit 补丁：$(basename "$p")"
+    continue
+  fi
   if git -C "$VIKIT_SRC" apply --reverse --check "$p" 2>/dev/null; then
     say "vikit 补丁已应用：$(basename "$p")"
   else
@@ -61,7 +82,7 @@ for p in "$SOL"/patches/vikit-*.patch; do
   fi
 done
 
-if [ ! -f "$D/vikit/lib/libvikit_common.so" ]; then
+if [ "${SKIP_VIKIT_BUILD:-0}" != "1" ] && [ ! -f "$D/vikit/lib/libvikit_common.so" ]; then
   say "编译 vikit_common（plain CMake）"
   cmake -S "$VIKIT_SRC/vikit_common" -B /tmp/d_vikit_common_build \
     -DCMAKE_BUILD_TYPE=Release \
@@ -115,7 +136,7 @@ build_pkg() {
   return 1
 }
 
-if [ ! -f "$SOL/ws/install/vikit_ros/local_setup.bash" ]; then
+if [ "${SKIP_VIKIT_BUILD:-0}" != "1" ] && [ ! -f "$SOL/ws/install/vikit_ros/local_setup.bash" ]; then
   say "colcon 编译 vikit_ros"
   build_pkg vikit_ros "${COLCON_ARGS[@]}"
 fi
@@ -127,4 +148,4 @@ fi
 build_pkg fast_livo --parallel-workers "$JOBS" "${COLCON_ARGS[@]}"
 
 say "完成。可执行文件：$SOL/ws/install/fast_livo/lib/fast_livo/fastlivo_mapping"
-echo "运行：$SOL/scripts/run_d_live.sh [输出目录]"
+echo "运行：$FASTLIVO/scripts/run_d_live.sh [输出目录]"

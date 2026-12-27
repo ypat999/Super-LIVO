@@ -96,17 +96,17 @@ case "$SEQ" in
     # 原 paper 轮用 move_livoxclk（图像 header 已改写为 Livox 时钟，A/B 的 yaml 里
     # img_time_offset 写 0.0），该副本已不在磁盘；现存的是 move_ros2 与 test4_move：
     # 图像 header 均保留主机时钟，需用 -p 覆盖 img_time_offset。
-    #   move_ros2：偏移 -204262818.9974 s（与 FL2 config/move_fastcalib.yaml 同源）
+    #   move_ros2：偏移 -204262818.9974 s（与 FL2 config/move_fl2.yaml 同源）
     #   test4_move：偏移 -204701439.4937 s（实测图像帧戳与雷达帧戳常量差，
     #               全段漂移 < 5 ms，即硬件触发同步成立，只是时钟域不同）
     if [ "$SEQ" = "test4" ]; then
       # 源 bag 是 mcap，本机没装 mcap 存储插件（无 root 不能 apt），ros2 bag play 打不开，
       # 故用 rosbags 无损转成 sqlite3（仅三路传感器话题，消息字节原样搬运）。
-      BAG=/home/ywj/slam_data/livo_bag/test4_move_ros2
-      MOVE_IMG_OFF=-204701439.4937
+      BAG=${MOVE_BAG:-/home/ywj/slam_data/livo_bag/test4_move_ros2}
+      MOVE_IMG_OFF=${MOVE_IMG_OFF:--204701439.4937}
     else
-      BAG=/home/ywj/slam_data/livo_bag/move_ros2
-      MOVE_IMG_OFF=-204262818.9974
+      BAG=${MOVE_BAG:-/home/ywj/slam_data/livo_bag/move_ros2}
+      MOVE_IMG_OFF=${MOVE_IMG_OFF:--204262818.9974}
     fi
     LIDAR=/livox/lidar; LIDAR_TYPE=custom
     IMG=/left_camera/image
@@ -114,9 +114,16 @@ case "$SEQ" in
     SL_CFG=$SLCFG/livox_360.yaml; SLK_CFG=$SLCFG/livox_360.yaml
     A_CFG=$REPO/solution_a_lightweight/super_livo_visual_a/config/visual_a_move.yaml
     B_CFG=$REPO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_move.yaml
+    VOVER_EXTRA=(
+      -p super_livo_visual.image.max_age_sec:=0.0
+      -p super_livo_visual.clock_calib_en:=false
+      -p super_livo_visual.visual.decimate:=1
+      # bag 回放没人写 /superlivo_cam_image 共享内存，A 臂会饿死（着色帧=0），显式关闭
+      -p super_livo_visual.image.shm_enable:=false
+    )
     FL2_BAG=$BAG; FL2_MODE=blackboard
-    FL2_CFG=$REPO/config/move_fastcalib.yaml
-    FL2_CAM=$REPO/config/camera_move.yaml
+    FL2_CFG=$REPO/config/move_fl2.yaml
+    FL2_CAM=$REPO/config/move_camera_1280.yaml
     ;;
   room)
     BAG=/home/ywj/slam_data/rosbag2_fastlivo2_2026_10_30-18_00_25
@@ -212,9 +219,9 @@ case "$SEQ" in
     # B 臂染色地图锚定默认开（bright 模式迁移；B_PHOTO_MAP=0 显式关闭）
     BVOVER_EXTRA=(-p super_livo_visual.color.photo_map_anchor:=true)
     FL2_BAG=$BAG; FL2_MODE=blackboard
-    # FL2 配置 = move_fastcalib.yaml（同 rig 同标定），仅换本序列实测 img_time_offset
+    # FL2 配置 = move_fl2.yaml（同 rig 同标定），仅换本序列实测 img_time_offset
     FL2_CFG=$OUT/fl2_banner4.yaml
-    FL2_CAM=$REPO/config/camera_move.yaml
+    FL2_CAM=$REPO/config/move_camera_1280.yaml
     ;;
   *) echo "未知序列 $SEQ"; exit 2 ;;
 esac
@@ -243,12 +250,18 @@ if [ "${ARM}" = "b" ] && [ "${#BVOVER_EXTRA[@]}" -gt 0 ] && \
    [ "${B_PHOTO_MAP:-1}" != "0" ]; then
   VOVER+=("${BVOVER_EXTRA[@]}")
 fi
+# VIS_OVER：临时实验用的透传参数串，如
+#   VIS_OVER="-p super_livo_visual.runtime.mode:=visual-debug -p super_livo_visual.update.enable:=true"
+if [ -n "${VIS_OVER:-}" ]; then
+  # shellcheck disable=SC2206
+  VOVER+=(${VIS_OVER})
+fi
 
 mkdir -p "$OUT"
-# banner4 的 FL2 配置拷自 move_fastcalib.yaml（同 rig 同标定），仅换本序列实测 img_time_offset
+# banner4 的 FL2 配置拷自 config/move_fl2.yaml（同 rig 同标定），仅换本序列实测 img_time_offset
 if [[ "$SEQ" == banner4* ]] && [ "$ARM" = "fl2" ]; then
   sed "s/img_time_offset: .*/img_time_offset: -205899321.3040/" \
-    "$REPO/config/move_fastcalib.yaml" > "$FL2_CFG"
+    "$REPO/config/move_fl2.yaml" > "$FL2_CFG"
 fi
 rm -rf "$OUT/odom" "$OUT/pcd" "$OUT/latency.csv" "$OUT/meta.txt" "$OUT/done"
 
@@ -450,6 +463,9 @@ else
     # 跑批统一开启，与主干 [Lidar->Odom] 同口径写进 node.log 的 run time 报告。
     APP_ARGS+=("${VOVER[@]}" -p super_livo_visual.pcd.save_dir:="$OUT/pcd"
                -p super_livo_visual.timing:=true)
+    # CAM_INTR=<yaml>：覆盖相机内参文件（如 2x2 binning 的 640x512 标定）
+    [ -n "${CAM_INTR:-}" ] && \
+      APP_ARGS+=(-p super_livo_visual.calib.camera_intrinsic_yaml:="$CAM_INTR")
     mkdir -p "$OUT/pcd"
     # B 单体进程收 SIGINT 后不一定能走到析构落盘（历史 §37），补一个周期落盘兜底
     [ "$ARM" = "b" ] && APP_ARGS+=(-p super_livo_visual.pcd.save_interval_sec:=20.0)

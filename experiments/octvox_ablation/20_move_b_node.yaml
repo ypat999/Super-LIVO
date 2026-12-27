@@ -1,7 +1,7 @@
 # 方案 B「两进程」跑 move 的参数文件：super_lio_node（LIO 核）+ visual_b_node（紧耦合视觉支路）。
 # 与 solution_b_tight_coupled/.../visual_b_move.yaml（单进程 app：visual_b_app）不同，
 # 这里的 LIO 话题走本目录 20_move_clock_shift_relay.py 重发布的 *_shift 版本。
-# ⚠️ Rcl/Pcl 必须与 config/move_fastcalib.yaml、两份 *_move.yaml、20_move_a_node.yaml 逐字一致。
+# ⚠️ Rcl/Pcl 必须与 config/move_fl2.yaml、config/move_calib_1280.txt、visual_a_move.yaml、20_move_a_node.yaml 逐字一致。
 /**:
   ros__parameters:
     # ---- 视觉支路参数（方案 A / 方案 B 共用同一套名字）----
@@ -23,19 +23,18 @@
         scale: 1.0
         cam_width: 1280
         cam_height: 1024
-        cam_fx: 708.63125924497740
-        cam_fy: 708.71513587278127
-        cam_cx: 644.49372682521789
-        cam_cy: 495.88359175254533
-        cam_d: [0.054466418090825280, -0.045147373415016401,
-               0.0000085461102120314711, 0.0010486594840736336]
+        cam_fx: 711.6090667175000
+        cam_fy: 711.3351759805000
+        cam_cx: 646.4386478695000
+        cam_cy: 491.0211525744000
+        cam_d: [0.0497170867000000, -0.0483412629000000,
+               -0.0001973212000000, -0.0001345057000000]
 
-        # holefix 重写解（2026-11-17），语义 p_cam = Rcl·p_lidar + Pcl（与 FAST-LIVO2 一致）
-        # 四孔 3D 对应点 RMSE 3.2 mm；FAST-Calib 直出为 7.9 mm
-        Rcl: [-0.017100, -0.999833, -0.006427,
-               0.482159, -0.002615, -0.876080,
-               0.875917, -0.018080,  0.482123]
-        Pcl: [0.027840, -0.172288, -0.047550]
+        # 统一标定源（2026-12-15 shots02+03 联合 ML），语义 p_cam = Rcl·p_lidar + Pcl
+        Rcl: [-0.013742, -0.999894, 0.004880,
+               0.453009, -0.010577, -0.891443,
+               0.891400, -0.010040, 0.453106]
+        Pcl: [-0.001403, -0.091819, -0.034896]
 
         # 时间域已由 relay 平移，节点内不再加偏移
         img_time_offset: 0.0

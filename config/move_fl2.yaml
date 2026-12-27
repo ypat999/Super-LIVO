@@ -1,0 +1,130 @@
+/**:
+  ros__parameters:
+    # 手持 move 平台：MID-360 + 海康 MV-CB013（全局快门）FAST-LIVO2 主参数。
+    # 本文件只放与分辨率无关的 FL2 参数；相机内参按录制模式分别取
+    #   config/move_camera_1280.yaml（全幅 1280x1024）
+    #   config/move_camera_640.yaml （2x2 binning 640x512）
+    # 经 parameter_blackboard 加载（LIVMapper.cpp: loadFromRosNs）。
+    #
+    # 标定统一来源（2026-12-15 shots02+03 联合 ML）：
+    #   config/move_calib_1280.txt / config/move_calib_640.txt
+    # 内参+畸变同时归档在 config/camera_intrinsic.yaml（1280）与
+    # config/move_intrinsic_640.yaml（640）。
+    common:
+      img_topic: "/left_camera/image"
+      lid_topic: "/livox/lidar"
+      imu_topic: "/livox/imu"
+      img_en: 1
+      lidar_en: 1
+      ros_driver_bug_fix: false
+      livox_msg_type: "livox_ros_driver2"
+
+    extrin_calib:
+      # IMU -> LiDAR（MID360 内置 IMU 出厂外参）
+      extrinsic_T: [0.011, 0.02329, -0.04412]
+      extrinsic_R: [1.0, 0.0, 0.0,
+                    0.0, 1.0, 0.0,
+                    0.0, 0.0, 1.0]
+      # LiDAR -> Camera：p_cam = Rcl * p_lidar + Pcl
+      # 2026-12-15 FAST-Calib shots02+03 联合 ML（板面 + 像素重投影）。
+      Rcl: [-0.013742, -0.999894, 0.004880,
+             0.453009, -0.010577, -0.891443,
+             0.891400, -0.010040, 0.453106]
+      Pcl: [-0.001403, -0.091819, -0.034896]
+
+    time_offset:
+      # IMU 与雷达同设备时钟；雷达 header=扫描起始与 IMU 即时采样相差 ~0.104 s，不补偿。
+      imu_time_offset: 0.0
+      # 图像 header 用主机钟、IMU/雷达用设备钟，须按 bag 实测覆盖。
+      # move_ros2 默认值（median(rec - hdr_imu) = 204262818.9974 s）：
+      img_time_offset: -204262818.9974
+      exposure_time_init: 0.0
+
+    rolling_shutter:
+      # MV-CB013 为全局快门：整帧同时曝光，禁止逐行读出补偿与 td 在线估计。
+      enable: false
+      tr_readout: 0.0
+      anchor_factor: 0.5
+      debug_print: false
+      td_estimate_enable: false
+      td_step_alpha: 0.1
+      td_step_cap: 0.0005
+      td_lambda: 100.0
+      td_min_jac_sq: 1.0
+
+    camera:
+      # 入 VIO 前先按 FAST-Calib 同一套 K/D 去畸变，再用纯针孔投影。
+      # 2026-12-02 棋盘重标定（8x6 内角点，0.08 m，27/28 图，RMS 0.281 px）。
+      # 2x2 binning 只改变焦距/主点（除以 2），畸变系数不变。
+      undistort_en: true
+      dist_coeffs: [0.0497170867, -0.0483412629,
+                    -0.0001973212, -0.0001345057]
+
+    preprocess:
+      point_filter_num: 1
+      filter_size_surf: 0.1
+      lidar_type: 8 # 8 : Livox Mid-360 LiDAR
+      scan_line: 4
+      blind: 0.1
+
+    vio:
+      max_iterations: 5
+      # 默认 100；放宽到 1000 会让无效匹配进入 EKF，仅用于专项诊断。
+      outlier_threshold: 100
+      img_point_cov: 100
+      patch_size: 8
+      patch_pyrimid_level: 4
+      normal_en: true
+      raycast_en: false
+      inverse_composition_en: false
+      exposure_estimate_en: true
+      inv_expo_cov: 0.1
+
+    imu:
+      imu_en: true
+      imu_int_frame: 50
+      acc_cov: 0.1
+      gyr_cov: 0.1
+      b_acc_cov: 0.001
+      b_gyr_cov: 0.001
+
+    lio:
+      max_iterations: 5
+      dept_err: 0.02
+      beam_err: 0.15
+      min_eigen_value: 0.005
+      voxel_size: 0.5
+      max_layer: 2
+      max_points_num: 50
+      layer_init_num: [5, 5, 5, 5, 5]
+
+    local_map:
+      map_sliding_en: false
+      half_map_size: 100
+      sliding_thresh: 8.0
+
+    uav:
+      imu_rate_odom: false
+      gravity_align_en: true
+
+    publish:
+      dense_map_en: true
+      pub_effect_point_en: false
+      pub_plane_en: false
+      pub_scan_num: 1
+      blind_rgb_points: 0.0
+
+    evo:
+      seq_name: "move_fastcalib_gs"
+      pose_output_en: true
+
+    pcd_save:
+      pcd_save_en: true
+      type: 0
+      colmap_output_en: false
+      filter_size_pcd: 0.15
+      interval: -1
+
+    image_save:
+      img_save_en: false
+      interval: 1

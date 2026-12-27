@@ -1,0 +1,66 @@
+{
+  "A": "/tmp/paper_ports/tr54_realbag_v2/boundsfix2_full_port_a",
+  "B": "/tmp/paper_ports/tr54_realbag_v2/boundsfix2_full_port_b",
+  "poses": {
+    "lidar_poses.txt": {
+      "counts": [
+        1351,
+        1351
+      ],
+      "common": 1351,
+      "exact_lines": 1351,
+      "position_mean_m": 0.0,
+      "position_median_m": 0.0,
+      "position_p95_m": 0.0,
+      "position_max_m": 0.0,
+      "note": "No timestamp nearest-neighbour matching and no alignment/ATE; common exact timestamp keys only."
+    },
+    "evo_poses.txt": {
+      "counts": [
+        0,
+        0
+      ],
+      "common": 0,
+      "exact_lines": 0,
+      "position_mean_m": null,
+      "position_median_m": null,
+      "position_p95_m": null,
+      "position_max_m": 0.0,
+      "note": "No timestamp nearest-neighbour matching and no alignment/ATE; common exact timestamp keys only."
+    }
+  },
+  "pcd": {
+    "all_raw_points.pcd": [
+      {
+        "path": "/tmp/paper_ports/tr54_realbag_v2/boundsfix2_full_port_a/all_raw_points.pcd",
+        "bytes": 302302572,
+        "points": 18893899,
+        "data": "binary",
+        "sha256": "8d720a36098f35b0c4937692a3ccb9adcf9cc228443a81b69ddd3399db49ece4"
+      },
+      {
+        "path": "/tmp/paper_ports/tr54_realbag_v2/boundsfix2_full_port_b/all_raw_points.pcd",
+        "bytes": 302302572,
+        "points": 18893899,
+        "data": "binary",
+        "sha256": "8d720a36098f35b0c4937692a3ccb9adcf9cc228443a81b69ddd3399db49ece4"
+      }
+    ],
+    "all_downsampled_points.pcd": [
+      {
+        "path": "/tmp/paper_ports/tr54_realbag_v2/boundsfix2_full_port_a/all_downsampled_points.pcd",
+        "bytes": 1608408,
+        "points": 100514,
+        "data": "binary",
+        "sha256": "3f4e0617c3706f72807cd73cb5fb235f3271bcb262c7d21dcb92e50e476d1dec"
+      },
+      {
+        "path": "/tmp/paper_ports/tr54_realbag_v2/boundsfix2_full_port_b/all_downsampled_points.pcd",
+        "bytes": 1608408,
+        "points": 100514,
+        "data": "binary",
+        "sha256": "3f4e0617c3706f72807cd73cb5fb235f3271bcb262c7d21dcb92e50e476d1dec"
+      }
+    ]
+  }
+}
