@@ -7,8 +7,8 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="enP4353p0s0"/></Interfaces></General></Domain></CycloneDDS>'
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
-source /home/ywj/fastlivo2_ws/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 
 # PLAN=A|B：用同一份录制流分别跑 A / B 节点，做"输入完全相同"的等价对比。
 PLAN=${PLAN:-A}
@@ -17,8 +17,8 @@ FL2BAG=/home/ywj/slam_data/official_vio_20261114/bag
 RAWBAG=/home/ywj/slam_data/Retail_Street
 ACFG=/home/ywj/git/Super-LIVO/solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml
 BCFG=/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_params.yaml
-ABIN=/home/ywj/git/Super-LIVO/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_node
-BBIN=/home/ywj/git/Super-LIVO/install/super_livo_visual_b/lib/super_livo_visual_b/visual_b_node
+ABIN=/home/ywj/git/Super-LIVO/build/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_node
+BBIN=/home/ywj/git/Super-LIVO/build/install/super_livo_visual_b/lib/super_livo_visual_b/visual_b_node
 if [ "$PLAN" = "B" ]; then CFG=$BCFG; BIN=$BBIN; else CFG=$ACFG; BIN=$ABIN; fi
 mkdir -p "$OUT"
 rm -f "$OUT"/*.pcd

@@ -15,7 +15,7 @@ set -o pipefail
 REPS=${REPS:-3}
 OUT=/home/ywj/slam_data/fl2_img_abl_20261110
 FLLOG=/home/ywj/git/Super-LIVO/third_party/FAST-LIVO2-ROS2/Log
-BIN=/home/ywj/fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping
+BIN=/home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping
 BAG=/home/ywj/slam_data/Retail_Street
 QOS=/tmp/rec_pair_qos.yaml
 mkdir -p "$OUT/retail"

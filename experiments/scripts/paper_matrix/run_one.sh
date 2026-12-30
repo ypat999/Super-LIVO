@@ -300,10 +300,10 @@ source "$REPO/tools/ros_batch_guard.sh"
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash      # livox_ros_driver2 / gazebo? 提供 msg
 if [ "$ARM" = "fl2" ]; then
-  source /home/ywj/fastlivo2_ws/install/setup.bash
+  source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
 else
   source /home/ywj/git/Super-LIVO/third_party/Super-LIO/install/setup.bash
-  source /home/ywj/git/Super-LIVO/install/setup.bash
+  source /home/ywj/git/Super-LIVO/build/install/setup.bash
 fi
 export RMW_IMPLEMENTATION=${RMW_IMPL:-rmw_fastrtps_cpp}
 # RMW 选择：本机（WSL2、无 root、net.core.rmem_max 仅 208 KB）用 CycloneDDS 回放
@@ -374,9 +374,9 @@ if [ "$ARM" = "fl2" ]; then
     sleep 5
     FL2_ARGS=(--ros-args --params-file "$FL2_CFG" --params-file "$FL2_CAM")
   fi
-  FASTLIVO_BIN=/home/ywj/fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping
+  FASTLIVO_BIN=/home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping
   # 清掉上一轮残留在 FL2 Log/pcd 的落盘文件，避免本轮的 pcd 与旧文件混在一起
-  rm -f /home/ywj/fastlivo2_ws/src/fast_livo/Log/pcd/*.pcd
+  rm -f /home/ywj/git/Super-LIVO/build/fastlivo2_ws/src/fast_livo/Log/pcd/*.pcd
   FL2_TRIES=3
   FL2_OK=0
   for FL2_TRY in $(seq 1 $FL2_TRIES); do
@@ -552,7 +552,7 @@ fi
 # 用 C++ 探针（tools/latency_probe_cpp）：generic subscription 拿序列化字节，
 # 只读 12 字节 header.stamp，单帧开销亚微秒级。Python 版探针在重负载序列上
 # 自身会滞后（lidar recv−stamp 抖动 41 s、odom 90~110 s，algo 出现负值）。
-PROBE_BIN=$REPO/install/latency_probe_cpp/lib/latency_probe_cpp/latency_probe
+PROBE_BIN=$REPO/build/install/latency_probe_cpp/lib/latency_probe_cpp/latency_probe
 if [ ! -x "$PROBE_BIN" ]; then
   echo "缺少探针 $PROBE_BIN（先 colcon build --packages-select latency_probe_cpp）"; exit 1
 fi
@@ -586,7 +586,7 @@ if [ "$ARM" = "fl2" ]; then
   for _ in $(seq 1 180); do kill -0 "$NODE_PID" 2>/dev/null || break; sleep 2; done
   kill -9 "$NODE_PID" 2>/dev/null
   mkdir -p "$OUT/pcd"
-  mv /home/ywj/fastlivo2_ws/src/fast_livo/Log/pcd/*.pcd "$OUT/pcd"/ 2>/dev/null
+  mv /home/ywj/git/Super-LIVO/build/fastlivo2_ws/src/fast_livo/Log/pcd/*.pcd "$OUT/pcd"/ 2>/dev/null
   # 只留最终一个 pcd：interval<0 时 FL2 写 all_raw_points.pcd（img_en 时是彩色全量）
   # 与 all_downsampled_points.pcd（体素降采样）。保留全量并统一命名，其余删除。
   if [ -f "$OUT/pcd/all_raw_points.pcd" ]; then
@@ -599,7 +599,7 @@ if [ "$ARM" = "fl2" ]; then
     [ "$(basename "$f")" = "${SEQ}_${ARM}_map.pcd" ] || rm -f "$f"
   done
   # 位姿文件（FL2 自带）
-  find /home/ywj/fastlivo2_ws/src/fast_livo/Log -name "*${SEQ}_${ARM}*.txt" -newermt "-2 hours" \
+  find /home/ywj/git/Super-LIVO/build/fastlivo2_ws/src/fast_livo/Log -name "*${SEQ}_${ARM}*.txt" -newermt "-2 hours" \
     -exec mv {} "$OUT"/ \; 2>/dev/null
   # 黑板是 ros2 run 起的，父进程 kill 后子进程会活着并占用 /parameter_blackboard，
   # 下一轮同名服务就会「可见但不应答」→ 按可执行路径连子进程一起收掉。

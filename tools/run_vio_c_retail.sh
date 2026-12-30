@@ -22,9 +22,9 @@ LOGDIR="${LOGDIR:-/home/ywj/slam_data/output/c_high_precision_vio/experiments/vi
 mkdir -p "$LOGDIR" "$OUT"
 
 source /opt/ros/humble/setup.bash
-source "$ROOT/install/setup.bash"
+source "$ROOT/build/install/setup.bash"
 
-APP_BIN="$ROOT/install/super_livo_visual_c/lib/super_livo_visual_c/visual_c_app"
+APP_BIN="$ROOT/build/install/super_livo_visual_c/lib/super_livo_visual_c/visual_c_app"
 # 空字符串 -p 在 ROS2 Humble 会解析失败，用 YAML 覆盖（禁用另一台相机的标定）。
 OVERRIDE="$LOGDIR/override_${TAG}.yaml"
 cat > "$OVERRIDE" <<'YAML'

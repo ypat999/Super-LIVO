@@ -193,11 +193,11 @@ def ros_env(domain, d_workspace, msg_workspace, adapter_workspace,
     script = f'''
 set +u
 source /opt/ros/humble/setup.bash
-source /home/ywj/fastlivo2_ws/install/setup.bash
-source {ROOT}/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
+source {ROOT}/build/install/setup.bash
 source {ROOT}/solution_c_high_precision_vio/install/setup.bash
 source {ROOT}/third_party/Super-LIO/install/setup.bash
-source {ROOT}/solution_d_fastlivo2/ws/install/setup.bash
+source {ROOT}/build/solution_d_fastlivo2_ws/install/setup.bash
 {chr(10).join(overlays)}
 # Explicit overlays must win over the legacy workspace sourced above. Put
 # their library directories first even when colcon's DSV ordering differs.

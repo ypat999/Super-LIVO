@@ -24,7 +24,7 @@ export LD_LIBRARY_PATH="$(printf '%s' "${LD_LIBRARY_PATH:-}" | tr ':' '\n' | gre
 source /opt/ros/humble/setup.bash
 source "$HOME/git/xtd2_ws/install/setup.bash" >/dev/null 2>&1 || true
 source $REPO/third_party/Super-LIO/install/setup.bash
-source $REPO/install/setup.bash
+source $REPO/build/install/setup.bash
 export ROS_LOCALHOST_ONLY=1
 export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 

@@ -16,7 +16,7 @@
 import shutil
 import sys
 
-SRC = "/home/ywj/fastlivo2_ws/src/fast_livo/src/LIVMapper.cpp"
+SRC = "/home/ywj/git/Super-LIVO/build/fastlivo2_ws/src/fast_livo/src/LIVMapper.cpp"
 OLD = ("  odomAftMapped.header.stamp = this->node->get_clock()->now(); "
        "//.ros::Time()fromSec(last_timestamp_lidar);")
 NEW = ("  // [Super-LIVO 消融仪器化] 发布时刻改用 lidar 帧时刻（与 Log/result/*.txt 同基）。\n"

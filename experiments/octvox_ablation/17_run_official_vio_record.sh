@@ -17,7 +17,7 @@ mkdir -p "$OUT"
 
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
-source /home/ywj/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
 unset ROS_LOCALHOST_ONLY FASTDDS_BUILTIN_TRANSPORTS RMW_IMPLEMENTATION CYCLONEDDS_URI
 
 # 取默认路由网卡的 IPv4（WSL 里 127.0.0.1 跨进程不通，只能走这张网卡）

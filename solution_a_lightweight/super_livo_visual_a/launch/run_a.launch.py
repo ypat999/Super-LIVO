@@ -19,12 +19,12 @@ from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
-    # 参数文件路径：安装后位于 share/super_livo_visual_a/config/visual_a_params.yaml
+    # 参数文件路径：安装后位于 share/super_livo_visual_a/config/default.yaml
     params_file = LaunchConfiguration('params_file')
     declare_params = DeclareLaunchArgument(
         'params_file',
         default_value=PathJoinSubstitution(
-            [FindPackageShare('super_livo_visual_a'), 'config', 'visual_a_params.yaml']
+            [FindPackageShare('super_livo_visual_a'), 'config', 'default.yaml']
         ),
         description='方案 A 视觉节点参数文件路径',
     )

@@ -7,10 +7,10 @@ PAT=$_LIVEPAT
 echo "pattern: $PAT"
 echo
 
-POS=' /home/ywj/fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping --ros-args --params-file /home/ywj/slam_data/rtk_slam/fl2_cfg/rtk_construction_lvi.yaml
+POS=' /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping --ros-args --params-file /home/ywj/slam_data/rtk_slam/fl2_cfg/rtk_construction_lvi.yaml
  /home/ywj/git/Super-LIVO/third_party/Super-LIO/install/super_lio/lib/super_lio/super_lio_node --ros-args --params-file /home/ywj/git/Super-LIVO/third_party/Super-LIO/src/super_lio/config/NTU.yaml
- /home/ywj/git/Super-LIVO/install/super_livo_visual_b/lib/super_livo_visual_b/visual_b_node --ros-args --params-file x.yaml
- /home/ywj/git/Super-LIVO/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_node --ros-args
+ /home/ywj/git/Super-LIVO/build/install/super_livo_visual_b/lib/super_livo_visual_b/visual_b_node --ros-args --params-file x.yaml
+ /home/ywj/git/Super-LIVO/build/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_node --ros-args
  python3 /tmp/cloud_crop.py
  /usr/bin/python3 /opt/ros/humble/bin/ros2 bag play /home/ywj/slam_data/ntu_viral/bags2/eee_03 --rate 0.5
  /usr/bin/python3 /opt/ros/humble/bin/ros2 bag record -o /home/ywj/slam_data/rtk_slam/run_fl2_seq2/odom /aft_mapped_to_init

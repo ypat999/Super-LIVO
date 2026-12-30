@@ -11,7 +11,7 @@ FL2="$ROOT/third_party/FAST-LIVO2-ROS2"
 SUPER_CFG=${SUPER_CFG:-"$ROOT/config/retail_lio.yaml"}
 FL2_CFG=${FL2_CFG:-"$ROOT/config/retail_fl2.yaml"}
 FL2_CAM=${FL2_CAM:-"$PKG/config/combo_retail_camera_fl2.yaml"}
-A_CFG=${A_CFG:-"$PKG/config/visual_a_params.yaml"}
+A_CFG=${A_CFG:-"$PKG/config/default.yaml"}
 COMBO_CFG=${COMBO_CFG:-"$PKG/config/combo_retail.yaml"}
 BAG=${BAG:-/home/ywj/slam_data/livo_bag/Retail_Street}
 RATE=${RATE:-1.0}
@@ -88,8 +88,8 @@ cleanup() {
 set +u
 source /opt/ros/humble/setup.bash
 source "$ROOT/third_party/Super-LIO/install/setup.bash"
-if [ -f "$ROOT/install/setup.bash" ]; then source "$ROOT/install/setup.bash"; fi
-if [ -f "$D/ws/install/setup.bash" ]; then source "$D/ws/install/setup.bash"; fi
+if [ -f "$ROOT/build/install/setup.bash" ]; then source "$ROOT/build/install/setup.bash"; fi
+if [ -f "$ROOT/build/solution_d_fastlivo2_ws/install/setup.bash" ]; then source "$ROOT/build/solution_d_fastlivo2_ws/install/setup.bash"; fi
 # Make the direct CMake build-tree executables available without requiring an
 # install step. Their shared libraries are in the same directory.
 A_IMAGE_BIN="ros2 run super_livo_visual_a a_lio_image_node"

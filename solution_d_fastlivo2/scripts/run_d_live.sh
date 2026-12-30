@@ -30,7 +30,7 @@ fi
 LIVOX_SETUP=${LIVOX_SETUP:-}
 if [ -z "$LIVOX_SETUP" ]; then
   for candidate in \
-    "$HOME/fastlivo2_ws/install/setup.bash" \
+    "$HOME/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash" \
     "$HOME/PointPanoramaTex/livox_driver2/install/setup.bash" \
     "$ROOT/third_party/livox_ros_driver2/install/setup.bash"; do
     if [ -f "$candidate" ]; then LIVOX_SETUP="$candidate"; break; fi
@@ -56,7 +56,7 @@ LOG="$OUT/app.log"
 
 source /opt/ros/humble/setup.bash
 if [ -n "$LIVOX_SETUP" ]; then source "$LIVOX_SETUP"; fi
-source "$SOL/ws/install/setup.bash"
+source "$ROOT/build/solution_d_fastlivo2_ws/install/setup.bash"
 
 # vikit_common（plain CMake）装在 .deps/vikit，需要手动加库路径
 export LD_LIBRARY_PATH="$SOL/.deps/vikit/lib:${LD_LIBRARY_PATH}"

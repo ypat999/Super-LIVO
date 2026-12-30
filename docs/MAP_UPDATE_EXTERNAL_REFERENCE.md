@@ -51,7 +51,7 @@
 
 | 项 | 值 |
 |---|---|
-| 代码 | `third_party/FAST-LIVO2-ROS2 @ a09599a`，在 `/home/ywj/fastlivo2_ws` 独立编译 |
+| 代码 | `third_party/FAST-LIVO2-ROS2 @ a09599a`，在 `/home/ywj/git/Super-LIVO/build/fastlivo2_ws` 独立编译 |
 | 配置 | `Retail_Street/avia.yaml`（HKU 原始）+ `camera_pinhole.yaml`，未改任何算法参数 |
 | 输入 | `Retail_Street` bag：`/livox/imu`（27447）、`/livox/lidar`（1355 CustomMsg）、`/left_camera/image`（1355） |
 | 输出 | `/aft_mapped_to_init`（`nav_msgs/Odometry`，仅录此话题） |

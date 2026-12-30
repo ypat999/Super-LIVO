@@ -59,7 +59,7 @@ export ROS_LOCALHOST_ONLY=1
 export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 
 source /opt/ros/humble/setup.bash
-source "$ROOT/install/setup.bash"
+source "$ROOT/build/install/setup.bash"
 
 # 默认不 pkill：多个实验可能共用同一台机器，无差别按进程名清理会杀掉别人的任务。
 # 仅在确认本机没有其他实验、需要清理上次残留时显式 KILL_STALE=true。
@@ -71,7 +71,7 @@ fi
 
 # 直接执行节点二进制：ros2 run 会多一层 Python 包装，$! 不是节点 PID，
 # 后面的 kill -INT 无法触发节点的 graceful shutdown（实测会一直挂住）。
-APP_BIN="$ROOT/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_app"
+APP_BIN="$ROOT/build/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_app"
 TASKSET=()
 if [ -n "$CPU_SET" ]; then
   TASKSET=(taskset -c "$CPU_SET")

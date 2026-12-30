@@ -21,7 +21,7 @@ export RCUTILS_LOGGING_BUFFERED_STREAM=1
 
 set +u
 source /opt/ros/humble/setup.bash
-source "$REPO/install/setup.bash"
+source "$REPO/build/install/setup.bash"
 set -u
 
 sed '/^ *app\./d' "$REPO/config/retail_lio.yaml" > "$OUT/retail_lio_superlio.yaml"

@@ -7,7 +7,7 @@
 #   2. U-AMC rpg_vikit（FAST-LIVO2 专用 fork，含 RationalPolynomial / camera_loader）
 #      - vikit_common：plain CMake 编译安装到 .deps/vikit，手写 Config（同官方 Dockerfile）
 #      - vikit_ros   ：ament 包，交给 colcon
-#   3. colcon 构建 vikit_ros + fast_livo 到 solution_d_fastlivo2/ws/install
+#   3. colcon 构建 vikit_ros + fast_livo 到 build/solution_d_fastlivo2_ws/install
 #
 # 用法：
 #   ./build_d.sh              # 全量（已构建部分会复用）
@@ -35,7 +35,7 @@ JOBS=${JOBS:-4}
 LIVOX_SETUP=${LIVOX_SETUP:-}
 if [ -z "$LIVOX_SETUP" ]; then
   for candidate in \
-    "$HOME/fastlivo2_ws/install/setup.bash" \
+    "$HOME/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash" \
     "$HOME/PointPanoramaTex/livox_driver2/install/setup.bash" \
     "$ROOT/third_party/livox_ros_driver2/install/setup.bash"; do
     if [ -f "$candidate" ]; then LIVOX_SETUP="$candidate"; break; fi
@@ -106,9 +106,9 @@ EOF
 fi
 
 # ------------------------------------------------------------ colcon ws ----
-mkdir -p "$SOL/ws/src"
-ln -sfn "$VIKIT_SRC/vikit_ros" "$SOL/ws/src/vikit_ros"
-ln -sfn "$FASTLIVO" "$SOL/ws/src/fast_livo"
+mkdir -p "$ROOT/build/solution_d_fastlivo2_ws/src"
+ln -sfn "$VIKIT_SRC/vikit_ros" "$ROOT/build/solution_d_fastlivo2_ws/src/vikit_ros"
+ln -sfn "$FASTLIVO" "$ROOT/build/solution_d_fastlivo2_ws/src/fast_livo"
 
 export CMAKE_PREFIX_PATH="$D/vikit:$SOPHUS_PREFIX:$CMAKE_PREFIX_PATH"
 # 显式给 aarch64 优化：colcon 子构建里 CMAKE_SYSTEM_PROCESSOR 可能为空，
@@ -123,12 +123,12 @@ build_pkg() {
   local pkg=$1; shift
   local i
   for i in 1 2 3; do
-    if ( cd "$SOL/ws" && colcon build --packages-select "$pkg" "$@" ); then
+    if ( cd "$ROOT/build/solution_d_fastlivo2_ws" && colcon build --packages-select "$pkg" "$@" ); then
       return 0
     fi
-    if grep -q "list index" "$SOL/ws/log/latest_build/$pkg/stderr.log" 2>/dev/null; then
+    if grep -q "list index" "$ROOT/build/solution_d_fastlivo2_ws/log/latest_build/$pkg/stderr.log" 2>/dev/null; then
       echo "[retry] $pkg 配置阶段 FindPython3 偶发失败，清理 build/$pkg 后重试"
-      rm -rf "$SOL/ws/build/$pkg"
+      rm -rf "$ROOT/build/solution_d_fastlivo2_ws/build/$pkg"
       continue
     fi
     return 1
@@ -136,16 +136,16 @@ build_pkg() {
   return 1
 }
 
-if [ "${SKIP_VIKIT_BUILD:-0}" != "1" ] && [ ! -f "$SOL/ws/install/vikit_ros/local_setup.bash" ]; then
+if [ "${SKIP_VIKIT_BUILD:-0}" != "1" ] && [ ! -f "$ROOT/build/solution_d_fastlivo2_ws/install/vikit_ros/local_setup.bash" ]; then
   say "colcon 编译 vikit_ros"
   build_pkg vikit_ros "${COLCON_ARGS[@]}"
 fi
 
 say "colcon 编译 fast_livo（-j$JOBS，4 核上约需数分钟）"
 if [ "${REBUILD:-0}" = "1" ]; then
-  rm -rf "$SOL/ws/build/fast_livo" "$SOL/ws/install/fast_livo"
+  rm -rf "$ROOT/build/solution_d_fastlivo2_ws/build/fast_livo" "$ROOT/build/solution_d_fastlivo2_ws/install/fast_livo"
 fi
 build_pkg fast_livo --parallel-workers "$JOBS" "${COLCON_ARGS[@]}"
 
-say "完成。可执行文件：$SOL/ws/install/fast_livo/lib/fast_livo/fastlivo_mapping"
+say "完成。可执行文件：$ROOT/build/solution_d_fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping"
 echo "运行：$FASTLIVO/scripts/run_d_live.sh [输出目录]"

@@ -5,8 +5,8 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="enP4353p0s0"/></Interfaces></General></Domain></CycloneDDS>'
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
-source /home/ywj/fastlivo2_ws/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 
 OUT=/tmp/probe_img_hz_fullenv
 rm -rf "$OUT"; mkdir -p "$OUT"

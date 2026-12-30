@@ -22,9 +22,9 @@ else
 fi
 mkdir -p "$O/runs"
 BUILD_DIR=${BUILD_DIR:-$ROOT/build/super_livo_visual_a}
-LIO_LIB_DIR=${LIO_LIB_DIR:-$ROOT/install/super_lio/lib}
-COLORIZER_LIB_DIR=${COLORIZER_LIB_DIR:-$ROOT/install/pointcloud_colorizer/lib}
-SETUP_FILE=${SETUP_FILE:-$ROOT/install/local_setup.bash}
+LIO_LIB_DIR=${LIO_LIB_DIR:-$ROOT/build/install/super_lio/lib}
+COLORIZER_LIB_DIR=${COLORIZER_LIB_DIR:-$ROOT/build/install/pointcloud_colorizer/lib}
+SETUP_FILE=${SETUP_FILE:-$ROOT/build/install/local_setup.bash}
 OUT=$O/runs/$TAG
 mkdir -p "$OUT"
 if [[ -e "$OUT/node.log" ]]; then echo "REFUSE_EXISTING $OUT"; exit 2; fi
@@ -62,9 +62,7 @@ if [[ -n "${REQUIRE_LIO_LIB:-}" ]]; then
 fi
 
 COMMON=(--ros-args
-  --params-file "$A_DIR/config/retail_lio.yaml"
-  --params-file "$A_DIR/config/visual_a_params.yaml"
-  --params-file "$A_DIR/config/four_products_common.yaml")
+  --params-file "$A_DIR/config/default.yaml")
 if [[ -n "${EXTRA_PARAMS_FILE:-}" ]]; then
   COMMON+=(--params-file "$EXTRA_PARAMS_FILE")
 fi
@@ -97,6 +95,14 @@ if [[ "$SEQ" == "bright" ]]; then
     -p super_livo_visual.cam_cy:=522.799224
     -p super_livo_visual.scale:=1.0)
 else
+  COMMON+=(
+    -p super_livo_visual.cam_width:=640
+    -p super_livo_visual.cam_height:=512
+    -p super_livo_visual.cam_fx:=646.78472
+    -p super_livo_visual.cam_fy:=646.65775
+    -p super_livo_visual.cam_cx:=313.456795
+    -p super_livo_visual.cam_cy:=261.399612
+    -p super_livo_visual.scale:=0.5)
   # Retail 640x512 图像下白色招牌/文字多为饱和像素（min 通道>225），
   # 过曝邻点剔除会把文字边缘点染成深灰/黑形成伪重影；关闭该过滤，
   # 让双线性正常混合亮/暗邻点（实测灰点占比 19.2%->13.7%）。

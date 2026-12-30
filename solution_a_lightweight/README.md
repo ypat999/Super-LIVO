@@ -138,12 +138,11 @@ intrinsic.yaml 内参+畸变、FAST-Calib 外参 Rcl/Pcl 成功则覆盖数据�
 | A3 | LiDAR 深度辅助 2D-3D 更新 | 普通场景不劣化；退化场景航向漂移可观测地改善 |
 | A4 | 退化门控与权重调优 | 视觉失效时能自动回退到纯 LIO 行为 |
 
-> 当前 `visual_a_params.yaml` 默认 `runtime.mode=visual-debug`、`update.enable=true`、
-> `update.reinject=false`、`inject=true/mode=staged`。`visual_a_move*.yaml`、
-> `visual_a_ntu.yaml` 等数据集专用文件仍可能保留各自的覆盖值，运行时以实际加载顺序和
-> `experiment_overrides.txt` 为准。纯 LIO/只染色必须显式设置
-> `update.enable=false`、`inject=false`；需要本地修正轨迹而非 ESKF 时设置
-> `inject=false`、`update.reinject=true`。
+> 当前 `default.yaml`（Bright 基线）默认 `runtime.mode=visual-debug`、`update.enable=true`、
+> `update.reinject=true`、`inject=false`。`visual_a_move.yaml`、`visual_a_ntu.yaml` 等
+> 数据集专用文件仍可能保留各自的覆盖值，运行时以实际加载顺序和 `experiment_overrides.txt`
+> 为准。纯 LIO/只染色必须显式设置 `update.enable=false`、`inject=false`；需要本地修正轨迹
+> 而非 ESKF 时设置 `inject=false`、`update.reinject=true`。
 > `production` 不运行 KLT/深度/重投影/更新；`color.enable_output=false` 时连彩色点云链路也关闭。
 > `color.undistort=true` 保持针孔模型与去畸变图一致；若同时设置
 > `color.raw_distorted_sampling=true`，production/color-only 不再整图 remap，而是在每个
@@ -209,7 +208,7 @@ intrinsic.yaml 内参+畸变、FAST-Calib 外参 Rcl/Pcl 成功则覆盖数据�
 source /opt/ros/humble/setup.bash
 source third_party/Super-LIO/install/setup.bash
 source install/setup.bash
-source solution_d_fastlivo2/ws/install/setup.bash
+source build/solution_d_fastlivo2_ws/install/setup.bash
 cmake -S solution_a_lightweight/super_livo_visual_a \
   -B build/super_livo_visual_a -DSUPER_LIVO_BUILD_COMBO=ON -DBUILD_TESTING=ON
 cmake --build build/super_livo_visual_a \
@@ -444,7 +443,7 @@ IMU 传播和逐扫描时间对齐；在获得可重复的同轨迹基线前，�
 
 本节是 `visual_a_app + 第三方 Super-LIO` 的结果，**不是 §10 的 FL2 split A**。
 复现入口为 [`super_livo_visual_a/scripts/run_four_products.sh`](super_livo_visual_a/scripts/run_four_products.sh)，
-公共输出配置为 [`config/four_products_common.yaml`](super_livo_visual_a/config/four_products_common.yaml)。
+公共输出与运行配置为 [`config/default.yaml`](super_livo_visual_a/config/default.yaml)。
 
 ```bash
 A=solution_a_lightweight/super_livo_visual_a

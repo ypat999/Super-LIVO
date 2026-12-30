@@ -11,7 +11,7 @@ export ROS_LOCALHOST_ONLY=1
 export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 source /opt/ros/humble/setup.bash
 source /home/ywj/dog_slam/LIO-SAM_MID360_ROS2_PKG/ros2/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 
 WS=/home/ywj/dog_slam/LIO-SAM_MID360_ROS2_PKG/ros2
 VCFG=/home/ywj/git/Super-LIVO/solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml

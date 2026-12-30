@@ -1,0 +1,54 @@
+/**:
+  ros__parameters:
+    visual_lite.mode: enabled
+    visual_lite.output_dir: /home/ywj/slam_data/pcd/rtk_construction_seq2/b
+    visual_lite.offline_bag: ''
+    visual_lite.offline_duration_s: 67.0
+    visual_lite.offline_drain_each_lidar: true
+    visual_lite.offline_lidar_type: livox_custom
+    visual_lite.image_topic: /camera/image_raw
+    visual_lite.img_time_offset: 0.0
+    visual_lite.fx: 890.6048325304455
+    visual_lite.fy: 890.6189647772335
+    visual_lite.cx: 780.9722805357044
+    visual_lite.cy: 589.7898852172461
+    visual_lite.width: 1600
+    visual_lite.height: 1200
+    visual_lite.Rcl:
+    - 0.00108687
+    - 0.99999887
+    - -0.00103715
+    - -0.38365052
+    - -0.0005408
+    - -0.9234782
+    - -0.92347772
+    - 0.0014016
+    - 0.38364949
+    visual_lite.Pcl:
+    - -0.000974
+    - -0.084395
+    - -0.031208
+    visual_lite.dump_photometric_samples: false
+    visual_lite.temporal_bias.enabled: true
+    cam_model: Pinhole
+    cam_width: 1600
+    cam_height: 1200
+    cam_scale: 1.0
+    cam_fx: 890.6048325304455
+    cam_fy: 890.6189647772335
+    cam_cx: 780.9722805357044
+    cam_cy: 589.7898852172461
+    cam_d0: -0.14707811196570506
+    cam_d1: 0.08102897302832712
+    cam_d2: -0.00039435857931765405
+    cam_d3: 0.0006560130981826822
+    lio:
+      ros:
+        lidar_topic: /livox/lidar
+        imu_topic: /livox/imu
+    visual_lite.photometric_enabled: true
+    visual_lite.dump_voxel_pose_refinement: false
+    visual_lite.record_body_xyz: false
+    visual_lite.color_fill_uncolored: false
+    visual_lite.color_texel_consensus: false
+    visual_lite.color_multi_view: false

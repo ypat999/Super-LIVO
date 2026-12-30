@@ -44,7 +44,7 @@ LOG="$OUT/app.log"
 source /opt/ros/humble/setup.bash
 source "$ROOT/third_party/Super-LIO/install/setup.bash"
 source "$LIVOX/install/setup.bash"
-source "$ROOT/install/setup.bash"
+source "$ROOT/build/install/setup.bash"
 
 # ---- 传感器（已在跑就复用；不在则后台拉起） ----
 # 判活用节点级进程名：`pgrep -f livox_ros_driver2` 会命中 launch 脚本乃至外部 shell

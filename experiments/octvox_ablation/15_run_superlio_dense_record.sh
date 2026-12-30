@@ -17,7 +17,7 @@ export RCUTILS_LOGGING_BUFFERED_STREAM=1
 
 set +u
 source /opt/ros/humble/setup.bash
-source "$REPO/install/setup.bash"
+source "$REPO/build/install/setup.bash"
 set -u
 
 # retail_lio.yaml 里的 app.* 只在 A/B 包装节点里声明，super_lio_node 不认识

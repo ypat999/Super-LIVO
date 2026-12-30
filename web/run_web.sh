@@ -36,7 +36,7 @@ if [ "$WITH_BRIDGE" = "1" ]; then
   export LD_LIBRARY_PATH=   # 清掉终端注入的库路径，避免 rclpy 链到旧版 libstdc++
   source /opt/ros/humble/setup.bash
   [ -f "$REPO/third_party/Super-LIO/install/setup.bash" ] && source "$REPO/third_party/Super-LIO/install/setup.bash"
-  [ -f "$REPO/install/setup.bash" ] && source "$REPO/install/setup.bash"
+  [ -f "$REPO/build/install/setup.bash" ] && source "$REPO/build/install/setup.bash"
   export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-93}"
 
   if port_in_use "$ROSBRIDGE_PORT"; then

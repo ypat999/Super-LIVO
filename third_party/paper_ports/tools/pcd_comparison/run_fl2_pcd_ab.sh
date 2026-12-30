@@ -94,7 +94,7 @@ EOF
 
   set +u
   source /opt/ros/humble/setup.bash
-  source /home/ywj/fastlivo2_ws/install/setup.bash
+  source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
   set -u
   export ROS_DOMAIN_ID=193 ROS_LOCALHOST_ONLY=1 RMW_IMPLEMENTATION=rmw_fastrtps_cpp
   export RCUTILS_LOGGING_BUFFERED=0 ROS_LOG_DIR="$run/roslog"

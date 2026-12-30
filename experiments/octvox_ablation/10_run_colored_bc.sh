@@ -10,7 +10,7 @@ export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
 source /home/ywj/git/Super-LIVO/third_party/Super-LIO/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 
 CFG=/home/ywj/git/Super-LIVO/third_party/Super-LIO/src/super_lio/config/r3live.yaml
 VCFG=/home/ywj/git/Super-LIVO/solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml

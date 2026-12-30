@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Independent Release build for the paper-port FL2 tree.
-# It writes only third_party/paper_ports/fl2/port_build and port_install.
+# It writes only build/paper_ports_fl2/port_build and port_install.
 set -eo pipefail
 # ROS setup scripts historically reference unset variables; enable nounset only
 # after the environment has been sourced.
@@ -8,8 +8,8 @@ set -eo pipefail
 FL2_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUPER_LIVO_ROOT="$(cd "${FL2_DIR}/../../.." && pwd)"
 DEPS_DIR="${SUPER_LIVO_ROOT}/solution_d_fastlivo2/.deps"
-BUILD_DIR="${FL2_BUILD_DIR:-${FL2_DIR}/port_build}"
-INSTALL_DIR="${FL2_INSTALL_DIR:-${FL2_DIR}/port_install}"
+BUILD_DIR="${FL2_BUILD_DIR:-${SUPER_LIVO_ROOT}/build/paper_ports_fl2/port_build}"
+INSTALL_DIR="${FL2_INSTALL_DIR:-${SUPER_LIVO_ROOT}/build/paper_ports_fl2/port_install}"
 LIVOX_PREFIX="${LIVOX_PREFIX:-${HOME}/git/3d_dog_navi_ros2/install/livox_ros_driver2}"
 JOBS="${FL2_BUILD_JOBS:-2}"
 
@@ -19,10 +19,10 @@ if [[ ! -f /opt/ros/humble/setup.bash ]]; then
 fi
 # shellcheck disable=SC1091
 source /opt/ros/humble/setup.bash
-if [[ -f "${HOME}/fastlivo2_ws/install/setup.bash" ]]; then
+if [[ -f "${HOME}/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash" ]]; then
   # Provides vikit_common/vikit_ros and Sophus in this environment.
   # shellcheck disable=SC1091
-  source "${HOME}/fastlivo2_ws/install/setup.bash"
+  source "${HOME}/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash"
 fi
 if [[ -f "${LIVOX_PREFIX}/setup.bash" ]]; then
   # Accept either a workspace install prefix or a package prefix.

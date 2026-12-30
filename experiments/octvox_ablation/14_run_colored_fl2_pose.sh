@@ -16,19 +16,19 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="enP4353p0s0"/></Interfaces></General></Domain></CycloneDDS>'
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
-source /home/ywj/fastlivo2_ws/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 
 BAG=/home/ywj/slam_data/Retail_Street
 # OUT / OWN 可由环境变量覆盖：OWN=true 时上色相机位姿改用 A/B 各自的视觉修正轨迹
 OUT=${OUT:-/home/ywj/slam_data/colored_fl2_20261114}
 OWN=${OWN:-false}
-BIN=/home/ywj/fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping
+BIN=/home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping
 ACFG=/home/ywj/git/Super-LIVO/solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml
 BCFG=/home/ywj/git/Super-LIVO/solution_b_tight_coupled/super_livo_visual_b/config/visual_b_params.yaml
 # 直接起可执行文件：`ros2 run` 只把 SIGINT 转发成 SIGTERM，节点来不及在析构里落盘
-ABIN=/home/ywj/git/Super-LIVO/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_node
-BBIN=/home/ywj/git/Super-LIVO/install/super_livo_visual_b/lib/super_livo_visual_b/visual_b_node
+ABIN=/home/ywj/git/Super-LIVO/build/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_node
+BBIN=/home/ywj/git/Super-LIVO/build/install/super_livo_visual_b/lib/super_livo_visual_b/visual_b_node
 mkdir -p "$OUT"
 
 CFG=$OUT/avia_wrapped_pair.yaml

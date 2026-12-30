@@ -13,7 +13,7 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
 source /home/ywj/git/Super-LIVO/third_party/Super-LIO/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 pkill -x super_lio_node 2>/dev/null; pkill -x visual_a_node 2>/dev/null; sleep 2
 ros2 run super_lio super_lio_node --ros-args \
   --params-file /home/ywj/git/Super-LIVO/third_party/Super-LIO/src/super_lio/config/r3live.yaml \

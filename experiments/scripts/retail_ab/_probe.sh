@@ -2,7 +2,7 @@
 # 15 s 连通性验证：Retail_Street_d2 播放 → /livox/imu + /livox/lidar 到达数
 set +u
 source /opt/ros/humble/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 set -u
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export ROS_DOMAIN_ID=86

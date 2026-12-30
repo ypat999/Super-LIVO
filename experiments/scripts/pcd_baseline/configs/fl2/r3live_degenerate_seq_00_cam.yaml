@@ -1,0 +1,14 @@
+/**:
+  ros__parameters:
+    cam_model: Pinhole
+    cam_width: 640
+    cam_height: 512
+    scale: 1.0
+    cam_fx: 431.71205
+    cam_fy: 431.70855
+    cam_cx: 320.3404
+    cam_cy: 259.1696
+    cam_d0: -0.108
+    cam_d1: 0.105
+    cam_d2: -0.00012872
+    cam_d3: 5.7923e-05

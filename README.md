@@ -105,8 +105,7 @@ ros2 bag play <bag> --rate 1.0
 
 # 方案 A（默认 visual-debug + 视觉更新 + staged ESKF 回灌）
 ros2 run super_livo_visual_a visual_a_app --ros-args \
-  --params-file third_party/Super-LIO/src/super_lio/config/r3live.yaml \
-  --params-file solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml
+  --params-file solution_a_lightweight/super_livo_visual_a/config/default.yaml
 
 # 纯 LIO/只染色对照必须显式关闭视觉更新与注入
 #   -p super_livo_visual.update.enable:=false

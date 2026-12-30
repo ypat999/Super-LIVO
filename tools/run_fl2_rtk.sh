@@ -11,7 +11,7 @@ OUT=${OUT:-/home/ywj/slam_data/rtk_slam/run_fl2_seq2}
 TAG=${TAG:-fl2}
 RATE=${RATE:-1.0}
 PLAY_TIMEOUT=${PLAY_TIMEOUT:-0}
-PCD_DIR=/home/ywj/fastlivo2_ws/src/fast_livo/Log/pcd
+PCD_DIR=/home/ywj/git/Super-LIVO/build/fastlivo2_ws/src/fast_livo/Log/pcd
 
 # 同一时刻只允许一个 ROS 跑批。并行会（1）让彼此的 pkill 前奏互相对杀，实测
 # 曾把正在进行的整轮打死；（2）叠加 DDS 流量。锁随本进程退出自动释放。
@@ -23,7 +23,7 @@ source /home/ywj/git/Super-LIVO/tools/ros_batch_guard.sh
 
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash   # 提供 livox_ros_driver2
-source /home/ywj/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
 # 本机 FastDDS 的发现已坏（最小 pub/sub 也收不到），改用 CycloneDDS。
 # 注意：Cyclone 在 WSL 下若只绑 lo（ROS_LOCALHOST_ONLY=1）会因 lo 不支持组播而
 # 发现失败（日志 "selected interface lo is not multicast-capable"），故不设该变量。

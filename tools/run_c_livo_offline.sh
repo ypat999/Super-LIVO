@@ -34,13 +34,13 @@ if [ -n "$CLOUD_DIR" ]; then
 fi
 
 source /opt/ros/humble/setup.bash
-source "$ROOT/install/setup.bash"
+source "$ROOT/build/install/setup.bash"
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-93}"
 export ROS_LOCALHOST_ONLY=1
 export FASTDDS_BUILTIN_TRANSPORTS=SHM
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
-BIN="$ROOT/install/super_livo_visual_c_bridge/lib/super_livo_visual_c_bridge/visual_c_lio_app"
+BIN="$ROOT/build/install/super_livo_visual_c_bridge/lib/super_livo_visual_c_bridge/visual_c_lio_app"
 if [ ! -x "$BIN" ]; then
   echo "missing $BIN; build super_livo_visual_c_bridge first" >&2
   exit 2

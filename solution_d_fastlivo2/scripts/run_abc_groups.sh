@@ -81,15 +81,15 @@ unset CYCLONEDDS_URI
 
 set +u
 source /opt/ros/humble/setup.bash
-if [ -f "$HOME/fastlivo2_ws/install/setup.bash" ]; then
-  source "$HOME/fastlivo2_ws/install/setup.bash"
+if [ -f "$HOME/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash" ]; then
+  source "$HOME/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash"
 fi
-source "$ROOT/install/setup.bash"
+source "$ROOT/build/install/setup.bash"
 if [ -f "$ROOT/solution_c_high_precision_vio/install/setup.bash" ]; then
   source "$ROOT/solution_c_high_precision_vio/install/setup.bash"
 fi
 source "$ROOT/third_party/Super-LIO/install/setup.bash"
-source "$SOL/ws/install/setup.bash"
+source "$ROOT/build/solution_d_fastlivo2_ws/install/setup.bash"
 # Optional final overlays (space-separated setup.bash paths), useful when
 # validating an isolated colcon workspace without touching another agent's ws.
 if [ -n "${EXTRA_SETUP:-}" ]; then

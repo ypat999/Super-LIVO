@@ -97,7 +97,7 @@ class OverlayOrderTest(unittest.TestCase):
             self.assertIn(str(colorizer_lib), env['LD_LIBRARY_PATH'])
             self.assertLess(
                 env['LD_LIBRARY_PATH'].index(str(colorizer_lib)),
-                env['LD_LIBRARY_PATH'].index('/home/ywj/git/Super-LIVO/install'))
+                env['LD_LIBRARY_PATH'].index('/home/ywj/git/Super-LIVO/build/install'))
 
 
 class CycloneDdsParticipantConfigTest(unittest.TestCase):

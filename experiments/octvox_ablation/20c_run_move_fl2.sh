@@ -9,7 +9,7 @@
 set -o pipefail
 set -m   # 后台任务独立进程组 ⇒ kill -- -PID 能把 ros2 launch 及其全部子节点一起收掉
 REPO="${REPO:-$HOME/git/Super-LIVO}"
-FL2_WS="${FL2_WS:-$HOME/fastlivo2_ws}"
+FL2_WS="${FL2_WS:-$HOME/git/Super-LIVO/build/fastlivo2_ws}"
 TAG="${1:-move_hf_fl2}"
 CFG="${CFG:-$REPO/config/move_fl2.yaml}"
 CAM="${CAM:-$REPO/config/move_camera_1280.yaml}"

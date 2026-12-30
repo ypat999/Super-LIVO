@@ -40,7 +40,7 @@ export ROS_DOMAIN_ID=${DOMAIN:-37}
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
 source /home/ywj/git/Super-LIVO/third_party/Super-LIO/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 
 if [ "${PARALLEL_OK:-0}" != "1" ] && { pgrep -x visual_b_node >/dev/null || pgrep -x super_lio_node >/dev/null \
    || pgrep -f cloud_crop.py >/dev/null; }; then

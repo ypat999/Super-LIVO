@@ -9,22 +9,22 @@
 ```bash
 cd /home/ywj/git/Super-LIVO
 source /opt/ros/humble/setup.bash
-source "$HOME/fastlivo2_ws/install/setup.bash"  # 或包含 livox/vikit 的工作区
+source "$HOME/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash"  # 或包含 livox/vikit 的工作区
 
 # 先构建 fast_livo
 JOBS=2 bash third_party/FAST-LIVO2-ROS2/scripts/build_d.sh
-source solution_d_fastlivo2/ws/install/setup.bash
+source build/solution_d_fastlivo2_ws/install/setup.bash
 
 # ws/src 不入库；为当前 clone 建立四个拆分包链接
 for p in fast_livo_split_msgs fast_livo_split visual_factor_adapters super_livo_split_bridge; do
   ln -sfn "$PWD/solution_d_fastlivo2/ws_src/$p" \
-          "solution_d_fastlivo2/ws/src/$p"
+          "build/solution_d_fastlivo2_ws/src/$p"
 done
 
 # 构建 super_livo_split_bridge 前还需 source Super-LIO 及其依赖工作区；
 # 只构建 FL2/通用适配器时可从 --packages-select 中删除该包。
 # 例如：source third_party/Super-LIO/install/setup.bash
-cd solution_d_fastlivo2/ws
+cd build/solution_d_fastlivo2_ws
 colcon build --packages-select fast_livo_split_msgs fast_livo_split \
   visual_factor_adapters super_livo_split_bridge \
   --parallel-workers 1 --cmake-args -DCMAKE_BUILD_TYPE=Release
@@ -227,7 +227,7 @@ S0 是无视觉注入基线；SA/SB/SC 分别启动 A 直接 correction、B 重�
 `factor_trace.csv`、`export_trace.csv`（C 另兼容 `c_export_trace.csv`）、
 `pre_visual.tum`、`post_visual.tum`、`node_status.tsv`、`summary.json/md`。
 `INJECT=false` 可只测试导出；`EXTRA_SETUP='/path/a/setup.bash /path/b/setup.bash'`
-可在不修改共享 `solution_d_fastlivo2/ws/install` 的情况下叠加独立构建。脚本输出
+可在不修改共享 `build/solution_d_fastlivo2_ws/install` 的情况下叠加独立构建。脚本输出
 目录下的 `groups_summary.md` 汇总各组最后计数。
 
 2026-12-07 统一契约后的短窗证据（45 s 播放窗口、2×、独立 overlay）：

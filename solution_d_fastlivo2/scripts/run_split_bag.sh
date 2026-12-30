@@ -6,7 +6,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOL="$(cd "$HERE/.." && pwd)"
 ROOT="$(cd "$SOL/.." && pwd)"
 FL2="$ROOT/third_party/FAST-LIVO2-ROS2"
-WS="$SOL/ws"
+WS="$ROOT/build/solution_d_fastlivo2_ws"
 BAG=${BAG:-/home/ywj/slam_data/livo_bag/banner4_one_ros2}
 RATE=${RATE:-2.0}
 PLAY_SECONDS=${1:-55}
@@ -17,7 +17,7 @@ export ROS_DOMAIN_ID
 export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}
 unset CYCLONEDDS_URI
 for _vikit_lib in "$SOL/.deps/vikit/lib" "$FL2/.deps/vikit/lib" \
-                  "$HOME/fastlivo2_ws/install/vikit_common/lib"; do
+                  "$HOME/git/Super-LIVO/build/fastlivo2_ws/install/vikit_common/lib"; do
   if [ -d "$_vikit_lib" ]; then
     export LD_LIBRARY_PATH="$_vikit_lib:${LD_LIBRARY_PATH:-}"
   fi
@@ -27,8 +27,8 @@ done
 set +u
 source /opt/ros/humble/setup.bash
 # Provide livox/vikit_ros before the D workspace overlays it.
-if [ -f "$HOME/fastlivo2_ws/install/setup.bash" ]; then
-  source "$HOME/fastlivo2_ws/install/setup.bash"
+if [ -f "$HOME/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash" ]; then
+  source "$HOME/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash"
 fi
 source "$WS/install/setup.bash"
 set -u

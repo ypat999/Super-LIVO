@@ -9,7 +9,7 @@ BAG=${BAG:-/home/ywj/slam_data/livo_bag/Bright_Screen_Wall}
 
 source /opt/ros/humble/setup.bash
 source "$REPO/third_party/Super-LIO/install/setup.bash"
-source "$REPO/install/setup.bash"
+source "$REPO/build/install/setup.bash"
 
 export RMW_IMPLEMENTATION=${RMW_IMPL:-rmw_fastrtps_cpp}
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-93}

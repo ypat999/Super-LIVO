@@ -50,11 +50,11 @@ if [ "$STAGE" = recolor ] && [ -z "$MAP_DIR" ]; then
 fi
 
 ROOT=/home/ywj/git/Super-LIVO/third_party/FAST-LIVO2-ROS2
-APP=/home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws/install/fast_livo/lib/fast_livo/fastlivo_mapping
+APP=/home/ywj/git/Super-LIVO/build/solution_d_fastlivo2_ws/install/fast_livo/lib/fast_livo/fastlivo_mapping
 set +u
 source /opt/ros/humble/setup.bash
-source /home/ywj/fastlivo2_ws/install/setup.bash
-source /home/ywj/git/Super-LIVO/solution_d_fastlivo2/ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/solution_d_fastlivo2_ws/install/setup.bash
 set -u
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-96}
 export RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-rmw_cyclonedds_cpp}

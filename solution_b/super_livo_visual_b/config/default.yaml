@@ -1,17 +1,11 @@
-# Retail_Street（HKU FAST-LIVO2 公开数据集，Livox Avia CustomMsg @10Hz + 内置 IMU @200Hz
-#                + 640x512 左目相机）——方案 A / B 共用的 Super-LIO 主干参数。
-#
-# 取值来源：
-#   * avia.yaml（官方）  : blind 0.8、extrinsic_T [0.04165, 0.02326, -0.0284]、img_time_offset 0.1
-#   * r3live.yaml（本仓）: LIO 核默认（hash 容量 / kf / output），此前 Retail 主链路即用此文件
-#   * lio_move.yaml     : dense_body / degeneracy 签名话题等 A/B 彩色支路必需的输出开关
+# Bright_Screen_Wall 方案 B 通用正确基线配置（2026-12-27）。
+# 由 config/retail_lio.yaml（Super-LIO 主干）+ Bright 专用视觉参数合并而成，
+# 可作为单个 --params-file 使用，避免遗漏主干配置或误用 NTU 相机内参。
 #
 # 用法：
-#   ros2 run super_livo_visual_a visual_a_app --ros-args \
-#     --params-file config/retail_lio.yaml \
-#     --params-file solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml
-# 顶层键统一用 /** 通配：单体路径的节点名是 Super-LIO 的 super_lio，写死节点名
-# 在另一条路径上会整块静默失效（键名本身仍须是 lio.* 扁平结构）。
+#   ros2 run super_livo_visual_b visual_b_app --ros-args \
+#     --params-file solution_b/super_livo_visual_b/config/bright_wall_baseline.yaml
+# 运行时请按需覆盖 visual_lite.output_dir 到新的实验目录。
 /**:
   ros__parameters:
     # ---------------- ROS 话题 / QoS ----------------
@@ -28,7 +22,7 @@
     lio.sensor.maxrange: 100.0
     lio.sensor.filter_rate: 3
     lio.sensor.enable_downsample: true
-    lio.sensor.voxel_fliter_size: 0.1   # 同 r3live.yaml（街道场景 0.5 m 与官方 filter_size_surf 0.1 的取舍见 README）
+    lio.sensor.voxel_fliter_size: 0.1
     lio.sensor.gravity_norm: 9.7946
     lio.sensor.imu_na: 0.01
     lio.sensor.imu_ng: 0.1
@@ -49,11 +43,15 @@
     lio.hash_map.hash_capacity: 2000000
     lio.hash_map.vox_resolution: 0.1
 
-    # ---------------- 迭代 ESKF（必须显式写，默认 0 会让观测更新一次都不执行） ----------------
+    # ---------------- 迭代 ESKF ----------------
     lio.kf.kf_type: 0
     lio.kf.kf_max_iterations: 8
     lio.kf.kf_align_gravity: true
     lio.kf.kf_quit_eps: 0.001
+    # 固定使用前 60 个 IMU 样本估计初始零偏/重力；平均角速度超 0.30 rad/s
+    # 时判定起步窗口含运动，bg0=0 并交给 ESKF 在线估计。
+    lio.kf.init_imu_samples: 60
+    lio.kf.init_gyro_mean_max: 0.30
 
     # ---------------- 输出（A/B 彩色支路依赖 dense_body + degeneracy 签名） ----------------
     lio.output.robot: false
@@ -81,12 +79,43 @@
     lio.observe.photo_huber: 0.3
     lio.observe.photo_e_max: 0.8
     lio.observe.photo_sync_max_dt: 0.12
-    # R3 弱方向门控：0 = 只统计不门控（P2 先以统计模式验证弱方向新增信息）
     lio.observe.photo_info_min: 0.0
-    # R1 深度可见性：false = 不建 z-buffer 不做遮挡剔除（纯光度对照）
     lio.observe.photo_depth_en: true
 
     lio.eva.timer: true
 
-    # 视觉支路参数统一由 visual_a_params.yaml + 启动覆盖提供，这里不再重复声明
-    # super_livo_visual.*（否则会与 run_four_products.sh 的 inject 覆盖冲突）。
+    # ---------------- Bright_Screen_Wall 相机参数 ----------------
+    cam_model: Pinhole
+    cam_width: 1280
+    cam_height: 1024
+    cam_scale: 1.0
+    cam_fx: 1293.56944
+    cam_fy: 1293.3155
+    cam_cx: 626.91359
+    cam_cy: 522.799224
+    cam_d0: -0.076160
+    cam_d1: 0.123001
+    cam_d2: -0.00113
+    cam_d3: 0.000251
+
+    # ---------------- 方案 B 视觉参数 ----------------
+    visual_lite.mode: "enabled"
+    visual_lite.output_dir: "/home/ywj/slam_data/output/solution_b_bright_baseline"
+    visual_lite.offline_bag: "/home/ywj/slam_data/livo_bag/Bright_Screen_Wall"
+    visual_lite.offline_duration_s: 67.0
+    visual_lite.offline_drain_each_lidar: true
+    visual_lite.offline_lidar_type: livox_custom
+    visual_lite.image_topic: /left_camera/image
+    visual_lite.img_time_offset: 0.1
+    visual_lite.fx: 1293.56944
+    visual_lite.fy: 1293.3155
+    visual_lite.cx: 626.91359
+    visual_lite.cy: 522.799224
+    visual_lite.width: 1280
+    visual_lite.height: 1024
+    visual_lite.Rcl: [0.00610193, -0.999863, -0.0154172,
+                      -0.00615449, 0.0153796, -0.999863,
+                      0.999962, 0.00619598, -0.0060598]
+    visual_lite.Pcl: [0.0194384, 0.104689, -0.0251952]
+    visual_lite.dump_photometric_samples: false
+    visual_lite.temporal_bias.enabled: true

@@ -14,11 +14,11 @@ PAPER_PORTS=/home/ywj/git/Super-LIVO/third_party/paper_ports
 FL2="$PAPER_PORTS/fl2"
 set +u
 source /opt/ros/humble/setup.bash
-source /home/ywj/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
 set -u
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-74}
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-export LD_LIBRARY_PATH="$FL2/port_build:$FL2/port_build/vikit_common:$FL2/port_build/vikit_ros:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="/home/ywj/git/Super-LIVO/build/paper_ports_fl2/port_build:/home/ywj/git/Super-LIVO/build/paper_ports_fl2/port_build/vikit_common:/home/ywj/git/Super-LIVO/build/paper_ports_fl2/port_build/vikit_ros:${LD_LIBRARY_PATH:-}"
 PARAMS="$RUN/extra.yaml"
 cat > "$PARAMS" <<EOF
 /**:
@@ -76,12 +76,12 @@ esac
   echo "play_seconds=$PLAY_SECONDS rate=$RATE readout=$READOUT"
   echo "source_head=$(cat "$PAPER_PORTS/_meta/fl2_port_head.txt" 2>/dev/null || echo unknown)"
   echo "snapshot_head=$(git -C /home/ywj/git/Super-LIVO rev-parse HEAD 2>/dev/null || echo unknown)"
-  sha256sum "$FL2/port_build/fastlivo_mapping" 2>/dev/null || true
+  sha256sum "/home/ywj/git/Super-LIVO/build/paper_ports_fl2/port_build/fastlivo_mapping" 2>/dev/null || true
 } > "$RUN/provenance.txt"
 ros2 run demo_nodes_cpp parameter_blackboard --ros-args -r __node:=parameter_blackboard --params-file "$FL2/config/camera_hik_pinhole.yaml" > "$RUN/blackboard.log" 2>&1 &
 BB=$!
 sleep 2
-"$FL2/port_build/fastlivo_mapping" --ros-args \
+"/home/ywj/git/Super-LIVO/build/paper_ports_fl2/port_build/fastlivo_mapping" --ros-args \
   --params-file "$FL2/config/fastlivo2_mid360_hik.yaml" \
   --params-file "$FL2/config/camera_hik_pinhole.yaml" \
   --params-file "$PARAMS" > "$RUN/node.log" 2>&1 &

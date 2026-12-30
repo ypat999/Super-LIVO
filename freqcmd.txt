@@ -25,7 +25,7 @@ colcon build --packages-select super_livo_common pointcloud_colorizer \
 # --- A.2 启动方案 A（轻量：LIO 主干 + 视觉后处理，不写回 ESKF）---
 source /opt/ros/humble/setup.bash
 source $REPO/third_party/Super-LIO/install/setup.bash
-source $REPO/install/setup.bash
+source $REPO/build/install/setup.bash
 export ROS_DOMAIN_ID=93
 OUT=$DATA/output/move_a; mkdir -p $OUT
 ros2 run super_livo_visual_a visual_a_app --ros-args \
@@ -158,7 +158,7 @@ cd $PL_WS && colcon build --packages-select point_lio
 # ============================================================
 source /opt/ros/humble/setup.bash
 source $REPO/third_party/Super-LIO/install/setup.bash
-source $REPO/install/setup.bash
+source $REPO/build/install/setup.bash
 pkill -x super_lio_node; pkill -x visual_a_node; sleep 2
 ros2 run super_lio super_lio_node --ros-args \
   --params-file $REPO/third_party/Super-LIO/src/super_lio/config/r3live.yaml > /tmp/slio.log 2>&1 &
@@ -182,7 +182,7 @@ ip route del 127.0.0.1 via 169.254.73.152 dev loopback0 table 127 2>/dev/null
 
 # --- 4.1 方案A / 方案B（单进程 app：super_lio + 视觉支路，输入 move_livoxclk）---
 source /opt/ros/humble/setup.bash
-source $REPO/install/setup.bash
+source $REPO/build/install/setup.bash
 OUT=$DATA/output/move_b                                   # A 换成 move_a
 ros2 run super_livo_visual_b visual_b_app --ros-args \
   --params-file $REPO/common/super_livo_common/config/lio_move.yaml \
@@ -251,7 +251,7 @@ RATE=0.05 bash 20b_run_move_b.sh  move_hf_b      # → super_livo_visual_b_color
 #     image_path:  $CALIB_IMG      （与 bag 同姿态）
 #     bag_paths / image_paths 不要写成空列表 []（会抛 InvalidParameterValueException）；缺省或注释掉即回退单 bag
 # 5.2 跑（节点内部名是 mono_qr_pattern，yaml 顶层是 fast_calib，必须重映射才读得到参数）
-source /opt/ros/humble/setup.bash && source $REPO/install/setup.bash
+source /opt/ros/humble/setup.bash && source $REPO/build/install/setup.bash
 ros2 run fast_calib fast_calib --ros-args \
   --params-file $REPO/third_party/FAST-Calib-ROS2/config/qr_params.yaml -r __node:=fast_calib
 # 或 ros2 launch fast_calib calib_launch.py rviz:=false   （launch 已把节点改名为 fast_calib）

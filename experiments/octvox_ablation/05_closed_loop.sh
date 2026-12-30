@@ -10,7 +10,7 @@ source /opt/ros/humble/setup.bash
 # livox_ros_driver2（CustomMsg 类型支持）必须先于 Super-LIO 载入，与历史 replay3 一致
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
 source /home/ywj/git/Super-LIVO/third_party/Super-LIO/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash 2>/dev/null || true
+source /home/ywj/git/Super-LIVO/build/install/setup.bash 2>/dev/null || true
 
 CFG=/home/ywj/git/Super-LIVO/third_party/Super-LIO/src/super_lio/config/r3live.yaml
 BAG=/home/ywj/slam_data/Retail_Street

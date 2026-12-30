@@ -18,7 +18,7 @@ echo "=========================================="
 export LD_LIBRARY_PATH=
 source /opt/ros/humble/setup.bash
 [ -f "$REPO/third_party/Super-LIO/install/setup.bash" ] && source "$REPO/third_party/Super-LIO/install/setup.bash"
-[ -f "$REPO/install/setup.bash" ] && source "$REPO/install/setup.bash"
+[ -f "$REPO/build/install/setup.bash" ] && source "$REPO/build/install/setup.bash"
 [ -f /home/ywj/git/3d_dog_navi_ros2/install/setup.bash ] && source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
 
 # 与 run_one.sh 同口径：节点 / bag / 探针必须同一个 DOMAIN 同一个 RMW

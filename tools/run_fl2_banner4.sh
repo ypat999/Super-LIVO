@@ -25,7 +25,7 @@ source /home/ywj/git/Super-LIVO/tools/ros_batch_guard.sh
 
 source /opt/ros/humble/setup.bash
 # livox_ros_driver2 消息类型由 fastlivo2_ws/install 提供（3d_dog_navi 路径已失效）
-source /home/ywj/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 
 rm -rf "$OUT"; mkdir -p "$OUT"

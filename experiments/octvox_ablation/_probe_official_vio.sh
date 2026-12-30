@@ -7,7 +7,7 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
-source /home/ywj/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
 export ROS_LOCALHOST_ONLY=1
 export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 

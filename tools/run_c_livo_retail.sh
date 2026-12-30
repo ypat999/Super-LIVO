@@ -22,9 +22,9 @@ export ROS_LOCALHOST_ONLY=1
 export FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 export OMP_NUM_THREADS=1
 source /opt/ros/humble/setup.bash
-source "$ROOT/install/setup.bash"
+source "$ROOT/build/install/setup.bash"
 
-APP_BIN="$ROOT/install/super_livo_visual_c_bridge/lib/super_livo_visual_c_bridge/visual_c_lio_app"
+APP_BIN="$ROOT/build/install/super_livo_visual_c_bridge/lib/super_livo_visual_c_bridge/visual_c_lio_app"
 if [ ! -x "$APP_BIN" ]; then
   echo "[c-lio] missing $APP_BIN; build super_livo_visual_c_bridge first" >&2
   exit 2

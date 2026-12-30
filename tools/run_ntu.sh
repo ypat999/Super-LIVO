@@ -19,7 +19,7 @@ SIDE=${1:-a}
 RATE=${RATE:-1.0}
 BAG=/home/ywj/slam_data/ntu_viral/bags2/$SEQ
 SL_NTU=${SL_NTU:-/home/ywj/git/Super-LIVO/third_party/Super-LIO/src/super_lio/config/NTU.yaml}
-WS_FL=/home/ywj/fastlivo2_ws
+WS_FL=/home/ywj/git/Super-LIVO/build/fastlivo2_ws
 FL_CFG=/home/ywj/git/Super-LIVO/third_party/FAST-LIVO2-ROS2/config
 GT=/home/ywj/slam_data/ntu_viral/gt/$SEQ/ground_truth.csv
 ODOMDIR=/home/ywj/slam_data/ntu_odom_${SEQ}_${SIDE}
@@ -38,7 +38,7 @@ source /home/ywj/git/Super-LIVO/tools/ros_batch_guard.sh
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
 source /home/ywj/git/Super-LIVO/third_party/Super-LIO/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 
 pkill -x super_lio_node 2>/dev/null; pkill -x visual_a_node 2>/dev/null
 pkill -x visual_b_node 2>/dev/null; pkill -f 'fastlivo_mapping.*NTU_VIRAL.yaml' 2>/dev/null

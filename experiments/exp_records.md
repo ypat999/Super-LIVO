@@ -2225,8 +2225,8 @@ policy allowed=426、**ESKF applied=426**；轨迹与 LIO 的 1,339 个匹配位
 `pointcloud_colorizer/include/pointcloud_colorizer/colorizer_pipeline.hpp`
 和 `src/colorizer_pipeline.cpp` 增加显式 6 参数重载并转发
 `use_provided_image_only=false`，7 参数版本不再在声明上保留默认 bool。
-数学未变。当前 A 使用 `/home/ywj/git/Super-LIVO/install/super_lio` 的
-新 LIO 库和 `/home/ywj/git/Super-LIVO/install/pointcloud_colorizer`，
+数学未变。当前 A 使用 `/home/ywj/git/Super-LIVO/build/install/super_lio` 的
+新 LIO 库和 `/home/ywj/git/Super-LIVO/build/install/pointcloud_colorizer`，
 不再使用 `/tmp/a_navigation_lio_compat_r1` 旧库。
 
 运行脚本：
@@ -3100,9 +3100,9 @@ improvement=0.3536 px，applied=8.6433 ms，locked=1。输出全量 dense 彩色
 **复现命令（WSL）。**
 ```bash
 source /opt/ros/humble/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 cmake --build /home/ywj/git/Super-LIVO/build/super_livo_visual_b --target visual_b_app -j4
-/home/ywj/git/Super-LIVO/install/super_livo_visual_b/lib/super_livo_visual_b/visual_b_app \
+/home/ywj/git/Super-LIVO/build/install/super_livo_visual_b/lib/super_livo_visual_b/visual_b_app \
   --ros-args --params-file /home/ywj/git/Super-LIVO/config/retail_lio.yaml \
   --params-file /tmp/retail_temporal_override.yaml
 ```

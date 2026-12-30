@@ -14,7 +14,7 @@ export ROS_LOCALHOST_ONLY=1 FASTDDS_BUILTIN_TRANSPORTS=UDPv4
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
 source /home/ywj/git/Super-LIVO/third_party/Super-LIO/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 ros2 run super_lio super_lio_node --ros-args \
   --params-file /home/ywj/git/Super-LIVO/third_party/Super-LIO/src/super_lio/config/r3live.yaml
 # 录制（QoS 覆盖 best_effort + keep_all，见 GEOMETRY_DATASET_MANIFEST.md）

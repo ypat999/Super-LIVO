@@ -5,14 +5,14 @@ set -o pipefail
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="enP4353p0s0"/></Interfaces></General></Domain></CycloneDDS>'
 source /opt/ros/humble/setup.bash
-source /home/ywj/fastlivo2_ws/install/setup.bash
-source /home/ywj/git/Super-LIVO/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/fastlivo2_ws/install/setup.bash
+source /home/ywj/git/Super-LIVO/build/install/setup.bash
 
 OUT=/tmp/body_qos_probe
 rm -rf "$OUT"; mkdir -p "$OUT"
 FL2BAG=/home/ywj/slam_data/official_vio_20261114/bag
 ACFG=/home/ywj/git/Super-LIVO/solution_a_lightweight/super_livo_visual_a/config/visual_a_params.yaml
-ABIN=/home/ywj/git/Super-LIVO/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_node
+ABIN=/home/ywj/git/Super-LIVO/build/install/super_livo_visual_a/lib/super_livo_visual_a/visual_a_node
 
 # ---------- 实验 1：只放包，测两种 QoS 的到达率 ----------
 echo "===== EXP1: rate under reliable vs best_effort ====="

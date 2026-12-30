@@ -171,8 +171,8 @@ set +u
 source /opt/ros/humble/setup.bash
 source /home/ywj/git/3d_dog_navi_ros2/install/setup.bash
 # B 使用独立安装前缀；Super-LIO 独立 workspace 提供唯一 liblio.so。
-source "$REPO/install/pointcloud_colorizer/share/pointcloud_colorizer/local_setup.bash"
-source "$REPO/install/super_livo_common/share/super_livo_common/local_setup.bash"
+source "$REPO/build/install/pointcloud_colorizer/share/pointcloud_colorizer/local_setup.bash"
+source "$REPO/build/install/super_livo_common/share/super_livo_common/local_setup.bash"
 source "$B_PREFIX/share/super_livo_visual_b/local_setup.bash"
 source "$REPO/third_party/Super-LIO/install/setup.bash"
 export LD_LIBRARY_PATH="$B_PREFIX/lib:${LD_LIBRARY_PATH:-}"
